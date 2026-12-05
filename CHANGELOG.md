@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Self-update installs the clone's dependencies without lifecycle scripts, whatever the environment says** (#96). `npm ci` in the git clone relied on the clone's `.npmrc`, which `npm_config_ignore_scripts` in the environment overrides; it now passes `--ignore-scripts` like the other two install paths.
 - **Pi tells the model where the plugin lives** (#2277). The extension supplies the absolute package root in the system prompt, and every generated Pi prompt points to its command or skill file under that root. When they are unset, it also sets `CLAUDE_PLUGIN_ROOT` and `PI_PLUGIN_ROOT` to that root and `SO_PLATFORM=pi` in the Pi process, so `${CLAUDE_PLUGIN_ROOT}` calls in skills run from Pi's bash tool, and the scripts they start still use the `.pi/` state directory; every child process of Pi inherits these values.
 - **The shell MCP server returns the same JSON-RPC errors as the Node transport** (#2275). Malformed JSON gets `-32700`, invalid requests get `-32600`, and valid notifications receive no reply. The shell launcher now hands every line to the Node server, so Node is required to start it, as it already was for the plugin.
 - **Security-delta reports each check's duration in whole milliseconds** (#2275). The result contract rounds fractional durations after validation.
