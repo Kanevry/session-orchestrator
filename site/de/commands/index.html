@@ -91,7 +91,7 @@
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/de"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.22.0</span></span></a>
+    <a class="brand" href="/de"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.23.0</span></span></a>
     <nav class="nav" aria-label="Hauptnavigation">
       <a href="/guide#how-it-works" hreflang="en">Ablauf</a>
       <a href="/de/commands" aria-current="page">Befehle</a>
@@ -244,7 +244,7 @@
       <dt>Braucht</dt><dd>/bootstrap ist erledigt. <code>/plan new</code> nutzt <code>plan-baseline-path</code>, wenn gesetzt, sonst die mitgelieferten Vorlagen; <code>feature</code> und <code>retro</code> brauchen es nie.</dd>
       <dt>Welcher</dt><dd>Nur eine Idee: <code>/brainstorm</code>. Umfang bekannt: <code>/plan feature</code>. Ganz klar: <code>/session feature</code>. Das PRD landet standardmäßig in <code>docs/prd/</code> (<code>plan-prd-location</code>).</dd>
       <dt>Beispiel</dt><dd>Tippe <code>/plan feature</code>. Beantworte die erste Frage (was gebaut werden soll) mit deiner Aufgabe, zum Beispiel „Füge der Rechnungsliste einen CSV-Export hinzu“. Das PRD wird nach <code>docs/prd/YYYY-MM-DD-&lt;feature-name&gt;.md</code> geschrieben.</dd>
-      <dt>Danach</dt><dd>Wenn du willst, prüfe das PRD mit <code>/grill</code>, dann baust du es mit <code>/session feature</code>.</dd>
+      <dt>Danach</dt><dd>Wenn du willst, prüfe das PRD mit <code>/grill</code>, dann baust du es mit <code>/session feature</code>. Soll die Arbeit laufen, bis die Kriterien erfüllt sind, macht <code>/plan</code> daraus einen Abnahme-Vertrag, den du mit dem PRD freigibst, und gibt dafür eine <code>/goal</code>-Zeile aus.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/plan/SKILL.md">Quelle: skills/plan/SKILL.md</a></p>
     </article>

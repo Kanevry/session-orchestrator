@@ -20,7 +20,7 @@
  * ## Design constraints it is written against
  *
  * - **HR-101 (a signal may only warn if it is rare).** Nothing is due ⇒ the
- *   probe is SILENT. Eight independent signals are ANDed with a cooldown, not
+ *   probe is SILENT. Nine independent signals are ANDed with a cooldown, not
  *   ORed into a permanent warning: a repo that ran `/session housekeeping`
  *   within the last {@link HOUSEKEEPING_COOLDOWN_DAYS} days says nothing at
  *   all, because the operator already did the thing the banner would ask for.
@@ -33,7 +33,7 @@
  *   an existing module constant. Same posture as `reconcile-nudge-banner.mjs`
  *   and `loop-readiness-banner.mjs`: an advisory banner needs no switch.
  *
- * ## The eight signals
+ * ## The nine signals
  *
  * | id                | due when                                                              | source |
  * |-------------------|-----------------------------------------------------------------------|--------|
@@ -45,6 +45,7 @@
  * | `pending-sidecar` | a pending dream/dialectic proposal younger than 14 days is unapplied   | `.orchestrator/*-pending*.md` |
  * | `generated-rules-expiring` | a machine-generated rule is expired or expires within {@link GENERATED_RULE_EXPIRY_HORIZON_DAYS} days | `instruction-budget-guard.mjs` |
  * | `backlog-refinement` | no `orchestrator.backlog.refine_completed` within {@link BACKLOG_REFINE_INTERVAL_DAYS} days (only where the checker's own `resolveTarget` can read the checkout — skipped otherwise) | `events.jsonl` + `backlog-refine/fetch.mjs` |
+ * | `quality-sweep` | no `orchestrator.quality_sweep.completed` within the size-tier interval (`small` <5,000 tracked code lines → 30 d, `medium` ≤50,000 → 14 d, `large` → 7 d; skipped outside a git repo) | `events.jsonl` + `quality-pulse/tier.mjs` |
  *
  * ### Why the expiry alarm is HERE and not in the test suite (#1372 follow-up)
  *
@@ -89,13 +90,21 @@ import {
 import { planRuleExpirySweep } from './reconcile/rule-expiry-sweep.mjs';
 import { resolveTarget } from './backlog-refine/fetch.mjs';
 import { BACKLOG_REFINE_EVENT } from './backlog-refine/event.mjs';
+import {
+  MAX_TIER_INTERVAL_DAYS,
+  MEDIUM_MAX_LINES,
+  QUALITY_SWEEP_EVENT,
+  TIER_INTERVAL_DAYS,
+  countTrackedCodeLines,
+  sizeTierFor,
+} from './quality-pulse/tier.mjs';
 
 /**
  * How many signals this probe knows about. The banner denominator is this
  * number MINUS the signals a kill-switch skipped on this host — see the
  * `skipped` array in {@link computeMaintenanceDue}'s result.
  */
-export const MAINTENANCE_TOTAL_SIGNALS = 8;
+export const MAINTENANCE_TOTAL_SIGNALS = 9;
 
 /**
  * How far ahead the `generated-rules-expiring` signal looks.
@@ -154,15 +163,17 @@ export const BACKLOG_REFINE_INTERVAL_DAYS = 7;
 
 /**
  * Events-ledger window for the #1401 census (`events-retention-banner.mjs`).
- * Two ledger questions live here: "was {@link EVOLVE_EVENT} EVER recorded?" is
- * about every line ever written, so no day count bounds it — a pruned history
- * turns that answer `undeterminable`, never "never" (#1489). "Was
- * {@link BACKLOG_REFINE_EVENT} recorded in the last
- * {@link BACKLOG_REFINE_INTERVAL_DAYS} days?" IS bounded, so its window is the
- * finite floor this module declares; a ledger that covers less turns the
- * backlog answer `undeterminable` too.
+ * Two kinds of ledger question live here: "was {@link EVOLVE_EVENT} EVER
+ * recorded?" is about every line ever written, so no day count bounds it — a
+ * pruned history turns that answer `undeterminable`, never "never" (#1489).
+ * "Was {@link BACKLOG_REFINE_EVENT} recorded in the last
+ * {@link BACKLOG_REFINE_INTERVAL_DAYS} days?" and "was the quality sweep
+ * recorded within the size-tier interval?" ARE bounded; the longest of them is
+ * the `small` tier's {@link MAX_TIER_INTERVAL_DAYS} days (#2390), so that is the
+ * finite floor this module declares. A ledger that covers less turns those
+ * answers `undeterminable` too.
  */
-export const REQUIRED_EVENTS_WINDOW_DAYS = BACKLOG_REFINE_INTERVAL_DAYS;
+export const REQUIRED_EVENTS_WINDOW_DAYS = Math.max(BACKLOG_REFINE_INTERVAL_DAYS, MAX_TIER_INTERVAL_DAYS);
 
 /** Pending-proposal sidecars, repo-relative (owned by auto-dream / auto-dialectic). */
 const PENDING_SIDECARS = ['.orchestrator/pending-dream.md', '.orchestrator/dialectic-pending.md'];
@@ -196,7 +207,7 @@ export const TAIL_CHUNK_BYTES = SCAN_CHUNK_BYTES;
  * Wall-clock budget for the "did /evolve ever run?" walk (#1414).
  *
  * NAMED CEILING (BV-004): 1000 ms is half of `PROBE_BUDGET_MS` (2000 ms in
- * `session-start-probes.mjs`), which this probe shares with seven other signals.
+ * `session-start-probes.mjs`), which this probe shares with eight other signals.
  * The walk is UNBOUNDED in principle — "never ran" is a claim about every line
  * of every source — so it needs an own limit now that it spans the archives
  * too, and running out must report `truncated`, never a clean "never".
@@ -250,68 +261,86 @@ function readLastEvolveRun(repoRoot) {
 }
 
 /**
- * Wall-clock budget for the backlog-refinement window walk (#2094).
+ * Wall-clock budget for the ONE events-window walk that answers both bounded
+ * questions — backlog-refinement (#2094) and quality-sweep (#2390).
  *
- * NAMED CEILING (BV-004): 300 ms — the walk is BOUNDED by
- * {@link BACKLOG_REFINE_INTERVAL_DAYS} days of ledger, unlike the evolve walk,
- * and it shares `PROBE_BUDGET_MS` (2000 ms) with {@link EVOLVE_SCAN_BUDGET_MS}.
- * Running out reports `truncated` ⇒ `undeterminable`, never "due".
+ * NAMED CEILING (BV-004): 300 ms — the walk is BOUNDED by the longest window
+ * it asks about ({@link BACKLOG_REFINE_INTERVAL_DAYS} or the size-tier interval
+ * of the quality sweep, at most {@link MAX_TIER_INTERVAL_DAYS} days), unlike
+ * the evolve walk, and it shares `PROBE_BUDGET_MS` (2000 ms) with
+ * {@link EVOLVE_SCAN_BUDGET_MS}. Running out reports `truncated` ⇒
+ * `undeterminable`, never "due".
  *
- * REVISIT TRIGGER: a repo whose week of events does not fit, i.e. the signal
+ * REVISIT TRIGGER: a repo whose window of events does not fit, i.e. a signal
  * reads `undeterminable` more than rarely — then the answer needs an index.
  */
-export const BACKLOG_SCAN_BUDGET_MS = 300;
+export const EVENT_WINDOW_SCAN_BUDGET_MS = 300;
 
 /**
- * Was `orchestrator.backlog.refine_completed` recorded within the interval?
+ * Was each asked event recorded within its own window?
  *
- * Walks the ledger backwards (newest first) across rotation boundaries and
- * stops at the first refine record inside the window, or at the first record
- * OLDER than the window start — the point from which the window is proven
- * covered. Every record is parsed (no substring pre-filter), because the
- * timestamps of the other events are what prove coverage.
+ * Walks the ledger backwards (newest first) across rotation boundaries ONCE
+ * for all questions and stops when every question is answered: by a matching
+ * record inside its window, or by a record OLDER than its window start — the
+ * point from which that window is proven covered. Every record is parsed (no
+ * substring pre-filter), because the timestamps of the other events are what
+ * prove coverage. One walk instead of one per signal: with no sweep event on
+ * record anywhere (a repo that never swept), a second walk would re-read
+ * the same window on every session start.
  *
  * NAMED CEILING (BV-004): "first record older than the window" assumes the
  * ledger is append-ordered by time; concurrent appends can interleave by
- * seconds, which cannot move a 7-day verdict. REVISIT TRIGGER: a ledger writer
- * that back-dates records.
+ * seconds, which cannot move a verdict counted in days. REVISIT TRIGGER: a
+ * ledger writer that back-dates records.
  *
  * @param {string} repoRoot
  * @param {number} now epoch ms
- * @returns {{state: 'recent'|'absent'|'undeterminable', lastAt: string|null}}
- *   `absent` only when the walk provably covered the whole window — reached a
- *   record older than its start, or read every line of an uncut history.
- *   Truncated, unreadable or cut-before-the-window ⇒ `undeterminable`.
+ * @param {Array<{event: string, days: number}>} questions
+ * @returns {Array<{state: 'recent'|'absent'|'undeterminable', lastAt: string|null}>}
+ *   one per question, same order. `absent` only when the walk provably covered
+ *   that whole window — reached a record older than its start, or read every
+ *   line of an uncut history. Truncated, unreadable or cut-before-the-window ⇒
+ *   `undeterminable`.
  */
-function readBacklogRefineWindow(repoRoot, now) {
-  const windowStart = now - BACKLOG_REFINE_INTERVAL_DAYS * MS_PER_DAY;
-  let lastAt = null;
-  let covered = false;
+function readEventWindows(repoRoot, now, questions) {
+  const asked = questions.map((q) => ({
+    event: q.event,
+    windowStart: now - q.days * MS_PER_DAY,
+    lastAt: null,
+    covered: false,
+  }));
+  const open = () => asked.some((a) => a.lastAt === null && !a.covered);
+  if (asked.length === 0) return [];
   const scan = scanEventsBackwards({
     filePath: eventsFilePath(repoRoot),
     chunkBytes: TAIL_CHUNK_BYTES,
-    budgetMs: BACKLOG_SCAN_BUDGET_MS,
+    budgetMs: EVENT_WINDOW_SCAN_BUDGET_MS,
     onRecord: (rec) => {
       const ts = typeof rec?.timestamp === 'string' ? Date.parse(rec.timestamp) : NaN;
       if (!Number.isFinite(ts)) return false;
-      if (ts < windowStart) {
-        covered = true;
-        return true;
+      for (const a of asked) {
+        if (a.lastAt !== null || a.covered) continue;
+        if (ts < a.windowStart) a.covered = true;
+        // A record dated after `now` proves nothing about the window (clock
+        // skew, a hand-written line): skipping it keeps one such line from
+        // silencing the signal until it rotates out.
+        else if (rec.event === a.event && ts <= now) a.lastAt = rec.timestamp;
       }
-      // A record dated after `now` proves nothing about the window (clock
-      // skew, a hand-written line): skipping it keeps one such line from
-      // silencing the signal until it rotates out.
-      if (rec.event === BACKLOG_REFINE_EVENT && ts <= now) {
-        lastAt = rec.timestamp;
-        return true;
-      }
-      return false;
+      return !open();
     },
   });
-  if (lastAt !== null) return { state: 'recent', lastAt };
-  if (scan.unreadable.length > 0 || scan.truncated) return { state: 'undeterminable', lastAt: null };
-  if (covered || scan.gaps.length === 0) return { state: 'absent', lastAt: null };
-  return { state: 'undeterminable', lastAt: null };
+  return asked.map((a) => {
+    if (a.lastAt !== null) return { state: 'recent', lastAt: a.lastAt };
+    // Unreadable first: a source the walk could not read may hold the record,
+    // even when a later source proved the window covered.
+    if (scan.unreadable.length > 0) return { state: 'undeterminable', lastAt: null };
+    // Covered before truncated: a window the walk read past is proven, even if
+    // the budget ran out later while a LONGER window was still open.
+    if (a.covered) return { state: 'absent', lastAt: null };
+    if (scan.truncated) return { state: 'undeterminable', lastAt: null };
+    if (scan.gaps.length === 0) return { state: 'absent', lastAt: null };
+    return { state: 'undeterminable', lastAt: null };
+  });
 }
 
 /**
@@ -581,14 +610,19 @@ export async function computeMaintenanceDue(opts = {}) {
     undeterminable.push('generated-rules-expiring');
   }
 
-  // --- backlog-refinement (S8, #2094) --------------------------------------
-  // The signal asks the checker's OWN resolver whether this checkout is a
-  // target it can read (`resolveTarget`, a few `git remote -v` spawns). Two
-  // separate classifications disagreed twice (#2094 review): the signal stayed
-  // due on a repo the checker refused, with no run able to clear it. A repo
-  // the checker cannot serve — GitHub, no GitLab remote it can resolve, no
-  // remote, not a git repo — is `skipped`, out of the denominator. A git that
-  // could not be ASKED, or any other refusal, is `undeterminable`.
+  // --- backlog-refinement (S8, #2094) + quality-sweep (S9, #2390) ---------
+  // Both are "no record of event X inside a window", so both are answered by
+  // ONE events walk below; each signal first decides whether it is asked.
+  /** @type {Array<{id: string, event: string, days: number, detail: string}>} */
+  const windowQuestions = [];
+
+  // backlog-refinement: the signal asks the checker's OWN resolver whether this
+  // checkout is a target it can read (`resolveTarget`, a few `git remote -v`
+  // spawns). Two separate classifications disagreed twice (#2094 review): the
+  // signal stayed due on a repo the checker refused, with no run able to clear
+  // it. A repo the checker cannot serve — GitHub, no GitLab remote it can
+  // resolve, no remote, not a git repo — is `skipped`, out of the denominator.
+  // A git that could not be ASKED, or any other refusal, is `undeterminable`.
   try {
     const target = resolveTarget({ cwd: repoRoot, preferVcs: config?.vcs ?? null });
     if (!target.ok && BACKLOG_UNSERVED_REASONS.has(target.reason)) {
@@ -596,14 +630,56 @@ export async function computeMaintenanceDue(opts = {}) {
     } else if (!target.ok) {
       undeterminable.push('backlog-refinement');
     } else {
-      const refine = readBacklogRefineWindow(repoRoot, now);
-      if (refine.state === 'undeterminable') undeterminable.push('backlog-refinement');
-      else if (refine.state === 'absent') {
-        markDue('backlog-refinement', `none in ${BACKLOG_REFINE_INTERVAL_DAYS}d → run /backlog`);
-      }
+      windowQuestions.push({
+        id: 'backlog-refinement',
+        event: BACKLOG_REFINE_EVENT,
+        days: BACKLOG_REFINE_INTERVAL_DAYS,
+        detail: `none in ${BACKLOG_REFINE_INTERVAL_DAYS}d → run /backlog`,
+      });
     }
   } catch {
     undeterminable.push('backlog-refinement');
+  }
+
+  // quality-sweep: due when no QUALITY_SWEEP_EVENT lies within the size-tier
+  // interval (`quality-pulse/tier.mjs`, the same definition the quality-pulse
+  // CLI uses). The count stops past MEDIUM_MAX_LINES — beyond it the tier is
+  // `large` whatever follows — so a large repo pays for 50,000 lines, not for
+  // its size. Not a git repo ⇒ there is no tracked code to size: `skipped`, as
+  // backlog-refinement does. A git that could not be asked ⇒ `undeterminable`.
+  // HR-106: the detail names the interval AND the tier with the line count it
+  // was judged from. No own repair verb: the sweep has no visible command, it
+  // is the `quality-sweep` step of the housekeeping loop the banner's tail
+  // already names (`run /session housekeeping`, #2391).
+  try {
+    const size = countTrackedCodeLines({ repoRoot, stopAbove: MEDIUM_MAX_LINES });
+    if (!size.ok && size.reason === 'not-a-git-repo') {
+      skipped.push('quality-sweep');
+    } else if (!size.ok) {
+      undeterminable.push('quality-sweep');
+    } else {
+      const tier = sizeTierFor(size.lines);
+      const days = TIER_INTERVAL_DAYS[tier];
+      const lines = size.complete ? `${size.lines}` : `>${MEDIUM_MAX_LINES}`;
+      windowQuestions.push({
+        id: 'quality-sweep',
+        event: QUALITY_SWEEP_EVENT,
+        days,
+        detail: `none in ${days}d (${tier}, ${lines} code lines)`,
+      });
+    }
+  } catch {
+    undeterminable.push('quality-sweep');
+  }
+
+  try {
+    const answers = readEventWindows(repoRoot, now, windowQuestions);
+    windowQuestions.forEach((q, i) => {
+      if (answers[i].state === 'undeterminable') undeterminable.push(q.id);
+      else if (answers[i].state === 'absent') markDue(q.id, q.detail);
+    });
+  } catch {
+    for (const q of windowQuestions) undeterminable.push(q.id);
   }
 
   return {

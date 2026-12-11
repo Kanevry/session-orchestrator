@@ -198,7 +198,7 @@ Matchers are **case-sensitive**.
 set -euo pipefail
 
 input=$(cat)
-tool_name=$(echo "$input" | jq -r '.tool_name')
+tool_name=$(echo "$input" | jq -r '.tool_name' | tr -d '\r')
 
 if [[ ! "$tool_name" =~ ^[a-zA-Z0-9_]+$ ]]; then
   echo '{"decision": "deny", "reason": "Invalid tool name"}' >&2
@@ -211,7 +211,7 @@ In Node/`.mjs` hooks (our convention), same principle — parse stdin JSON, vali
 ### Path safety
 
 ```bash
-file_path=$(echo "$input" | jq -r '.tool_input.file_path')
+file_path=$(echo "$input" | jq -r '.tool_input.file_path' | tr -d '\r')
 
 # Deny path traversal
 [[ "$file_path" == *".."* ]] && { echo '{"decision":"deny","reason":"Path traversal"}' >&2; exit 2; }
@@ -292,7 +292,7 @@ Or config-based (matches our Session-Config pattern):
 
 ```bash
 CONFIG_FILE="$CLAUDE_PROJECT_DIR/.claude/config.json"
-enabled=$(jq -r '.strictMode // false' "$CONFIG_FILE" 2>/dev/null)
+enabled=$(jq -r '.strictMode // false' "$CONFIG_FILE" 2>/dev/null | tr -d '\r')
 [[ "$enabled" != "true" ]] && exit 0
 ```
 

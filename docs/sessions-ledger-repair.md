@@ -180,3 +180,59 @@ This check applies only to the absolute repair allowance. The exact relative
 repair exception is unchanged; the check is not a general vault-write boundary.
 Vault ledgers remain forbidden repair targets under this runbook, regardless
 of whether a command receives a guard allowance.
+
+## Catching up a checkout with local ledger lines (#1726)
+
+In a repo that versions `.orchestrator/metrics/*.jsonl`, the main checkout
+collects lines no commit carries: local sessions append there, and since #1514
+worktree sessions write `events.jsonl` and `sessions.jsonl` into the main
+checkout too (`resolveEventsLedgerRoot`; the other ledgers follow
+`resolveLedgerPath`, #1722). A `git merge --ff-only` then refuses, and the hand
+route is closed on purpose: the sessions-ledger guard denies every shell write
+into a file named `sessions.jsonl`, backups included.
+
+`scripts/ledger-catchup.mjs` is that route as one Node process. It does not
+fetch; fetch first. Without `--apply` it only prints the plan:
+
+```sh
+node scripts/ledger-catchup.mjs --repo-root /work/repo
+node scripts/ledger-catchup.mjs --repo-root /work/repo --apply
+```
+
+Start it from outside the repository, for example from the lead repo's
+session: a session working in the same repository holds a live session lock
+there, and the command refuses while one exists.
+
+It refuses (exit 1, nothing changed) on other dirty or staged files, a ledger
+change that is not a pure append, no fast-forward, a detached HEAD, a live
+session lock in the checkout or any of its linked worktrees, or an unfinished
+earlier run. An untracked ledger that the upstream does not create is left
+untouched. With `--apply` it
+backs up the local lines to `<git-common-dir>/so-ledger-catchup/<stamp>/`
+(JSON arrays, never `.jsonl`, never in the working tree), resets the ledgers,
+fast-forwards, and re-appends every line that the upstream did not add itself,
+after the ledger's validator accepted it (session, event, subagent,
+skill-invocation and learnings schema; any other ledger: a JSON object).
+Rejected lines go to `rejected.json` in the backup folder (exit 3). A failed
+merge restores the ledgers and keeps lines appended after the reset (exit 2).
+
+**The way back.** A finished run writes `result.json` into its backup folder.
+A run that stops after the merge (exit 4: a lock timeout, a closing account
+that does not add up) leaves the lines only in the backup, and every later run
+refuses with the folder named. Finish it with:
+
+```sh
+node scripts/ledger-catchup.mjs --repo-root /work/repo --resume /work/repo/.git/so-ledger-catchup/<stamp>
+```
+
+`--resume` repeats only the re-append and the closing account from the backup.
+It is idempotent: lines that are already back are not appended twice. Like a
+normal run, it refuses when the backup holds learnings lines and this host's
+learnings store role is not `writer` (#1516). It never merges: if the earlier
+run stopped between the reset and the merge, the lines come back but the
+checkout stays on its old commit. The report then says so (`merge_pending` in
+`--json`) and names the next step: a normal `--apply` run with the `--onto`
+from the backup (#2356).
+
+Whether these ledgers should be versioned in the main checkout at all stays
+the owner question in #1726.

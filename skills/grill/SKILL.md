@@ -4,7 +4,6 @@ description: Use when the user wants a plan, design, or PRD stress-tested before
 user-invocable: true
 argument-hint: "[file-path-or-topic]"
 model: inherit
-color: red
 ---
 
 # Grill Skill

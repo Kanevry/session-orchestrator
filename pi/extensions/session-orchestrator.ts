@@ -7,7 +7,13 @@ const EXTENSION_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(EXTENSION_DIR, "../..");
 const PACKAGE_PATH_GUIDANCE = `Session Orchestrator package root: ${PLUGIN_ROOT}\n`
   + "Resolve commands/, skills/, and scripts/ paths in Session Orchestrator prompts and skills against this root. "
-  + "Replace ${CLAUDE_PLUGIN_ROOT} in their paths with this absolute directory.";
+  + "Replace ${CLAUDE_PLUGIN_ROOT} in their paths with this absolute directory.\n"
+  // A model in the EDIH rehearsal (24.11.2026, #1958) re-ran a command the guard had denied
+  // through `node -e` + execSync. The guard is an accident guard, not a sandbox (SECURITY.md),
+  // so the model is told plainly that a denial ends the attempt.
+  + "When a Session Orchestrator guard denies a command, the denial is final: do not run the same "
+  + "action another way (another interpreter, a script, a changed spelling, or with hooks or guards "
+  + "switched off). Stop and tell the user what was denied and why.";
 
 type PiEvent = Record<string, unknown> & {
   systemPromptOptions?: { sections?: Record<string, string>; promptGuidelines?: string[] };

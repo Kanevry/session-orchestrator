@@ -33,3 +33,13 @@ There is no count table here. Both numbers come from the session shape resolved 
 - **Turn budget** — that wave's `maxTurns` (`null` on a `coordinatorDirect: true` wave, which dispatches no agents).
 
 > **The Quality wave's cap is a CAP, not a target.** Quality capacity is need-gated: the effective count is `min(<the wave's agentCap>, ceil((HIGH + MED gaps from the most recent qa-strategist run) / 3))`. 0 gaps → 0 test-writing tasks and the wave is skipped (the read-only review panel is unaffected); no qa-strategist signal at all → a conservative 1-2, never the blind cap. The shape marks this wave `qualityEarned: true`. Full rule: `SKILL.md` § Agent Count by Tier footnote.
+
+## Predictions (#2291)
+
+Feature and deep plans carry 3 to 5 predictions of how this session will go wrong or turn out different from the plan. Housekeeping and express-path plans carry none.
+
+- **Write them before the waves are assigned**, from the scope and the code read so far. A prediction derived from the finished plan repeats the plan's own assumptions.
+- **One sentence each, free text, checkable at close** against something this session will produce: a test run, a diff, a review finding, an issue state. Name the thing: "the sidecar schema test rejects the new field", not "there may be schema problems".
+- **No probability and no score.** A number asked of a model sits in a narrow band and is not a measurement (agents/vault `02-research/synthetische-personas-ssr-2026-11.md`).
+- **Do not rewrite a prediction after `/go`.** wave-executor copies the lines verbatim into STATE.md `## Predictions`; session-end marks each one against evidence.
+- A prediction is not a task and not a gate. If it names a risk the plan can remove, change the plan and keep the prediction.

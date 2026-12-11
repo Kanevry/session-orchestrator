@@ -144,6 +144,17 @@ Ceiling: the script does not verify the sigstore signature itself. It relies on 
 
 Still open: switching the default of `--publish` to route B (#1923). Route B has carried real releases since 5.21.0.
 
+## Advance the load worktree (#2338)
+
+The plugin marketplace source should point at a **load worktree** instead of the main checkout. Every session on the host loads hooks and skills from that source, so pointing it at the main checkout means a `git switch` or a broken intermediate state there breaks or weakens guards host-wide.
+
+- Configure the path host-locally: `owner.yaml` `paths.load-worktree`, or env `SO_LOAD_WORKTREE` (env wins). Never inside the repo, never under `.claude/worktrees/`. The marketplace source names this path.
+- Layout (#2346): the path is a **pointer**, a symlink. Each release tag gets its own worktree next to it at `<path>.tags/<tag>`, detached at the tag. The new tree is built completely first (`git worktree add`, then `npm ci --ignore-scripts` there when its tag pins dependencies; hooks need `js-yaml`), and only then the pointer is switched in one rename. Each lookup through the pointer during a release resolves either the complete old tree or the complete new one; whether the harness resolves a session's plugin path once or per file is not measured. A build that fails leaves the pointer where it was; the same command again finishes it.
+- Nothing is deleted. The previous tag worktree stays; the output prints `hint: … git worktree remove <path>` for it. Remove it by hand once no session uses it.
+- Refused: a directory at the path (the layout before #2346: build the new pointer first with `--path <new path>`, point the marketplace source and `paths.load-worktree` (or `SO_LOAD_WORKTREE`) at it — otherwise the next release silently creates a fresh pointer at the old path while the marketplace source stays on an old tag — and only then remove the old directory with `git worktree remove <path>` — removing it first leaves the marketplace source pointing at nothing, and every session started in that window loads no hooks, the destructive guard included), a pointer into anything but `<path>.tags/`, a dirty or branch-bound tag worktree, a live tree whose install is incomplete (`npm ci` there would delete `node_modules` under running sessions).
+- `release.mjs` runs this after every tail that leaves the tag in place (`--direct`, `--trusted`, `--resume-tail`). It never fails the release: a refusal or any error prints one `WARN` with the manual command. Not configured → nothing happens.
+- By hand: `node scripts/load-worktree.mjs --tag vX.Y.Z` (`--dry-run` shows the plan, `--json` one result line; exit 0 done, 1 refused or failed, 2 usage, 4 not configured).
+
 ## Post-publish — the human half
 
 `--publish` attempts registry verification and polls the live site itself. A target-confirmed receipt plus a delayed registry result is a reconciliation outcome, not a failed publish or a retry instruction: the receipt is persisted as `.orchestrator/runtime/release-<target>.json`, and `--reconcile` resumes from it. The proof lives in the gitignored runtime dir of the checkout or worktree that ran `--publish`: run `--reconcile` from that same checkout, because any other checkout reports `proof-missing`. What still needs a person:

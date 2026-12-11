@@ -11,7 +11,7 @@
  *
  * Exports:
  *   SCOPE, CHECK_IDS, SEVERITIES, SEVERITY_BY_CHECK, SKIP_REASONS,
- *   RUN_RECORD_SCHEMA_VERSION, LOCATOR_MAX_LENGTH,
+ *   RUN_RECORD_SCHEMA_VERSION, UNMEASURED_EXIT_CODE, LOCATOR_MAX_LENGTH,
  *   severityForAxeImpact(), makeFinding(), countBySeverity(), makeRunRecord()
  */
 
@@ -73,9 +73,9 @@ export const SEVERITY_BY_CHECK = Object.freeze({
 /**
  * Reasons a Stufe-1 step may be recorded as skipped in the run-record.
  *
- * - `device-mismatch`  — `set device` / `set viewport` did not produce the
- *   requested `window.innerWidth`; the viewport is skipped rather than filed
- *   under a wrong label (PRD § 3 AC "Stufe 1").
+ * - `apply-failed` — `set device` / `set viewport` failed.
+ * - `device-mismatch` — the applied viewport has no expected width, its width
+ *   differs from the expectation, or the viewport has no usable size or device.
  * - `pencil-unavailable` — Pen.app or its MCP surface is not reachable; the
  *   optional coverage step is skipped and the run still ends without error.
  * - `route-unreachable` — the route failed to load. It is a SKIP, not a
@@ -93,11 +93,15 @@ export const SEVERITY_BY_CHECK = Object.freeze({
  * @type {Readonly<Record<string, string>>}
  */
 export const SKIP_REASONS = Object.freeze({
+  APPLY_FAILED: 'apply-failed',
   DEVICE_MISMATCH: 'device-mismatch',
   PENCIL_UNAVAILABLE: 'pencil-unavailable',
   ROUTE_UNREACHABLE: 'route-unreachable',
   MEASURE_FAILED: 'measure-failed',
 });
+
+/** Stufe 1 could not produce a measurement or lacked a prerequisite. */
+export const UNMEASURED_EXIT_CODE = 2;
 
 /**
  * Schema version of the `.orchestrator/metrics/ux-grill.jsonl` run-record.

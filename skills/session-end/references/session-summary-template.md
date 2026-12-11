@@ -50,6 +50,11 @@ Present to the user:
 - [task id]: Erwartung „<sentence from the plan>“ — Ergebnis: <met | partly: … | missed: …>
 - only for tasks whose plan carried an `Erwartung`; write `keine Erwartung im Plan` when none did
 
+### Vorhersagen gegen Ergebnis [#2291]
+- P1: „<sentence from STATE.md `## Predictions`>“ — <eingetroffen | nicht eingetroffen | nicht beobachtbar> — Beleg: <command and result, file:line, issue>
+- one line per prediction, wording unchanged; omit the section when STATE.md carries no `## Predictions`
+- no evidence → `nicht beobachtbar`, never `nicht eingetroffen`; the counts are the record's `predictions` (session-metrics-write.md)
+
 ### Unresolved Review Findings (MED/LOW — recorded, not ticketed) [#617]
 - [MED] <finding> — <file:line> — <why deferred / fold decision>
 - [LOW] <finding> — <file:line>

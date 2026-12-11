@@ -4,7 +4,6 @@ description: Use this skill when the user requests a public website discoverabil
 user-invocable: true
 argument-hint: "[--manifest <file>] [--json] [--out <file>] [--max-requests-per-host <1..5>]"
 model: inherit
-color: cyan
 ---
 
 # Public Audit

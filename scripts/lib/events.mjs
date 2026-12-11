@@ -17,7 +17,9 @@
  *
  *   1. **Additive, never overriding.** The correlation keys are spread BEFORE
  *      `payload`, so any caller-supplied `session_id` / `semantic_session_id` /
- *      `wave` wins byte-for-byte. A payload that supplies EITHER session key
+ *      `wave` wins byte-for-byte — except `wave: null` (#2218; passed by
+ *      `own-wave.mjs` and `wave-transcript-tail.mjs`), which the wave fill may
+ *      replace with a proven own number. A payload that supplies EITHER session key
  *      suppresses the session fill entirely (both keys), so a caller that
  *      deliberately pins attribution elsewhere — `vault-mirror/telemetry.mjs`
  *      pins to `SO_PROJECT_DIR` and passes both keys — is untouched.
@@ -51,6 +53,7 @@ import {
   readdirSync,
   realpathSync,
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -393,8 +396,9 @@ function waveForRecord(root, attribution) {
  *
  * Correlation envelope (#1177 FA3). When the payload carries neither session
  * key, `session_id`/`semantic_session_id` are filled from
- * {@link attributionForRecord}; when it carries no `wave`, `wave` is filled
- * from the OWN wave-scope manifest. Both are additive and omitted whenever
+ * {@link attributionForRecord}; when it carries no `wave` or `wave: null`,
+ * `wave` is filled from the OWN wave-scope manifest (a filled number replaces
+ * the `null`; without one the `null` stays). Both are additive and omitted whenever
  * ownership is unproven — see the module header for the three rules.
  *
  * The webhook body deliberately stays `{ event_type, source, payload }` with the
@@ -438,9 +442,17 @@ export async function emitEvent(type, payload = {}, opts = {}) {
   if (payload.session_id === undefined && payload.semantic_session_id === undefined) {
     Object.assign(correlation, attributionForRecord(attributionRoot));
   }
-  if (payload.wave === undefined) {
+  // `wave: null` is a producer saying "no own wave known from MY lookup" (#2218).
+  // Two producers pass it: `hooks/_lib/own-wave.mjs` (agent stop/start) and
+  // `scripts/lib/wave-transcript-tail.mjs` `readWaveNumber()` (stagnation_detected,
+  // null when the manifest is unbound or its wave is not a number). The fill
+  // stamps only a wave it proves as OWN, which then replaces the null; a number
+  // from the caller still wins.
+  const fillWave = payload.wave === undefined || payload.wave === null;
+  if (fillWave) {
     Object.assign(correlation, waveForRecord(attributionRoot, correlation));
   }
+  const filledWave = fillWave && correlation.wave !== undefined ? { wave: correlation.wave } : {};
 
   // Build the JSONL record: timestamp + event first, payload spreads last, and
   // `stampEventSchemaVersion()` — the schema module's own stamper, which only
@@ -453,6 +465,7 @@ export async function emitEvent(type, payload = {}, opts = {}) {
     event: type,
     ...correlation,
     ...payload,
+    ...filledWave,
   });
 
   // Validate BEFORE any side effect — no line, no directory, no webhook (#1177).
@@ -514,6 +527,74 @@ export async function emitEvent(type, payload = {}, opts = {}) {
       maxBytes: 64 * 1024,
     }).catch(() => {});
   }
+}
+
+/**
+ * {@link emitEvent}, but at most ONCE per `onceKey` — for a decision a hook
+ * repeats on every tool call that carries no new fact after the first record.
+ *
+ * Why (2026-12-11): `orchestrator.scope.foreign_session_ignored` fired on every
+ * Edit and Bash call of every session in a checkout holding a peer's (or a dead
+ * session's) wave-scope manifest — 9,056 of 11,410 ledger lines (79 %) since
+ * 2026-12-04 came from ONE manifest left behind on 2026-11-29, and the flood
+ * forced the ledger into rotation (HR-101).
+ *
+ * DEDUPE: the `recordRefusedGrantOncePerWave` pattern (hooks/enforce-scope.mjs)
+ * — an exclusive create (`flag: 'wx'`) of
+ * `<.orchestrator of the ledger>/tmp/event-once/<type>/<sha256(key)[:16]>`.
+ * Exclusive create is atomic, so of two racing hook processes exactly one
+ * emits. With `opts.onceFile`, that file's mtime and size join the key, so a
+ * rewritten (e.g. rebound) manifest is reported again. Any marker failure other
+ * than EEXIST still emits: over-reporting beats a silent gap. Markers live in
+ * gitignored `.orchestrator/tmp/` and are never cleaned here.
+ *
+ * @param {string} type
+ * @param {object} payload
+ * @param {object} opts — {@link emitEvent} options plus `onceKey` (string,
+ *   required) and optional `onceFile` (absolute path).
+ * @returns {Promise<boolean>} true when this call wrote the record.
+ */
+export async function emitEventOnce(type, payload = {}, opts = {}) {
+  const { onceKey, onceFile, ...emitOpts } = opts;
+  // A relative root would put the marker relative to the cwd while emitEvent
+  // refuses the write — the event would be silenced without ever being written.
+  if (
+    emitOpts.filePath === undefined &&
+    emitOpts.repoRoot !== undefined &&
+    (typeof emitOpts.repoRoot !== 'string' || !path.isAbsolute(emitOpts.repoRoot))
+  ) {
+    await emitEvent(type, payload, emitOpts);
+    return false;
+  }
+  let marker = null;
+  if (typeof onceKey === 'string' && onceKey !== '') {
+    try {
+      let key = onceKey;
+      if (typeof onceFile === 'string' && onceFile !== '') {
+        try {
+          const st = await fs.stat(onceFile);
+          key += `|${st.mtimeMs}|${st.size}`;
+        } catch { key += '|unreadable'; }
+      }
+      const orchestratorDir = path.dirname(path.dirname(emitOpts.filePath ?? eventsFilePath(emitOpts.repoRoot)));
+      const markerDir = path.join(orchestratorDir, 'tmp', 'event-once', String(type).replace(/[^A-Za-z0-9._-]/g, '_'));
+      const candidate = path.join(markerDir, createHash('sha256').update(key).digest('hex').slice(0, 16));
+      try { await fs.mkdir(markerDir, { recursive: true }); } catch { /* the create below decides */ }
+      await fs.writeFile(candidate, `${new Date().toISOString()}\n`, { flag: 'wx' });
+      marker = candidate;
+    } catch (e) {
+      if (e?.code === 'EEXIST') return false;
+    }
+  }
+  try {
+    await emitEvent(type, payload, emitOpts);
+  } catch (e) {
+    // The marker claims "written"; a failed write (EACCES, ENOSPC, a schema
+    // refusal) must not silence this manifest state for good (#2441 review).
+    if (marker) await fs.unlink(marker).catch(() => {});
+    throw e;
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------

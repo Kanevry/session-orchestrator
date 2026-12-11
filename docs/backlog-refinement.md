@@ -134,8 +134,8 @@ the newest iid retain the loaded-only bound. "Not open" means: not in the open l
 |---|---|---|
 | `link.dependency-closed` | a dependency phrase points at a local issue that is not open | warn |
 | `status.blocked-refs-closed` | `status:blocked`, the description has at least one local reference, and none of them is open | info |
-| `status.review-mr-merged` | `status:review` and a merged MR appears in `closed_by`, or a merged related MR has a title that identifies the issue | warn |
-| `status.review-no-mr` | `status:review`, no related merge request, and no merged closing MR | info |
+| `status.review-mr-merged` | The issue has `status:review` or `status:in-review`, and either a merged MR appears in `closed_by` or a merged related MR has a title that identifies the issue | warn |
+| `status.review-no-mr` | The issue has `status:review` or `status:in-review` and has neither a related merge request nor a merged closing MR | info |
 
 `status.review-*` read `issues/:iid/related_merge_requests` (the list field `merge_requests_count`
 was measured wrong on this instance). For the merged check the checker also reads
@@ -199,9 +199,9 @@ Reported as metrics only, never as findings: closed issues with every checkbox s
 | Module | Export | Contract |
 |---|---|---|
 | `scripts/lib/backlog-refine/fetch.mjs` | `resolveTarget({ repo, host, cwd, gitRun })` | `{ ok: true, vcs: 'gitlab', host, projectPath, cwd, checkoutRoot? }` or `{ ok: false, reason }`. `repo` absent → the checkout at `cwd`; a path to a directory → that checkout; otherwise `group/name` on `host` (default: the host of the checkout at `cwd`). `checkoutRoot` is present when the target matches that checkout. Uses `scripts/lib/vcs-repo-spec.mjs`. |
-| | `fetchBacklog({ target, closedDays, now, run, timeoutMs })` | `{ ok: true, open, closed, newestIid, paginationUnmeasured }` (normalized issues; `closed` filtered to `closed_at` inside the window) or `{ ok: false, reason }`. Follows pagination to the end; compares unique iids with each list's first-page `X-Total` before local filtering. `newestIid` is 0 for an empty project; `paginationUnmeasured` lists `open`/`closed` when their first-page count is unavailable. These metadata fields are optional for injected callers. |
-| | `fetchRelatedMrs({ target, iids, run, timeoutMs })` | `Map<iid, { state: 'measured', mrs: [{ iid, state, title, project_id }], closedBy: [{ iid, state, title, project_id }] \| null } \| { state: 'not-measured', reason }>`. `closedBy: null` marks a failed closing-MR lookup. |
-| `scripts/lib/backlog-refine/criteria.mjs` | `selectMrLookups({ open, max })` | `{ iids, capped }` — the `status:review` issues to look up |
+| | `fetchBacklog({ target, closedDays, now, run, timeoutMs, sleep, onRecovered })` | `{ ok: true, open, closed, newestIid, paginationUnmeasured }` (normalized issues; `closed` filtered to `closed_at` inside the window) or `{ ok: false, reason }`. Follows pagination to the end and compares unique iids with each list's first-page `X-Total` before local filtering. `newestIid` is 0 for an empty project. `paginationUnmeasured` lists `open`/`closed` when their first-page count is unavailable. These metadata fields are optional for injected callers. Optional `sleep(ms)` controls the retry pause and `onRecovered(message)` reports a successful retry. |
+| | `fetchRelatedMrs({ target, iids, run, timeoutMs, sleep, onRecovered })` | `Map<iid, { state: 'measured', mrs: [{ iid, state, title, project_id }], closedBy: [{ iid, state, title, project_id }] \| null } \| { state: 'not-measured', reason }>`. `closedBy: null` marks a failed closing-MR lookup. `sleep(ms)` and `onRecovered(message)` are optional as above. |
+| `scripts/lib/backlog-refine/criteria.mjs` | `selectMrLookups({ open, max })` | `{ iids, capped }` — the `status:review` or `status:in-review` issues to look up |
 | | `evaluateBacklog({ open, closed, relatedMrs, mrLookupCapped, now, closedDays, newestIid, taxonomyMarkdown })` | `{ population, taxonomy, checks, findings, metrics, epics }`. Pure, no I/O. Optional `newestIid` extends the local-reference bound. The CLI passes the committed rule as `taxonomyMarkdown`, or `null` if the source is unavailable. A `null` or omitted value uses the legacy type heuristic. |
 | `scripts/lib/backlog-refine/report.mjs` | `buildReport({ target, evaluation, measuredAt, closedDays })` | the report object below |
 | | `renderMarkdown(report)` | string |
@@ -252,7 +252,10 @@ Exit 0: report produced (with or without findings). Exit 1: usage error (unknown
 `--json` together with `--markdown`, a target that is not a GitLab checkout or project). Exit 2: the
 tracker could not be read (`glab` missing, not authenticated, API error, timeout, including failure
 of the newest-issue request or an invalid iid in its nonempty response), or `--out` could not
-be written. If the number of unique issues fetched
+be written. A read with a nonzero exit is retried once after 200 ms. Timeouts, signals, invocation
+errors including unknown flags, HTTP 4xx responses other than 408, and unreadable responses are
+never retried. A successful retry emits one stderr line with the first failure. If both attempts
+fail, the failure reason includes both attempts. If the number of unique issues fetched
 differs from a list's first-page `X-Total`, the checker exits 2, reports both counts on stderr,
 and produces no report. If a first-page `X-Total` is unavailable, the run succeeds and emits exactly one stderr
 line naming the affected lists whose pagination completeness was not measured; report JSON has no
@@ -315,6 +318,7 @@ because references also exist where nobody created the link.
   reference bound, including when the newest issue was closed before the window. Imported issues
   can make the latest creation timestamp differ from the maximum iid; references above the bound
   may still be missed. Revisit with a guaranteed maximum-iid lookup if the API supports it.
+- In the worst case, each read adds one attempt with the full 30-second timeout.
 - **Pages are read by offset.** An issue closed while the list is being read can shift the
   following pages by one and drop an issue from the read. A count above or below the first-page
   `X-Total` after deduplication fails with exit 2. A concurrent change can therefore cause

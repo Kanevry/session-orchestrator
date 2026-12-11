@@ -845,6 +845,17 @@ function commitDirs(command, startDir, lib) {
  *
  * Cost on a command without a commit: one or two linear word tests.
  *
+ * Ceiling (BV-004, #1670 item 4): the record is written BEFORE the commit runs,
+ * because this is a PreToolUse hook. When a sibling guard or a pre-commit hook
+ * then refuses the commit, the session owns a recorded tree with no commit of
+ * its own. The reader (`session-commit-files.mjs`) diffs `start_ref..HEAD`
+ * inside the tree: that is empty only while HEAD there stays at start_ref. Any
+ * later HEAD move in that tree (a foreign commit, pull, rebase, switch) is then
+ * attributed to this session, the same over-report plan-verification.md
+ * § Multi-tree tells /close to check against the tree's reflog. Closing it would
+ * need a PostToolUse confirmation step, a new hook surface. Revisit when a
+ * consumer treats a recorded tree as proof that the session committed there.
+ *
  * @param {object} input - the hook payload
  * @param {string} command
  * @returns {Promise<void>}

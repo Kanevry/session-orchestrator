@@ -140,8 +140,7 @@ async function main() {
       `Read or verify it without writing:`,
       `  node scripts/check-sessions-integrity.mjs`,
       `Editing the file in place skips schema validation and can rewrite existing records.`,
-      `Override (intentional maintenance only): run the session with`,
-      `SO_DISABLED_HOOKS=${HOOK_NAME}`,
+      `For intentional maintenance, the operator configures the environment they launch the session with.`,
       `See: GitLab #1443, skills/session-end/session-metrics-write.md`,
     ].join('\n'),
   );

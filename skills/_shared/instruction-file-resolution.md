@@ -83,7 +83,7 @@ Every site that reads or references the project-instruction file links here inst
 - `skills/` — `claude-md-drift-check/`, `wave-executor/wave-loop.md`, `vault-mirror/SKILL.md`, `vault-sync/SKILL.md` + `validator.mjs`, `plan/{mode-new,mode-feature,SKILL}.md`, `session-end/{SKILL,drift-operations,phase-3-2-docs-verification}.md`, `session-start/{SKILL,phase-8-5-express-path,phase-2-5-docs-planning}.md`, `docs-orchestrator/SKILL.md`, `discovery/probes-session.md`, `evolve/SKILL.md`, `_shared/{bootstrap-gate,config-reading}.md`.
 - `scripts/` — `lib/common.mjs` (this helper), any future readers of repo-root instruction files.
 - `commands/` — any user-facing command help that names the config file.
-- `hooks/` — `pre-edit-scope.mjs` and similar handlers that gate edits against the config file.
+- `hooks/` — `post-edit-validate.mjs` reads the config file for `typecheck-command`. `enforce-scope.mjs` uses the enforcement settings carried in `wave-scope.json`.
 - `tests/` — `tests/skills/instruction-file-alias-coverage.test.mjs` enforces that every site listing `CLAUDE.md` also names `AGENTS.md` (or is on its documented exception list).
 
 When adding a new consumer, update the sweep test exception list **only** if the omission of `AGENTS.md` is intentional (e.g., a banner string that names a specific platform). Default to mentioning both.

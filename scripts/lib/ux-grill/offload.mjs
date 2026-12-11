@@ -28,6 +28,8 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
+import { UNMEASURED_EXIT_CODE } from './schema.mjs';
+
 /** Marker prefix of every line this protocol writes to stdout. */
 export const FRAME_PREFIX = 'UXGRILL-OFFLOAD';
 /** One JSON summary line: `UXGRILL-OFFLOAD RESULT {...}`. */
@@ -48,6 +50,11 @@ export const OFFLOAD_EXIT_MESSAGES = Object.freeze({
   8: 'the offload job still has a run in progress',
   10: 'offload refused admission: the host is overloaded right now (offload status); retry later or pick another host with -H',
 });
+
+/** Map the framed host error independently of the transport's exit code. */
+export function hostRunFailureExitCode(code) {
+  return code === 'agent-browser-missing' || code === 'no-measurements' ? UNMEASURED_EXIT_CODE : 3;
+}
 
 /** Error with a stable `code` for every refusal in this module and its two callers. */
 export class OffloadGrillError extends Error {

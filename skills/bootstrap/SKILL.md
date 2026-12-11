@@ -226,7 +226,7 @@ Entered when `$ARGUMENTS` contains `--upgrade <tier>`. No scaffolding questions 
 
 6a. **Ignore runtime artifacts and hook logs (#1489 Pkt 17, #1495, #2246).** Execute the bash block in [`_shared-template.md#store-lock-ignore`](_shared-template.md) regardless of the delta. This adds missing patterns to the existing `.gitignore`, including the three exact hook-log paths, on an existing repo's next upgrade. The block appends only missing lines. Step 8 leaves the append unstaged, and step 9 names it.
 
-7. **Update bootstrap.lock atomically.** Overwrite `.orchestrator/bootstrap.lock` with `tier: <TARGET_TIER>`. Preserve a validated existing `archetype`; when upgrading a null Fast archetype, record the newly confirmed ID and scaffold source. Update `timestamp` to now. Preserve the prior `source` otherwise. Write `plugin-version` from `${CLAUDE_PLUGIN_ROOT}/package.json` (current plugin version at upgrade time).
+7. **Update bootstrap.lock atomically.** Overwrite `.orchestrator/bootstrap.lock` with `tier: <TARGET_TIER>`. Preserve a validated existing `archetype`; when upgrading a null Fast archetype, record the newly confirmed ID and scaffold source. Update `timestamp` to now. Preserve the prior `source` otherwise. Write `plugin-version` from `${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json` field `version` (current plugin version at upgrade time).
 
 8. **Commit.** Stage only the delta files that were just written and commit:
    ```bash
@@ -454,7 +454,7 @@ tier: <CONFIRMED_TIER>
 archetype: <CONFIRMED_ARCHETYPE or null>
 timestamp: <current ISO 8601 UTC timestamp>
 source: <projects-baseline | plugin-template | claude-init>
-plugin-version: <current plugin version from package.json>
+plugin-version: <current plugin version from ${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json>
 ```
 
 Determine `source`:
@@ -462,10 +462,10 @@ Determine `source`:
 - `claude-init` if `claude init` was used successfully on Claude Code
 - `plugin-template` otherwise
 
-Read `plugin-version` from the session-orchestrator plugin's `package.json` (`${CLAUDE_PLUGIN_ROOT}/package.json`, field `version`). This enables the freshness probe (#290) to detect plugin upgrades that need re-bootstrap. Example:
+Read `plugin-version` from the session-orchestrator plugin manifest (`${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json`, field `version`, kept equal to `package.json` by `validate-plugin`). This enables the freshness probe (#290) to detect plugin upgrades that need re-bootstrap. Example:
 
 ```bash
-PLUGIN_VERSION="$(node -e "const p=require('${CLAUDE_PLUGIN_ROOT}/package.json');console.log(p.version);" 2>/dev/null || node --input-type=module -e "import pkg from '${CLAUDE_PLUGIN_ROOT}/package.json' assert {type:'json'}; console.log(pkg.version);")"
+PLUGIN_VERSION="$(node -e "const p=require('${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json');console.log(p.version);" 2>/dev/null || node --input-type=module -e "import pkg from '${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json' assert {type:'json'}; console.log(pkg.version);")"
 ```
 
 The template's initial git commit includes `bootstrap.lock`. If the template already wrote the lock file (as `fast-template.md` does), skip this step — the lock is already committed.

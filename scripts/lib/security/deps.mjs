@@ -15,7 +15,7 @@
  *                  severity >= the repo's audit threshold and not dev-only
  *   can-wait       severity below the threshold
  *   not-reachable  dev-only in package-lock.json, or a direct dependency with
- *                  no static import found, the latter also only in package-lock.json
+ *                  no static import found and severity below critical, only in package-lock.json
  *                  (other formats measure neither the dev flag nor direct vs nested
  *                  copies); a transitive production package never
  *   (none)         severity not measurable → finding state `not-measurable`
@@ -24,9 +24,10 @@
  */
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { parse as parseYaml } from 'yaml';
 
 import { severityRank } from '../security-delta/contract.mjs';
-import { defaultRunGit, PIP_INDEX_UNVERIFIABLE, readLockfileDelta } from '../security-delta/lockfiles.mjs';
+import { defaultRunGit, isRegularMode, PIP_INDEX_UNVERIFIABLE, readLockfileDelta, treeModes } from '../security-delta/lockfiles.mjs';
 import { filterPublicPackages, readHostNpmrcPolicy, readNpmrcPolicy } from '../security-delta/npmrc.mjs';
 import { runLockfileCheck } from '../security-delta/osv.mjs';
 import { EMPTY_TREE } from '../security-pulse/refresh.mjs';
@@ -125,7 +126,6 @@ function devFlags(text) {
     if (typeof entry.name === 'string' && entry.name !== '') names.add(entry.name);
     for (const name of names) {
       const k = `${name}\0${entry.version}`;
-      // devOptional packages are still installed under --omit=dev: not dev-only.
       flags.set(k, (flags.get(k) ?? true) && entry.dev === true);
     }
   }
@@ -178,23 +178,15 @@ async function importCensus(git, sha, dir, name) {
   return out.split('\n').filter((l) => l && !/(^|[/:])node_modules\//.test(l)).length;
 }
 
-/**
- * Why a lockfile yielded no package: the reader reports `unparsed`/`unpinned` only
- * in aggregate, so it is re-run for this one file (git reads are memoised).
- * Ceiling: outside package-lock.json v2/v3 (see isEmptyPackageLock), an empty
- * lockfile and an unsupported format version (package-lock v1) both read zero
- * entries and cannot be told apart; both count as not measurable.
- */
-async function unlistedReason(git, repoRoot, sha, env, file) {
-  const onlyThis = (args) => (args[0] === 'diff' && args[1] === '--name-only' ? Promise.resolve(`${file}\0`) : git(args));
-  try {
-    const one = await readLockfileDelta({ repoRoot, base: EMPTY_TREE, head: sha, runGit: onlyThis, env });
-    if (one.unparsed > 0) return 'lockfile unreadable or unparsable';
-    if (one.unpinned > 0) return 'no ==-pinned requirement';
-    return 'no package entry read (empty or unsupported lockfile format)';
-  } catch {
-    return 'lockfile unreadable or unparsable';
-  }
+function unlistedReason({ invalid, unpinned }) {
+  if (invalid > 0) return 'lockfile unreadable or unparsable';
+  if (unpinned > 0) return 'no ==-pinned requirement';
+  return 'no package entry read (empty or unsupported lockfile format)';
+}
+
+function noPublicReason(missed) {
+  if (missed === 0) return PRIVATE_ONLY;
+  return `${missed} ${missed === 1 ? 'entry' : 'entries'} without a usable version or pin; no public package to check`;
 }
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -211,21 +203,9 @@ const DEP_FIELDS = Object.keys(DEP_FIELD_IS_LIST);
 /** Any value other than `{}` (or `[]` for a list field), e.g. non-empty, string, `true`, number, null, declares something. */
 const isEmptyField = (k, v) => (isPlainObject(v) && Object.keys(v).length === 0)
   || (DEP_FIELD_IS_LIST[k] && Array.isArray(v) && v.length === 0);
+const declaresField = (obj, key) => Object.hasOwn(obj, key) && !isEmptyField(key, obj[key]);
 /** A plain object none of whose own DEP_FIELDS declares anything. */
-const declaresNothing = (o) => isPlainObject(o) && DEP_FIELDS.every((k) => !Object.hasOwn(o, k) || isEmptyField(k, o[k]));
-
-/** git modes of a regular blob; a symlink (120000) shows its target text, not the file it points to. */
-const isRegularMode = (mode) => mode === '100644' || mode === '100755';
-
-/** git mode of one root-relative path at `sha`, or null when absent or unreadable. */
-async function modeOrNull(git, sha, rel) {
-  try {
-    const m = /^(\d{6}) \S+ \S+\t/.exec(String((await git(['ls-tree', '--full-tree', '-z', sha, '--', rel])) ?? ''));
-    return m ? m[1] : null;
-  } catch {
-    return null;
-  }
-}
+const declaresNothing = (o) => isPlainObject(o) && !DEP_FIELDS.some((k) => declaresField(o, k));
 
 /** JSON.parse that returns null instead of throwing. */
 function parseOrNull(text) {
@@ -234,6 +214,77 @@ function parseOrNull(text) {
   } catch {
     return null;
   }
+}
+
+/** BV-004: judge declared workspace membership at the commit. Revisit if stale
+ * workspace lockfiles need a manifest-to-resolved-version consistency check. */
+async function workspacePatterns(git, sha, tree, lockfile) {
+  const npm = path.posix.basename(lockfile) === 'package-lock.json';
+  const config = path.posix.join(path.posix.dirname(lockfile), npm ? 'package.json' : 'pnpm-workspace.yaml');
+  if (!isRegularMode(tree.get(config))) return [];
+  const text = await showOrNull(git, sha, config);
+  if (text === null) return [];
+  if (npm) {
+    const ws = parseOrNull(text)?.workspaces;
+    return Array.isArray(ws) ? ws : ws?.packages;
+  }
+  try {
+    const workspace = parseYaml(text);
+    if (workspace !== null && !isPlainObject(workspace)) return [];
+    return workspace?.packages ?? ['.'];
+  } catch {
+    return []; // An unreadable declaration cannot establish workspace membership.
+  }
+}
+
+function workspaceContains({ root, patterns }, dir) {
+  const rel = path.posix.relative(root, dir);
+  if (rel === '..' || rel.startsWith('../')) return false;
+  let included = false;
+  for (const pattern of patterns) {
+    if (typeof pattern !== 'string') continue;
+    const exclude = pattern.startsWith('!');
+    const glob = (exclude ? pattern.slice(1) : pattern).replace(/^\.\//, '').replace(/\/$/, '');
+    if (path.posix.matchesGlob(rel, glob)) {
+      if (exclude) return false;
+      included = true;
+    }
+  }
+  return included;
+}
+
+async function uncheckedManifests(git, sha, tree, locks) {
+  const jsLocks = locks.filter((f) => ['package-lock.json', 'pnpm-lock.yaml'].includes(path.posix.basename(f)));
+  const locked = new Set(jsLocks.map((f) => path.posix.dirname(f)));
+  const workspaces = [];
+  for (const file of jsLocks) {
+    const patterns = await workspacePatterns(git, sha, tree, file);
+    if (Array.isArray(patterns) && patterns.length) workspaces.push({ root: path.posix.dirname(file), patterns });
+  }
+  const findings = [];
+  for (const [file, mode] of tree) {
+    if (path.posix.basename(file) !== 'package.json' || file.split('/').includes('node_modules')) continue;
+    const dir = path.posix.dirname(file);
+    if (locked.has(dir) || workspaces.some((ws) => workspaceContains(ws, dir))) continue;
+    let reason = 'no npm or pnpm lockfile in this directory or a covering workspace';
+    if (isRegularMode(mode)) {
+      const manifest = parseOrNull(await showOrNull(git, sha, file));
+      if (isPlainObject(manifest)) {
+        if (!declaresField(manifest, 'dependencies') && !declaresField(manifest, 'optionalDependencies')) continue;
+        if (typeof manifest.name === 'string' && /\{\{[^{}]+\}\}/.test(manifest.name)) continue;
+      } else {
+        reason = 'manifest unreadable or not a JSON object';
+      }
+    } else {
+      reason = mode === '120000' ? 'manifest is a symlink' : 'manifest is not a regular file';
+    }
+    findings.push({
+      id: `manifest-unchecked:${file}`, class: 'manifest-unchecked', state: 'not-measurable', file,
+      detail: `manifest ${file}: dependencies not checked`,
+      reason,
+    });
+  }
+  return findings;
 }
 
 /**
@@ -252,9 +303,9 @@ function parseOrNull(text) {
  *   target text, not as the file npm reads).
  * Anything else, including a read or parse failure, stays not measurable.
  */
-async function isEmptyPackageLock(git, sha, file) {
+async function isEmptyPackageLock(git, sha, file, tree) {
   if (path.posix.basename(file) !== 'package-lock.json') return false;
-  if (!isRegularMode(await modeOrNull(git, sha, file))) return false;
+  if (!isRegularMode(tree.get(file))) return false;
   const doc = parseOrNull(await showOrNull(git, sha, file));
   if (!declaresNothing(doc) || !Object.hasOwn(doc, 'lockfileVersion')) return false;
   if (doc.lockfileVersion !== 2 && doc.lockfileVersion !== 3) return false;
@@ -264,7 +315,7 @@ async function isEmptyPackageLock(git, sha, file) {
   if (keys.length > 1 || (keys.length === 1 && (keys[0] !== '' || !declaresNothing(pkgs[''])))) return false;
   const dir = path.posix.dirname(file);
   const manifestPath = dir === '.' ? 'package.json' : `${dir}/package.json`;
-  if (!isRegularMode(await modeOrNull(git, sha, manifestPath))) return false;
+  if (!isRegularMode(tree.get(manifestPath))) return false;
   const manifest = parseOrNull(await showOrNull(git, sha, manifestPath));
   return declaresNothing(manifest);
 }
@@ -326,7 +377,9 @@ async function rankFinding(git, sha, ctx, f, file, threshold, detailReason) {
     };
   }
   let rank;
-  if (devOnly === true || (reachMeasured && direct && imports === 0)) rank = 'not-reachable';
+  // BV-004: the census can miss runtime loads. Revisit the below-critical rule
+  // if a missed load causes a production advisory to be deferred.
+  if (devOnly === true || (reachMeasured && direct && imports === 0 && f.severity !== 'critical')) rank = 'not-reachable';
   else if (severityRank(f.severity) <= severityRank(threshold)) rank = 'fix-now';
   else rank = 'can-wait';
   const fix = proposedFix(f, direct);
@@ -381,8 +434,13 @@ export async function run({ repoRoot, ref, env, request }) {
   try {
     const git = memoGit(repoRoot);
     const delta = await readLockfileDelta({ repoRoot, base: EMPTY_TREE, head: sha, runGit: git, env });
+    const tree = await treeModes(git, sha);
+    const manifests = await uncheckedManifests(git, sha, tree, delta.files);
     if (delta.files.length === 0) {
-      return makeResult({ mode, status: 'skipped', basis, reason: 'no lockfile (package-lock.json, pnpm-lock.yaml, uv.lock, requirements*.txt) in the tree' });
+      return makeResult({
+        mode, status: 'skipped', basis, findings: manifests, notChecked: manifests.length,
+        reason: 'no lockfile (package-lock.json, pnpm-lock.yaml, uv.lock, requirements*.txt) in the tree',
+      });
     }
     const check = await runLockfileCheck({
       repoRoot,
@@ -444,6 +502,7 @@ export async function run({ repoRoot, ref, env, request }) {
 
     const serviceFailed = check.status === 'degraded' && SERVICE_FAILURES.has(check.reason);
     const unchecked = []; // { file, reason }: lockfiles that exist but of which nothing was checked
+    findings.push(...manifests);
     let skippedFiles = 0;
     for (const file of [...delta.files].sort()) {
       const mine = findings.filter((x) => x.file === file);
@@ -457,28 +516,45 @@ export async function run({ repoRoot, ref, env, request }) {
       const base = { id: `lockfile:${file}`, check: `lockfile ${file}`, file, counts };
       const summary = `${counts.fixNow} fix now, ${counts.canWait} can wait, ${counts.notReachable} not reachable, ${counts.notMeasurable} severity not measurable`;
       const sent = publicCount.get(file) ?? 0;
+      const gaps = delta.gapsByFile.get(file);
+      const missed = gaps.invalid + gaps.unpinned;
       if (serviceFailed && mine.length === 0) {
         checks.push({ ...base, state: 'not-measurable', detail: 'advisories not read', reason: `advisory service failed (${check.reason})` });
       } else if (mine.length === 0 && sent === 0) {
         const listed = listedCount.get(file) ?? 0;
         const dir = path.posix.dirname(file);
         if (listed > 0 && !filterGap.has(dir)) {
-          // Every package is private: nothing was sent by design. Skipped, not unchecked.
           skippedFiles += 1;
-          checks.push({ ...base, state: 'skipped', detail: `${listed} package(s) listed, all private`, reason: PRIVATE_ONLY });
-        } else if (listed === 0 && await isEmptyPackageLock(git, sha, file)) {
+          checks.push({ ...base, state: 'skipped', detail: `${listed} private package(s) with a usable version`, reason: noPublicReason(missed) });
+          // Review M4 (#2211): beside a measured lockfile the run ends ok, so the gap must be a finding.
+          if (missed > 0) {
+            findings.push({
+              id: `lockfile-partial:${file}`, class: 'lockfile-partial', state: 'not-measurable', file,
+              detail: `${missed} ${missed === 1 ? 'entry' : 'entries'} not checked`,
+              reason: 'lockfile entries without a usable version or pin',
+            });
+          }
+        } else if (listed === 0 && await isEmptyPackageLock(git, sha, file, tree)) {
           checks.push({ ...base, state: 'pass', detail: '0 packages; nothing to check' });
         } else {
-          const reason = listed > 0 ? 'private-package filter not measurable (unreadable .npmrc or pip index)' : await unlistedReason(git, repoRoot, sha, env, file);
+          const reason = listed > 0 && filterGap.has(dir) ? 'private-package filter not measurable (unreadable .npmrc or pip index)' : unlistedReason(gaps);
           unchecked.push({ file, reason });
           checks.push({ ...base, state: 'not-measurable', detail: 'no package of this lockfile was checked', reason });
         }
+      } else if (missed > 0) {
+        const detail = `${missed} ${missed === 1 ? 'entry' : 'entries'} not checked`;
+        const reason = 'lockfile entries without a usable version or pin';
+        findings.push({ id: `lockfile-partial:${file}`, class: 'lockfile-partial', state: 'not-measurable', file, detail, reason });
+        checks.push({
+          ...base, state: mine.length ? 'fail' : 'not-measurable', reason,
+          detail: `${sent} package(s) checked, ${detail}${mine.length ? `, ${summary}` : ''}`,
+        });
       } else {
         checks.push({ ...base, state: mine.length > 0 ? 'fail' : 'pass', detail: mine.length > 0 ? summary : `${sent} package(s) checked, no advisory found` });
       }
     }
 
-    const notChecked = check.unchecked;
+    const notChecked = check.unchecked + manifests.length;
     if (check.status === 'skipped') {
       return makeResult({ mode, status: 'skipped', basis, checks, reason: `advisory check skipped (${check.reason})` });
     }
@@ -490,7 +566,7 @@ export async function run({ repoRoot, ref, env, request }) {
         checks,
         basis,
         notChecked: Math.max(1, notChecked),
-        reason: `advisory service failed (${check.reason}): ${notChecked} package(s) not checked; this is not a "no advisories" result`,
+        reason: `advisory service failed (${check.reason}): ${check.unchecked} package(s) not checked; this is not a "no advisories" result`,
       });
     }
     const total = delta.files.length;
@@ -502,7 +578,7 @@ export async function run({ repoRoot, ref, env, request }) {
         findings,
         checks,
         basis,
-        notChecked: Math.max(notChecked, unchecked.length),
+        notChecked: Math.max(check.unchecked, unchecked.length) + manifests.length,
         reason: `no lockfile could be checked: ${unchecked.length} of ${total} not measurable`,
       });
     }
@@ -517,7 +593,11 @@ export async function run({ repoRoot, ref, env, request }) {
       });
     }
     if (skippedFiles === total) {
-      return makeResult({ mode, status: 'skipped', checks, basis, notChecked, reason: PRIVATE_ONLY });
+      const reason = noPublicReason(check.unchecked);
+      return makeResult({
+        mode, status: 'skipped', findings, checks, basis, notChecked,
+        reason: manifests.length ? `${reason}; uncovered dependency manifests` : reason,
+      });
     }
     return makeResult({ mode, status: findings.length > 0 ? 'findings' : 'ok', findings, checks, basis, notChecked });
   } catch (err) {

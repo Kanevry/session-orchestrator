@@ -458,7 +458,7 @@ npm run test:pack          # SO_PACK_TEST=1 vitest --run tests/scripts/pack-inst
 npx vitest run tests/scripts/pack-install-lifecycle.test.mjs   # without the flag → 4 skipped, exit 0
 ```
 
-The job is hard-`needs`-ed by `pipeline-gate`, like `test`: deleting it from
+The job is hard-`needs`-ed by `pipeline-gate`, like `lint`: deleting it from
 this file is a pipeline-*creation* error rather than a silently narrower gate.
 The trade-off that buys is registry availability — a registry outage fails this
 job, and therefore the pipeline, without any code being wrong. Retry the job;
@@ -617,8 +617,8 @@ nothing" are different failures:
    `.gitlab-ci.yml` therefore produces no pipeline at all instead of a green
    one — which is exactly the alarm we want, so these needs are intentionally
    **not** `optional`.
-2. **Marker artifacts** for the two conditional jobs, `coverage` and
-   `schema-drift-check`. Each writes `.ci-markers/<name>.ok` as the final line
+2. **Marker artifacts** for the four conditional jobs, `test`, `coverage`,
+   `registry-integration` and `schema-drift-check`. Each writes `.ci-markers/<name>.ok` as the final line
    of its script, so the marker is reachable only from the path where the job
    really verified something. `pipeline-gate` reads those markers and prints one
    line per gate. This is what catches an amber `schema-drift-check`: an
@@ -626,12 +626,26 @@ nothing" are different failures:
    to it.
 
 `coverage` runs only on the default branch (`main`). It is the most expensive
-job and re-runs a suite `test` has already run: across 14 MR pipelines
+job and runs the same suite as `test`, under v8: across 14 MR pipelines
 (2026-09-27..29) it took 5.0 to 12.9 min, median 6.6 min, 29% of the MR job
 minutes (measured 2026-09-29 13:24 CEST). `pipeline-gate` requires
 `.ci-markers/coverage.ok` when `CI_COMMIT_BRANCH` is the default branch (push,
 web and api pipelines alike); on every MR and branch pipeline it prints
 `coverage: NOT MEASURED here` — absent, but never silently absent.
+
+Since #2339 the suite runs once per pipeline. On `main` the `coverage-shard`
+jobs are the suite run and `test` does not run; on MR and branch pipelines only
+`test` runs. `pipeline-gate` needs `test` optionally and requires
+`.ci-markers/test.ok` wherever it does not require `coverage.ok`, so a pipeline
+without a verified suite run cannot pass. Schedules run neither.
+`tests/ci/pipeline-gate-tests.test.mjs` pins both halves.
+
+The coverage shards exclude `tests/integration/multi-session-registry.test.mjs`
+(#691: its three parallel subprocesses race under v8). On `main` the job
+`registry-integration` runs exactly that file without coverage and writes
+`.ci-markers/registry-integration.ok`, which `pipeline-gate` also requires
+there (#2345). It has the rules of `coverage-shard`, so MR pipelines do not
+get it; there the file runs in the `test` shards.
 
 Consequence: an MR no longer gets the thresholds (70/70/70/60, set in the
 vitest configuration) nor a second, instrumented full-suite run; both fire

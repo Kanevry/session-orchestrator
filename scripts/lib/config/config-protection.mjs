@@ -13,8 +13,11 @@ import { isSessionConfigHeading } from './section-extractor.mjs';
  * added, rule removed, gitleaks allowlist widened, tsconfig strictness
  * relaxed). The edit-tool analogue of the test-the-mock gate-cheating
  * anti-pattern. First-time creation, tightening, and neutral edits are always
- * allowed. A `allow-config-weakening: true` Session Config line bypasses the
- * guard for the session (mirrors `allow-destructive-ops`).
+ * allowed. A `allow-config-weakening: true` Session Config line no longer
+ * bypasses the guard (#2209, like `allow-destructive-ops` in #2089); the hook
+ * only reports that it was ignored. The same holds for `enabled: false` since
+ * #2209 part 2: it still parses, but the hook only reports it as ignored —
+ * switching the guard off is host-local (`SO_DISABLED_HOOKS`).
  *
  * Returns `{ enabled, mode }`.
  * Tolerant parser: malformed values silently fall back to defaults.
@@ -97,13 +100,16 @@ export function _parseConfigProtection(content) {
 }
 
 /**
- * Detect the per-session bypass `allow-config-weakening: true`. This is a
+ * Detect the former per-session bypass `allow-config-weakening: true`. This is a
  * top-level Session Config line (NOT inside the `config-protection:` block),
  * mirroring `allow-destructive-ops`. Line-scoped within the `## Session Config`
- * section, exactly like `pre-bash-destructive-guard.mjs`'s bypass scan.
+ * section, exactly like `pre-bash-destructive-guard.mjs`'s ignored-key scan.
+ * Since #2209 a `true` here grants nothing: the hook uses it only to print that
+ * the key was ignored. The fail-closed comment handling below is kept so the
+ * warning is not printed for a commented-out key.
  *
  * @param {string} content — full file contents
- * @returns {boolean} true when the bypass is explicitly set to `true`
+ * @returns {boolean} true when the key is explicitly set to `true`
  */
 export function _isConfigWeakeningAllowed(content) {
   if (typeof content !== 'string' || content.length === 0) return false;

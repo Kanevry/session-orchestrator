@@ -3,7 +3,8 @@
  * ux-grill-offload-host.mjs — the HOST side of `scripts/ux-grill-offload.mjs`.
  *
  * Runs inside an `offload run` job whose working directory is the target-repo
- * image. Never started by hand: the caller-side CLI builds the argv. It
+ * image. The caller-side CLI builds the argv. It checks that `agent-browser`
+ * is on the host PATH before running any app commands, then
  *   1. installs the app directory (`npm ci`) when the image carries a lockfile,
  *      because offload installs a root package but not a nested-only tree
  *      (measured 2026-11-21: `NODE_MODULES=n/a` for a repo whose app lives in
@@ -25,7 +26,7 @@
  *   node <so>/scripts/ux-grill-offload-host.mjs --app-dir <rel> [--build <cmd>|--no-build] [--start <cmd>]
  */
 
-import { execFile as execFileCb, spawn } from './lib/native-command.mjs';
+import { commandOnPath, execFile as execFileCb, spawn } from './lib/native-command.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -51,11 +52,12 @@ import {
   commandArgv,
   defaultAppCommands,
   encodeArtefactFrames,
+  hostRunFailureExitCode,
   portFromBaseUrl,
   routesFromLinks,
 } from './lib/ux-grill/offload.mjs';
 import { UX_GRILL_LEDGER, makeRunId, runRecordPath } from './lib/ux-grill/paths.mjs';
-import { countBySeverity } from './lib/ux-grill/schema.mjs';
+import { UNMEASURED_EXIT_CODE, countBySeverity } from './lib/ux-grill/schema.mjs';
 
 const execFile = promisify(execFileCb);
 const SO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -187,6 +189,9 @@ function packArtefacts(repoRoot, runId) {
 
 async function main() {
   const args = parseHostArgs(process.argv.slice(2));
+  if (!commandOnPath('agent-browser')) {
+    throw new OffloadGrillError('agent-browser-missing', 'agent-browser fehlt auf dem Host-PATH. Installieren oder einen anderen Host wählen.');
+  }
   const repoRoot = process.cwd();
   const appDir = path.resolve(repoRoot, args.appDir);
   if (appDir !== repoRoot && !appDir.startsWith(repoRoot + path.sep)) {
@@ -270,6 +275,7 @@ async function main() {
     const manifest = loadManifest({ repoRoot });
     const rubricHash = digestSha256(readFileSync(path.join(SO_ROOT, 'skills/ux-grill/rubric-v2.md'), 'utf8'));
     const collected = await collect({ repoRoot, manifest, envMap: manifest.envMap, rubricHash, runId });
+    if (collected.exitCode !== 0) throw new OffloadGrillError('no-measurements', collected.message);
     const compared = compareRuns({
       repoRoot,
       runId: collected.runId,
@@ -303,9 +309,12 @@ main().then(
   () => { process.exitCode = 0; },
   (err) => {
     const code = err?.code ?? 'error';
-    log(`FAILED [${code}] ${err?.message ?? String(err)}`);
-    emit(`${FRAME_PREFIX} ${RESULT_TAG} ${JSON.stringify({ error: { code, message: String(err?.message ?? err) } })}`);
-    process.exitCode = 3;
+    const message = String(err?.message ?? err);
+    const exitCode = hostRunFailureExitCode(code);
+    if (exitCode === UNMEASURED_EXIT_CODE) process.stderr.write(`${message}\n`);
+    else log(`FAILED [${code}] ${message}`);
+    emit(`${FRAME_PREFIX} ${RESULT_TAG} ${JSON.stringify({ error: { code, message } })}`);
+    process.exitCode = exitCode;
   },
 );
 

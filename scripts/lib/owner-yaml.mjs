@@ -38,6 +38,12 @@
  *                                  directory; a value that is not absolute after expansion is
  *                                  ignored with a WARN by getConfinementRoot (config/cross-repo.mjs).
  *                                  Never committed; env SO_PROJECTS_ROOT overrides.)
+ *     load-worktree: string ('' = no override; #2338 — absolute path the plugin marketplace
+ *                                  source points at: since #2346 a symlink to a per-tag worktree
+ *                                  under <path>.tags/, switched to the current release tag by
+ *                                  scripts/load-worktree.mjs and release.mjs. A
+ *                                  leading ~ expands to the home directory. Never committed;
+ *                                  env SO_LOAD_WORKTREE overrides.)
  *   dispatcher:             (optional; host-local cross-repo dispatcher autonomy override — #679)
  *     autonomy: string      ('' = no override; resolver enum off | advisory | autonomous-gated;
  *                            precedence env SO_DISPATCHER_AUTONOMY > this > committed > off)
@@ -78,6 +84,10 @@
  *     brake-engage-pct: number | 'off'             precedence env > this > Session Config >
  *     brake-release-pct: number                    default. A bad value warns and is skipped;
  *                            any other key drops ONLY this section)
+ *   quality:                (optional; host-local quality-sweep autonomy — #2391)
+ *     autonomy: string      (resolver enum report | propose | act; precedence env
+ *                            SO_QUALITY_AUTONOMY > this > propose, see
+ *                            config/quality-autonomy.mjs. Any other key drops ONLY this section)
  *   drift-check:            (optional; host-local path exceptions — #937)
  *     foreign-host-prefixes: string[] (narrow absolute directory prefixes;
  *                            missing matching paths warn, unmatched paths error)
@@ -95,7 +105,7 @@
  *   validateOwnerConfig(obj)   — pure validation, no I/O; thin wrapper over validateOwnerSections
  *   loadOwnerConfig({path?})   — reads file; per-section tolerance for OPTIONAL
  *                                sections (paths/dispatcher/vault-integration/drift-check/learnings/hooks/
- *                                notifications/agent-caps/vaults/baselines/vault-dirs) — #820
+ *                                notifications/agent-caps/quality/vaults/baselines/vault-dirs) — #820
  *   writeOwnerConfig(config, {path?}) — validates, writes YAML, creates dir
  *   getDefaults()              — returns sensible default config object
  *   parseSwitch(value)         — on/off reader for SO_STOP_NOTIFICATION + notifications.stop (#1936)
@@ -259,9 +269,12 @@ const REQUIRED_SECTIONS = /** @type {const} */ (['owner', 'tone', 'efficiency', 
  * `hooks` (#1881) has none either: absent means the default hook profile.
  * `notifications` (#1936) has none: absent means every notification stays on.
  * `agent-caps` has none: absent means no host override.
+ * `quality` (#2391) has none: absent means the `propose` default. Registered
+ * here so a valid `quality.autonomy: report` survives a whole-file discard
+ * caused by another section instead of silently widening to `propose`.
  */
 export const OPTIONAL_OBJECT_SECTIONS = /** @type {const} */ (
-  Object.freeze(['paths', 'dispatcher', 'vault-integration', 'drift-check', 'learnings', 'hooks', 'notifications', 'agent-caps'])
+  Object.freeze(['paths', 'dispatcher', 'vault-integration', 'drift-check', 'learnings', 'hooks', 'notifications', 'agent-caps', 'quality'])
 );
 
 /**
@@ -381,6 +394,7 @@ export function getDefaults() {
       'namespace-map-path': '',
       'confidential-names-file': '',
       'projects-root': '',
+      'load-worktree': '',
     },
     dispatcher: {
       autonomy: '',
@@ -533,7 +547,7 @@ export function validateOwnerSections(obj) {
       if (!isPlainObject(paths)) {
         errors.push('paths must be an object when present');
       } else {
-        for (const key of ['vault-dir', 'baseline-path', 'namespace-map-path', 'confidential-names-file', 'projects-root']) {
+        for (const key of ['vault-dir', 'baseline-path', 'namespace-map-path', 'confidential-names-file', 'projects-root', 'load-worktree']) {
           const v = paths[key];
           if (v !== undefined && v !== null && typeof v !== 'string') {
             errors.push(`paths.${key} must be a string`);
@@ -739,6 +753,31 @@ export function validateOwnerSections(obj) {
       }
     }
     sections['agent-caps'] = { valid: errors.length === 0, errors };
+  }
+
+  // ── quality (optional; host-local quality-sweep autonomy — #2391) ─────────
+  // STRICT on keys like notifications: `autonomie: report` must not read as
+  // "absent" and widen the sweep to `propose` without a word — the drop is
+  // reported through droppedSections and `--show-autonomy`. The VALUE is judged
+  // by resolveQualityAutonomy (config/quality-autonomy.mjs), which warns.
+  {
+    const errors = [];
+    const q = obj.quality;
+    if (q !== undefined && q !== null) {
+      if (!isPlainObject(q)) {
+        errors.push('quality must be an object when present');
+      } else {
+        for (const key of Object.keys(q)) {
+          if (key !== 'autonomy') {
+            errors.push(`quality has unknown key ${JSON.stringify(key)} (only autonomy is allowed)`);
+          }
+        }
+        if (q.autonomy !== undefined && q.autonomy !== null && typeof q.autonomy !== 'string') {
+          errors.push('quality.autonomy must be a string');
+        }
+      }
+    }
+    sections.quality = { valid: errors.length === 0, errors };
   }
 
   // ── vaults (optional; N named vaults for walk-up resolution — #700) ──────────

@@ -655,6 +655,25 @@ function _validateOptionalFields(entry) {
     }
   }
 
+  // `predictions` (#2291) — the plan's predictions marked at close. Optional;
+  // absent or null = the plan carried none. A partial or non-summing object is
+  // rejected: the hit rate is only readable when every prediction is accounted for.
+  if (entry.predictions !== undefined && entry.predictions !== null) {
+    const p = entry.predictions;
+    const isCount = (n) => Number.isInteger(n) && n >= 0;
+    if (
+      !isPlainObject(p) ||
+      ![p.made, p.hit, p.missed, p.unobserved].every(isCount) ||
+      p.made === 0 ||
+      p.hit + p.missed + p.unobserved !== p.made
+    ) {
+      throw new ValidationError(
+        'predictions must be null or {made, hit, missed, unobserved} as integers >= 0 ' +
+          'with made > 0 and hit + missed + unobserved === made'
+      );
+    }
+  }
+
   // `_express_path_detail` — forensic sidecar written by `normalizeSession`
   // when it collapses a legacy object `express_path` onto its boolean. Holds
   // the pre-collapse object verbatim so the conversion stays reversible.

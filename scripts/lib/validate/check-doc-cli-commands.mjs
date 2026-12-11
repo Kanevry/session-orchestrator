@@ -67,7 +67,7 @@ import path from 'node:path';
 import { listRepoFiles } from './repo-files.mjs';
 import { SHELL_LANGS, forEachLine } from './markdown-fences.mjs';
 import { isMainModule } from '../is-main-module.mjs';
-import { spawnSync } from '../native-command.mjs';
+import { commandOnPath, spawnSync } from '../native-command.mjs';
 
 /** Directories walked for documentation. Mirrors check-vcs-repo-flag.mjs. */
 const SCAN_DIRS = Object.freeze([
@@ -289,7 +289,13 @@ export function inspectDocCliCommands(pluginRoot) {
   /** @type {string[]} */
   const skipped = [];
 
-  const available = BINS.filter((bin) => spawnSync('command', ['-v', bin], { shell: true }).status === 0);
+  // POSIX: the `command -v` builtin through `sh` (no external `which`), the
+  // name passed as a positional argument, never spliced into the line.
+  // Windows: cmd.exe has no `command`, so the old shell probe reported both
+  // CLIs missing there (#1743).
+  const available = BINS.filter((bin) => (process.platform === 'win32'
+    ? commandOnPath(bin)
+    : spawnSync('sh', ['-c', 'command -v "$1"', 'sh', bin], { stdio: 'ignore' }).status === 0));
   for (const bin of BINS) {
     if (!available.includes(bin)) skipped.push(bin);
   }

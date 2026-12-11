@@ -105,9 +105,8 @@ async function defaultGit({ args, cwd }) {
 
 /**
  * Default owner-leakage gate — spawns the CLI scanner against the committed
- * worktree. Exit 0 = clean, non-zero = leak. Never throws; on spawn error
- * (e.g. ENOENT) returns `{ ok: false }` so the caller can decide. We treat a
- * spawn FAILURE distinctly from a leak DETECTION via the `spawnError` flag.
+ * worktree. Exit 0 passes the gate and exit 2 means zero files were scanned.
+ * Spawn errors (e.g. ENOENT) set `spawnError` for the caller's diagnostic.
  *
  * @param {{ repoRoot: string }} arg0
  * @returns {Promise<{ ok: boolean, exitCode: number, spawnError?: boolean }>}
@@ -402,9 +401,9 @@ export async function openRepairMr(
     };
   }
   if (!leak || leak.ok !== true) {
-    const reason = leak?.spawnError
-      ? 'owner-leakage scan failed to run'
-      : 'owner-leakage detected';
+    let reason = 'owner-leakage detected';
+    if (leak?.spawnError) reason = 'owner-leakage scan failed to run';
+    else if (leak?.exitCode === 2) reason = 'owner-leakage not measured (0 files scanned)';
     log('warn', `mr-opener: owner-leakage gate failed (${reason})`);
     return {
       ok: false,

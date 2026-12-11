@@ -7,16 +7,16 @@
 
 Projects that maintain an Obsidian-style markdown vault can opt-in to a frontmatter + wiki-link validation gate at session close. This is gated on the `vault-sync.enabled` config flag (default `false`) — projects without a vault are unaffected. When enabled, the gate reads three more config fields (`vault-sync.mode`, `vault-sync.vault-dir`, `vault-sync.exclude`) and invokes the `vault-sync` validator. See `docs/session-config-reference.md` for field semantics, and `skills/vault-sync/SKILL.md` for the validator contract.
 
-**Gate:** Only run this subsection if `$CONFIG | jq -r '."vault-sync".enabled // false'` is `true`. If `false` or missing, skip silently.
+**Gate:** Only run this subsection if `$CONFIG | jq -r '."vault-sync".enabled // false' | tr -d '\r'` is `true`. If `false` or missing, skip silently.
 
 **Invocation pattern** (exact bash contract — keep in sync with `skills/vault-sync/validator.sh`):
 
 ```bash
 # Read config (defaults: mode=warn, vault-dir=$PWD, exclude=[])
-VS_ENABLED=$(echo "$CONFIG" | jq -r '."vault-sync".enabled // false')
+VS_ENABLED=$(echo "$CONFIG" | jq -r '."vault-sync".enabled // false' | tr -d '\r')
 if [[ "$VS_ENABLED" == "true" ]]; then
-  VS_MODE=$(echo "$CONFIG" | jq -r '."vault-sync".mode // "warn"')
-  VS_DIR=$(echo "$CONFIG" | jq -r '."vault-sync"."vault-dir" // empty')
+  VS_MODE=$(echo "$CONFIG" | jq -r '."vault-sync".mode // "warn"' | tr -d '\r')
+  VS_DIR=$(echo "$CONFIG" | jq -r '."vault-sync"."vault-dir" // empty' | tr -d '\r')
   : "${VS_DIR:=$PWD}"
 
   # Build --exclude args from the config array (one flag per entry)
@@ -24,7 +24,7 @@ if [[ "$VS_ENABLED" == "true" ]]; then
   while IFS= read -r pat; do
     [[ -z "$pat" ]] && continue
     VS_EXCLUDE_ARGS+=(--exclude "$pat")
-  done < <(echo "$CONFIG" | jq -r '."vault-sync".exclude // [] | .[]')
+  done < <(echo "$CONFIG" | jq -r '."vault-sync".exclude // [] | .[]' | tr -d '\r')
 
   # Invoke validator; capture JSON on stdout and exit code
   # stderr carries the infra-error envelope on exit 2 (reason + setup hint)
@@ -35,15 +35,15 @@ if [[ "$VS_ENABLED" == "true" ]]; then
   if [[ "$VS_EXIT" -eq 2 ]]; then
     VS_LAST=$(tail -n 1 "$VS_ERR_FILE")
     # A plain-text stderr line (e.g. an invalid --mode) is the reason itself.
-    VS_REASON=$(jq -r '.reason // empty' <<<"$VS_LAST" 2>/dev/null || true)
+    VS_REASON=$(jq -r '.reason // empty' <<<"$VS_LAST" 2>/dev/null | tr -d '\r' || true)
     VS_REASON="${VS_REASON:-${VS_LAST:-unknown}}"
-    VS_SETUP=$(jq -r '.setup // empty' <<<"$VS_LAST" 2>/dev/null || true)
+    VS_SETUP=$(jq -r '.setup // empty' <<<"$VS_LAST" 2>/dev/null | tr -d '\r' || true)
   fi
   rm -f "$VS_ERR_FILE"
 
-  VS_STATUS=$(echo "$VS_JSON" | jq -r '.status')
-  VS_ERR_COUNT=$(echo "$VS_JSON" | jq -r '.errors | length')
-  VS_WARN_COUNT=$(echo "$VS_JSON" | jq -r '.warnings | length')
+  VS_STATUS=$(echo "$VS_JSON" | jq -r '.status' | tr -d '\r')
+  VS_ERR_COUNT=$(echo "$VS_JSON" | jq -r '.errors | length' | tr -d '\r')
+  VS_WARN_COUNT=$(echo "$VS_JSON" | jq -r '.warnings | length' | tr -d '\r')
 fi
 ```
 

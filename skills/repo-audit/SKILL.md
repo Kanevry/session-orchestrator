@@ -12,7 +12,6 @@ description: >
   categories with pass/fail/warn/skipped statuses and writes structured output.</commentary></example>
 user-invocable: true
 model: inherit
-color: cyan
 ---
 
 # Repo Audit Skill

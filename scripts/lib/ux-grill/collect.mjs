@@ -12,17 +12,24 @@
  *    no timestamp, no run id, no absolute path — ever reaches a finding. Artefact
  *    pointers are stored run-dir RELATIVE in `evidence`, and `findings.jsonl` is
  *    written sorted by fingerprint, so two runs against the same build diff empty.
- * 2. **No secret ever lands on disk** (PRD § 3 AC "nur die Env-NAMEN"): persona
- *    credentials exist only as local variables handed to an `execFile` argv array.
- *    Substituted journey step text is never written to an artefact, a finding, a
- *    message or stderr. Step skips use the command verb and a fixed diagnostic.
+ * 2. **No secret ever lands on disk or argv** (PRD § 3 AC "nur die Env-NAMEN",
+ *    SEC-008, #2298): persona credentials exist only as local variables. A step
+ *    with a substituted credential reaches `agent-browser` as a one-item
+ *    `batch` on the child's STDIN — argv is readable by every local user via
+ *    `ps`, stdin is not. Substituted step text is never written to an
+ *    artefact, a finding, a message or stderr; the batch reply is reduced to
+ *    `success` before anything reads it. Step skips use the command verb and a
+ *    fixed diagnostic. Right before such a step the page URL is re-read in the
+ *    same session and must be on the base-url origin (#2330), because a
+ *    click or a redirect can move the page between steps; a run with
+ *    credentials refuses `wait --fn` page script outright (#2332).
  * 3. **One seam to the browser**: every `agent-browser` invocation goes through
  *    the injected `exec`. `defaultExec` is the only place in this module that
  *    touches `node:child_process`, and it always uses an argv ARRAY — a manifest
  *    value must never reach a shell (SEC-006/SEC-007 at the process boundary).
  *
  * Exports: CollectError, DEVICE_WIDTHS, JOURNEY_STEP_OVERRUN, STEP_VERBS,
- *   defaultExec,
+ *   MIN_AGENT_BROWSER_VERSION, defaultExec, runCredentialStep, assertAgentBrowserVersion,
  *   sessionName, viewportLocator, journeyLocator, splitStepLine, assertStepArgv,
  *   readCommandPayload, readEvalPayload,
  *   findingsFromAxe, findingsFromTargets, findingFromOverflow, findingFromTitle,
@@ -37,6 +44,7 @@ import {
   CHECK_IDS,
   SEVERITY_BY_CHECK,
   SKIP_REASONS,
+  UNMEASURED_EXIT_CODE,
   makeFinding,
   makeRunRecord,
   severityForAxeImpact,
@@ -71,7 +79,7 @@ const EXEC_TIMEOUT_MS = 120_000;
 
 // Re-read the document so a transition started by a finishing animation is
 // included too. Decorative loops and paused animations need no settling time.
-// BV-004 ceiling (#2190 item 9): a finite animation still running after 10 s
+// BV-004 ceiling (#2190 item 9): a finite animation that cannot settle within 10 s
 // skips the whole axe run (measure-failed), though only contrast reads mixed colours.
 // Revisit-Trigger: a route loses non-contrast findings at the cap or a11y gains rule selection.
 const AXE_SETTLE_CEILING_MS = 10_000;
@@ -85,13 +93,14 @@ const AXE_SETTLED_EVAL = `(async () => {
       if (!Number.isFinite(endTime)) continue;
       const current = animation.currentTime ?? 0;
       const rate = animation.playbackRate ?? 1;
+      if (rate === 0) continue;
       const distance = rate < 0 ? current : endTime - current;
-      const remaining = rate === 0 ? Infinity : Math.max(0, distance) / Math.abs(rate);
+      const remaining = Math.max(0, distance) / Math.abs(rate);
       latestRemaining = Math.max(latestRemaining, remaining);
     }
     if (latestRemaining < 0) return null;
     const budget = deadline - performance.now();
-    if (budget <= 0) throw new Error('Timed out waiting for animations before axe');
+    if (budget <= 0 || latestRemaining > budget) throw new Error('Timed out waiting for animations before axe');
     await new Promise(resolve => setTimeout(resolve, Math.min(latestRemaining || 32, budget)));
   }
 })()`;
@@ -153,6 +162,47 @@ export const STEP_VERBS = Object.freeze(new Set([
   'uncheck',
   'wait',
 ]));
+
+/**
+ * The options a journey step may carry, per verb, with their arity (0 = flag,
+ * 1 = takes the next token as its value) — a POSITIVE list (#2326). Every other
+ * token with a leading `-` is refused, in either spelling (`--x v` or `--x=v`).
+ *
+ * Why a list and not a deny check: agent-browser parses its GLOBAL options
+ * after any verb (`agent-browser --help`, 0.43.0, 2026-11-29), and several load
+ * or write host files or retarget the run — `--init-script`, `--extension`,
+ * `--config`, `--state`, `--profile`, `--executable-path`, `--cdp`,
+ * `--download-path`, `--allow-file-access` — while `--headers <json>` swallows
+ * a value. A step therefore gets only the options a manifest legitimately uses:
+ * the template's readiness waits and `find`'s accessible-name filter.
+ *
+ * `wait --state` only takes the four selector states, because `--state <path>`
+ * is also the global auth-state loader. `wait --download` is absent (writes a
+ * host path, the class `download` left the verb list for). `wait --fn <js>`
+ * stays for runs without credentials; it can run the same script `eval` could,
+ * so a run with credentials refuses it ({@link assertNoPageScriptWithCredentials}, #2332).
+ * @type {Readonly<Record<string, Readonly<Record<string, 0 | 1>>>>}
+ */
+const STEP_OPTIONS = Object.freeze({
+  find: Object.freeze({ '--name': 1, '--exact': 0 }),
+  wait: Object.freeze({ '--url': 1, '--load': 1, '--text': 1, '--fn': 1, '--state': 1 }),
+});
+
+/**
+ * Verbs whose POSITIONAL tokens may carry a `${LOGIN_*}` placeholder (#2330):
+ * the ones that type a value or open a checked URL. Census 2026-11-29 (`rg`
+ * over the manifest template, SKILL.md and tests): only `fill` and `open` were
+ * in use. Anywhere else — an option value such as `wait --fn <js>`, `click`,
+ * `find --name` — page script or a selector would receive the value.
+ * @type {ReadonlySet<string>}
+ */
+const CREDENTIAL_VERBS = Object.freeze(new Set(['fill', 'type', 'keyboard', 'select', 'open']));
+
+/** A credential placeholder anywhere inside a token. */
+const CREDENTIAL_PLACEHOLDER = /\$\{LOGIN_(EMAIL|PASSWORD)\}/;
+
+/** `wait --state` values; anything else could be read as an auth-state file path. */
+const WAIT_STATES = Object.freeze(new Set(['visible', 'hidden', 'attached', 'detached']));
 
 /**
  * Expected `window.innerWidth` per `agent-browser set device` name.
@@ -230,13 +280,18 @@ const PROCESS_FAILURE_MESSAGES = Object.freeze({
  * Spawn `agent-browser` with an argv ARRAY (never a shell string) and resolve —
  * not reject — on a non-zero exit, so the caller can record a skip.
  *
+ * `opts.input` is written to the child's stdin and stdin is then closed — the
+ * channel for anything that must not appear in argv (#2298). A child that
+ * offers no stdin resolves as a `spawn` failure: the input is never retried
+ * through argv.
+ *
  * @param {string[]} args - argv passed verbatim to `agent-browser`
- * @param {{timeout?: number, cwd?: string}} [opts]
+ * @param {{timeout?: number, cwd?: string, input?: string}} [opts]
  * @returns {Promise<{stdout: string, stderr: string, code: number, processFailure?: 'spawn'|'signal'|'aborted'}>}
  */
 export function defaultExec(args, opts = {}) {
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       AGENT_BROWSER,
       args,
       { maxBuffer: EXEC_MAX_BUFFER, timeout: opts.timeout ?? EXEC_TIMEOUT_MS, cwd: opts.cwd },
@@ -251,7 +306,213 @@ export function defaultExec(args, opts = {}) {
         });
       },
     );
+    if (opts.input === undefined) return;
+    if (!child?.stdin) {
+      resolve({ stdout: '', stderr: '', code: 1, processFailure: 'spawn' });
+      return;
+    }
+    // A child that dies before reading raises EPIPE here; its exit reaches the callback.
+    child.stdin.on('error', () => {});
+    child.stdin.end(opts.input);
   });
+}
+
+/**
+ * `batch` options for a credential-bearing step. `--omit-command` keeps the
+ * command (and so the value) out of the reply; `--bail` is moot for one item
+ * but states the intent. Measured on agent-browser 0.43.0 (2026-11-29): reply
+ * `[{"error":null,"index":0,"result":{…},"success":true}]` exit 0, a failing
+ * item `[{"error":"Element not found: …","index":0,"result":null,"success":false}]`
+ * exit 1, unreadable stdin a bare `{"error":…,"success":false}` exit 1; a
+ * trailing `--session <name>` targets that session.
+ */
+const SECRET_STEP_BATCH = Object.freeze(['batch', '--bail', '--json', '--omit-command']);
+
+/** Fixed, URL-free reasons for a refused credential step (#2330). */
+const ORIGIN_REFUSAL = Object.freeze({
+  unreadable: 'page origin unreadable',
+  'off-origin': 'page is not on the base-url origin',
+});
+
+/**
+ * Is the session's CURRENT page on `baseUrl`'s origin? (#2330)
+ *
+ * Reads `get url --json` and accepts only the measured shape — exit 0,
+ * `success: true`, `data.url` a parseable URL (agent-browser 0.43.0, 2026-11-29:
+ * `{"success":true,"data":{"lifecycle":{…},"url":"about:blank"},"error":null}`).
+ * The origin test is {@link absoluteSameOrigin}, the one `open` tokens pass.
+ * Opaque origins (`about:blank`, `data:`) serialise as `'null'` and never match.
+ * Never throws.
+ *
+ * @returns {Promise<null|'unreadable'|'off-origin'>} `null` when on origin;
+ *   `'unreadable'` for a throw, a process failure, or unreadable or unexpected
+ *   output; `'off-origin'` for a readable URL on another or an opaque origin.
+ *   Either key means: enter no credential.
+ */
+async function pageOnBaseOrigin(run, baseUrl) {
+  let url;
+  try {
+    const result = await run(['get', 'url', '--json']);
+    if (result?.code !== 0 || result?.processFailure) return 'unreadable';
+    const parsed = parseEvalOutput(result.stdout);
+    const reply = parsed.ok ? parsed.value : null;
+    const raw = reply && typeof reply === 'object' && reply.success === true ? reply.data?.url : undefined;
+    if (typeof raw !== 'string') return 'unreadable';
+    url = new URL(raw);
+  } catch {
+    return 'unreadable';
+  }
+  if (url.origin === 'null') return 'off-origin';
+  try {
+    absoluteSameOrigin(baseUrl, url.href);
+    return null;
+  } catch {
+    return 'off-origin';
+  }
+}
+
+/**
+ * Run ONE already-validated step whose argv carries a substituted credential,
+ * as a one-item batch over stdin, and answer in the `{success, data, error}`
+ * envelope the step readers already understand.
+ *
+ * Before the batch, the page origin is re-read in the same session
+ * ({@link pageOnBaseOrigin}, #2330): a click on a prepared link or an app
+ * redirect can move the page off base-url between steps, and the value
+ * would then be typed into a foreign page. A refusal answers `refused: <fixed
+ * reason>` ({@link ORIGIN_REFUSAL}) and sends nothing. `open` is exempt: it
+ * navigates to its own origin-checked URL ({@link assertStepArgv}), so the page
+ * it leaves does not matter — and a fresh session measures `about:blank`,
+ * which would refuse it.
+ *
+ * BV-004 ceiling: check and batch are two processes, so a navigation landing
+ * between them still gets the value (TOCTOU) — an app redirect, or one an
+ * earlier manifest step set off without script (a click on an existing
+ * foreign link, `back`/`forward`/`reload`, `press Enter`). What a manifest can
+ * no longer do is script a navigation or read a typed field: a run with
+ * credentials refuses `wait --fn` before the browser starts
+ * ({@link assertNoPageScriptWithCredentials}, #2332). Revisit-Trigger:
+ * agent-browser gains an origin precondition for a command or batch item, or
+ * a run reports a credential on a foreign origin.
+ *
+ * The reply's `error` and `result` are dropped: the CLI echoes selector text
+ * into `error`, and nothing a credential step returns is needed beyond
+ * `success`. Any reply that is not exactly one item fails closed.
+ */
+async function runSecretStep(run, argv, baseUrl) {
+  const refusal = argv[0] === 'open' ? null : await pageOnBaseOrigin(run, baseUrl);
+  if (refusal !== null) {
+    return {
+      stdout: `${JSON.stringify({ success: false, data: null, error: 'credential step refused' })}\n`,
+      stderr: '',
+      code: 1,
+      refused: ORIGIN_REFUSAL[refusal],
+    };
+  }
+  const result = await run(SECRET_STEP_BATCH, { input: JSON.stringify([argv]) });
+  if (Object.hasOwn(PROCESS_FAILURE_MESSAGES, result?.processFailure)) {
+    return { stdout: '', stderr: '', code: typeof result.code === 'number' && result.code !== 0 ? result.code : 1, processFailure: result.processFailure };
+  }
+  const parsed = parseEvalOutput(result?.stdout);
+  const items = parsed.ok && Array.isArray(parsed.value) ? parsed.value : [];
+  const success = result?.code === 0 && items.length === 1 && items[0]?.success === true;
+  return {
+    stdout: `${JSON.stringify({ success, data: null, error: success ? null : 'credential step failed' })}\n`,
+    stderr: '',
+    code: success ? 0 : 1,
+  };
+}
+
+/**
+ * Type ONE credential into a field for a caller outside `collect()` — the
+ * `/ux-grill` bootstrap crawl (SKILL.md § 0.2). Deliberately narrow (#2298):
+ *
+ * - only `fill <selector> <value>`: `type` and other verbs can echo the text
+ *   back, and the bootstrap runner's output lands in a transcript;
+ * - the value goes over stdin via {@link runSecretStep}, never argv;
+ * - the page must be on `baseUrl`'s origin right before the fill (#2330);
+ *   a foreign or unreadable page answers `{ok: false}` and sends nothing;
+ * - the answer is `{ok}` and nothing else — no stdout, no error text.
+ *
+ * Refusals throw {@link CollectError} `credential-step-invalid` with a fixed,
+ * value-free message.
+ *
+ * @param {object} opts
+ * @param {typeof defaultExec} [opts.exec]
+ * @param {string} opts.session - the caller's own named agent-browser session
+ * @param {string} opts.baseUrl - the app's base URL; required, with a non-opaque origin
+ * @param {string[]} opts.argv - exactly `['fill', <selector>, <value>]`
+ * @returns {Promise<{ok: boolean}>}
+ */
+export async function runCredentialStep({ exec = defaultExec, session, baseUrl, argv } = {}) {
+  if (typeof session !== 'string' || !/^[A-Za-z0-9._-]+$/.test(session)) {
+    throw new CollectError('credential-step-invalid', 'credential step needs a named session');
+  }
+  let baseOrigin = 'null';
+  try {
+    baseOrigin = new URL(String(baseUrl ?? '')).origin;
+  } catch {
+    // stays 'null' — refused below
+  }
+  if (baseOrigin === 'null') {
+    throw new CollectError('credential-step-invalid', 'credential step needs the app base URL');
+  }
+  const valid = Array.isArray(argv) && argv.length === 3 && argv[0] === 'fill'
+    && argv.every((token) => typeof token === 'string')
+    && !argv[1].startsWith('-') && !argv[2].startsWith('-');
+  if (!valid) {
+    throw new CollectError('credential-step-invalid', 'credential step must be exactly `fill <selector> <value>`');
+  }
+  const run = (args, opts) => exec([...args, '--session', session], opts);
+  try {
+    return { ok: commandSucceeded(await runSecretStep(run, argv, baseUrl)) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Oldest agent-browser this module is measured against (#2327): the stdin
+ * `batch --bail --json --omit-command` reply that carries every credential
+ * step (#2298), the `get url --json` origin read (#2330) and the global-option
+ * list behind `STEP_OPTIONS` (#2326) are all measured on 0.43.0.
+ * @type {readonly [number, number, number]}
+ */
+export const MIN_AGENT_BROWSER_VERSION = Object.freeze([0, 43, 0]);
+const MIN_VERSION_TEXT = MIN_AGENT_BROWSER_VERSION.join('.');
+
+/**
+ * Refuse an agent-browser older than {@link MIN_AGENT_BROWSER_VERSION} before
+ * any session exists. `collect()` calls it; the bootstrap runner (SKILL.md
+ * § 0.2) calls it before its first {@link runCredentialStep}.
+ *
+ * Measured reply (0.43.0, 2026-11-29): `agent-browser --version` prints
+ * `agent-browser 0.43.0` and exits 0, with or without `--json`. Anything else
+ * — a non-zero exit, a process failure, a throw, another shape — is NOT read
+ * as "new enough": it stops as unmeasurable. The reply is never echoed.
+ *
+ * @param {{exec?: typeof defaultExec}} [opts]
+ * @returns {Promise<void>}
+ * @throws {CollectError} `agent-browser-too-old` or `agent-browser-version-unreadable`
+ */
+export async function assertAgentBrowserVersion({ exec = defaultExec } = {}) {
+  let result = null;
+  try {
+    result = await exec(['--version']);
+  } catch {
+    // unreadable below
+  }
+  const match = result?.code === 0 && !result.processFailure
+    ? /^agent-browser (\d+)\.(\d+)\.(\d+)(?:[-+]\S*)?$/.exec(String(result.stdout ?? '').trim())
+    : null;
+  if (!match) {
+    throw new CollectError('agent-browser-version-unreadable', `agent-browser version is unreadable — cannot confirm ${MIN_VERSION_TEXT} or newer`);
+  }
+  const found = match.slice(1, 4).map(Number);
+  const index = found.findIndex((part, i) => part !== MIN_AGENT_BROWSER_VERSION[i]);
+  if (index !== -1 && found[index] < MIN_AGENT_BROWSER_VERSION[index]) {
+    throw new CollectError('agent-browser-too-old', `agent-browser ${MIN_VERSION_TEXT} or newer is required`);
+  }
 }
 
 /**
@@ -277,6 +538,29 @@ export function sessionName(repoRoot, runId) {
 /** Strip the characters `makeFinding` forbids, so a hostile selector cannot throw mid-run. */
 function safeLocatorPart(value) {
   return String(value ?? '').replace(LOCATOR_UNSAFE, ' ');
+}
+
+/** ANSI CSI / OSC sequences (7-bit ESC and 8-bit CSI forms), removed whole. */
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
+const ANSI_SEQUENCE = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g;
+/** C0 (tab, LF and CR included), DEL, C1 and the bidi format characters — every control character but space. */
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * Manifest text made safe for a MESSAGE — error text, skip labels, a `subject`
+ * (#2331): journey names, route paths, viewport names and a RegExp error that
+ * quotes a manifest pattern. A value carrying `\n[ok] …`, an ANSI sequence or a
+ * bidi override would otherwise forge a line, recolour the operator's terminal
+ * or reorder the text when the run summary or a `CollectError` is printed.
+ *
+ * Display only: locators (and with them the fingerprints), `scope.name` and
+ * `scope.viewport` keep the raw value, because `compare.mjs` matches a skip
+ * scope against the locator and a changed spelling there would turn a skipped
+ * check into `fixed`.
+ */
+function displayName(value) {
+  return String(value ?? '').replace(ANSI_SEQUENCE, '').replace(CONTROL_CHARS, ' ');
 }
 
 /**
@@ -376,22 +660,40 @@ export function splitStepLine(line) {
 /**
  * Assert a split or credential-substituted step argv is inside the allowed vocabulary.
  *
- * Two rules, both DENY-shaped:
+ * Four rules, all DENY-shaped:
  *
  * 1. `argv[0]` must be in {@link STEP_VERBS}. The refused verb IS named in the
  *    message. prepareStepArgv validates it before substitution, so only a literal
- *    allowlisted verb reaches its second check; the rest of argv is never named.
- * 2. An `open` step must resolve to `baseUrl`'s origin, the same predicate
- *    `routes[].path` and `journeys[].start` already pass. Without it, `open`
- *    was the one allowlisted verb that could still walk the run — and its
- *    substituted credentials — onto a foreign page.
+ *    allowlisted verb reaches the later checks; the rest of argv is never named.
+ * 2. Every token with a leading `-` must be an option {@link STEP_OPTIONS} lists
+ *    for this verb, spelled exactly; an option with arity 1 consumes the next
+ *    token, which must exist and must not start with `-` (#2326). Anything else
+ *    is `step-option-not-allowed`, naming the verb but neither token nor value.
+ *    A bare `--` is refused too — otherwise `open -- --headers x <url>` would
+ *    hide options as positional text. Ceiling (BV-004): a `fill`/`type` text
+ *    that itself starts with `-` cannot be typed; revisit when a journey needs one.
+ * 3. EVERY positional token of an `open` step must land on `baseUrl`'s origin:
+ *    a scheme-led token parsed on its own (with a base, `http:host/x` would read
+ *    as a same-origin path), a `/`-rooted path resolved against `baseUrl`, the
+ *    predicate `routes[].path` and `journeys[].start` pass. Anything else — a
+ *    schemeless `host/path`, which agent-browser opens as `https://host/path` —
+ *    is refused. Each location is REPLACED by its checked absolute URL, because
+ *    agent-browser prepends `https://` to a raw `/x` and would open host `x`.
+ *    A token that is exactly one `${LOGIN_*}` placeholder is checked and
+ *    replaced on its substituted value. Without this rule `open` could walk
+ *    the run — and its substituted credentials — onto a foreign page.
+ * 4. A `${LOGIN_*}` placeholder may stand only in a positional token of
+ *    {@link CREDENTIAL_VERBS}; anywhere else is `step-credential-not-allowed`
+ *    (#2330) — inside `wait --fn <js>` the page script would get the value.
  *
  * `baseUrl` is REQUIRED: a guard whose predicate is optional is not a guard.
+ * Callers MUST run the returned argv, never their input.
  *
  * @param {string[]} argv - split tokens, or substituted tokens with a prevalidated literal verb
  * @param {{baseUrl: string}} opts
- * @returns {string[]} the same argv, so callers can chain
- * @throws {CollectError} `step-verb-not-allowed`, `step-open-off-origin`
+ * @returns {string[]} the argv to run: unchanged, except `open` locations made absolute
+ * @throws {CollectError} `step-verb-not-allowed`, `step-option-not-allowed`,
+ *   `step-credential-not-allowed`, `step-open-off-origin`
  * @throws {TypeError} when `baseUrl` is absent
  */
 export function assertStepArgv(argv, { baseUrl } = {}) {
@@ -407,13 +709,64 @@ export function assertStepArgv(argv, { baseUrl } = {}) {
       'journey step verb is not in the allowed UI vocabulary',
     );
   }
+  const options = Object.hasOwn(STEP_OPTIONS, verb) ? STEP_OPTIONS[verb] : {};
+  const refuseOption = () => new CollectError(
+    'step-option-not-allowed',
+    `journey step \`${verb}\` carries an option outside its allowlist`,
+  );
+  const positional = [];
+  for (let i = 1; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token.startsWith('-')) {
+      positional.push(i);
+      continue;
+    }
+    if (!Object.hasOwn(options, token)) throw refuseOption();
+    if (options[token] === 1) {
+      const value = tokens[i + 1];
+      if (value === undefined || value.startsWith('-')) throw refuseOption();
+      if (verb === 'wait' && token === '--state' && !WAIT_STATES.has(value)) throw refuseOption();
+      i += 1;
+    }
+  }
+  // Rule 4 (#2330): a credential placeholder only in a positional value of a
+  // verb that types or opens it — never in an option value (`wait --fn <js>`
+  // would hand the value to page script) or a selector-only verb.
+  const positionalSet = new Set(positional);
+  for (let i = 1; i < tokens.length; i += 1) {
+    if (CREDENTIAL_PLACEHOLDER.test(tokens[i]) && !(CREDENTIAL_VERBS.has(verb) && positionalSet.has(i))) {
+      throw new CollectError(
+        'step-credential-not-allowed',
+        `journey step \`${verb}\` carries a credential placeholder outside a typed or opened value`,
+      );
+    }
+  }
   if (verb === 'open') {
-    const location = tokens.slice(1).find((token) => !token.startsWith('-'));
-    if (location === undefined) {
+    if (positional.length === 0) {
       throw new CollectError('step-open-off-origin', 'journey step `open` needs a same-origin location');
     }
-    // Throws with the URL absent from the message — see resolveWithinOrigin.
-    resolveWithinOrigin(baseUrl, location, { code: 'step-open-off-origin', subject: 'journey step `open`' });
+    // The CHECKED absolute URL replaces each location: agent-browser prepends
+    // `https://` to a token without a scheme, so a raw `/fremd.example/x` would
+    // open `https://fremd.example/x` (measured 0.43.0: a DNS lookup of that host).
+    const normalized = [...tokens];
+    for (const index of positional) {
+      const location = tokens[index];
+      // A token that IS exactly one credential placeholder is checked and
+      // normalised on its substituted value (prepareStepArgv runs this again);
+      // left literal it names no openable host. Anything around it is checked as written.
+      if (/^\$\{LOGIN_(EMAIL|PASSWORD)\}$/.test(location)) continue;
+      if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(location)) {
+        // Parsed WITHOUT the base: with one, `http:host/x` is a same-origin path,
+        // while the raw token names `http://host/x`.
+        normalized[index] = absoluteSameOrigin(baseUrl, location);
+      } else if (location.startsWith('/')) {
+        // Throws with the URL absent from the message — see resolveWithinOrigin.
+        normalized[index] = resolveWithinOrigin(baseUrl, location, { code: 'step-open-off-origin', subject: 'journey step `open`' });
+      } else {
+        throw new CollectError('step-open-off-origin', 'journey step `open` needs an absolute URL or a /-rooted path');
+      }
+    }
+    return normalized;
   }
   return tokens;
 }
@@ -588,26 +941,30 @@ export function findingsFromTargets(targets, { route, viewport, build, evidence,
  * element.
  *
  * The verdict is `measures.mjs` `hasHorizontalOverflow()`, which applies the
- * `OVERFLOW_TOLERANCE_PX` (1 px) subpixel tolerance. This module used to
- * re-implement a STRICTER comparison (`scrollWidth <= innerWidth` → clean), so
- * a 1439.5 px container in a 1440 px viewport produced a finding here and none
- * in the helper the rubric cites. One predicate, in the module that owns it.
+ * `OVERFLOW_TOLERANCE_PX` (1 px) tolerance only to a fractional excess proven
+ * by `contentRight` (#2353). One predicate, in the module that owns it; this
+ * function passes it every field it decides on.
  *
- * @param {{scrollWidth: number, innerWidth: number}} overflow - OVERFLOW_EVAL payload
+ * `contentRight` is passed through only when it is a finite number — never
+ * `Number()`-coerced, since `Number(null)` is `0` and would turn an absent
+ * measurement into a measured extent.
+ *
+ * @param {{scrollWidth: number, innerWidth: number, contentRight?: number|null}} overflow - OVERFLOW_EVAL payload
  * @param {{route: string, viewport: string, build: string, evidence?: object}} ctx
  * @returns {object|null}
  */
 export function findingFromOverflow(overflow, { route, viewport, build, evidence } = {}) {
   const scrollWidth = Number(overflow?.scrollWidth);
   const innerWidth = Number(overflow?.innerWidth);
-  if (!hasHorizontalOverflow({ scrollWidth, innerWidth })) return null;
+  const contentRight = Number.isFinite(overflow?.contentRight) ? overflow.contentRight : null;
+  if (!hasHorizontalOverflow({ scrollWidth, innerWidth, contentRight })) return null;
   return makeFinding({
     checkId: CHECK_IDS.HORIZONTAL_OVERFLOW,
     locator: viewportLocator(route, viewport, 'document'),
     severity: SEVERITY_BY_CHECK[CHECK_IDS.HORIZONTAL_OVERFLOW],
     build,
     message: `page scrolls horizontally: scrollWidth ${scrollWidth} > innerWidth ${innerWidth}`,
-    evidence: { ...(evidence ?? {}), scrollWidth, innerWidth },
+    evidence: { ...(evidence ?? {}), scrollWidth, innerWidth, ...(contentRight === null ? {} : { contentRight }) },
   });
 }
 
@@ -791,6 +1148,71 @@ function resolveWithinOrigin(baseUrl, value, { code, subject }) {
   return resolved.toString();
 }
 
+/**
+ * Re-throw a step-validation CollectError with WHERE it failed (journey name or
+ * login, step number). Code unchanged; token and value stay out of the message.
+ */
+function withStepContext(where, check) {
+  try {
+    return check();
+  } catch (err) {
+    if (err instanceof CollectError) throw new CollectError(err.code, `${err.message} (${where})`);
+    throw err;
+  }
+}
+
+/**
+ * Parse a scheme-led `open` token WITHOUT a base and return its normalised href;
+ * refuse it when it leaves `baseUrl`'s origin. The URL is never named.
+ */
+function absoluteSameOrigin(baseUrl, value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new CollectError('step-open-off-origin', 'journey step `open` is not a resolvable location');
+  }
+  if (url.origin !== new URL(baseUrl).origin) {
+    throw new CollectError('step-open-off-origin', 'journey step `open` resolves outside the base-url origin — refusing to drive a foreign app');
+  }
+  return url.href;
+}
+
+/**
+ * Refuse every `wait --fn <js>` step in a run that carries credentials (#2332).
+ *
+ * A run is credentialed when the manifest has a `login-command` (its steps
+ * type a persona's values even without a placeholder in view) or any login or
+ * journey step holds a `${LOGIN_*}` placeholder. There, a page script could
+ * read a field after the `fill` and send it away, or schedule a navigation
+ * that fires between the origin read and the credential batch — so no step
+ * may run one. Census 2026-11-29 (`agent-browser --help` 0.43.0, `get`/`find`/
+ * `is`/`keyboard` subcommands): `wait --fn` is the only caller-supplied page
+ * script among {@link STEP_VERBS}; `eval` is not listed, and `open javascript:`
+ * has origin `null` and is refused by the `open` origin check.
+ *
+ * Reads the RAW split tokens: the checked `open` URL percent-encodes `{}`,
+ * so `open /invite/${LOGIN_EMAIL}` would no longer show its placeholder.
+ * Runs after every other step check, so earlier refusals keep their code.
+ * The message names the location only, never the script.
+ *
+ * @param {Array<{where: string, raw: string[]}>} steps - validated steps as split, before normalisation
+ * @param {{hasLogin: boolean}} opts
+ * @throws {CollectError} `step-fn-with-credentials`
+ */
+function assertNoPageScriptWithCredentials(steps, { hasLogin }) {
+  const credentialed = hasLogin || steps.some(({ raw }) => raw.some((token) => CREDENTIAL_PLACEHOLDER.test(token)));
+  if (!credentialed) return;
+  for (const { where, raw } of steps) {
+    if (raw[0] === 'wait' && raw.includes('--fn')) {
+      throw new CollectError(
+        'step-fn-with-credentials',
+        `\`wait --fn\` runs page script and is refused in a run with credentials — use wait --url, --load, --text or <selector> --state hidden (${where})`,
+      );
+    }
+  }
+}
+
 /** Parse a `WxH` viewport string into `[width, height]`, or `null` when malformed. */
 function parseViewport(value) {
   const match = /^\s*(\d+)\s*[xX×]\s*(\d+)\s*$/.exec(String(value ?? ''));
@@ -814,6 +1236,13 @@ function summarizeSkips(skipped) {
   return [...byWhat.values()];
 }
 
+function noMeasurementsMessage(skipped) {
+  const counts = new Map();
+  for (const { reason } of skipped) counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  const reasons = [...counts].map(([reason, count]) => `${count} × ${reason}`).join(', ');
+  return `No routes or journeys were measured (${reasons || 'no route or journey viewport pairs'}).`;
+}
+
 /**
  * Run Stufe 1 end to end.
  *
@@ -830,7 +1259,8 @@ function summarizeSkips(skipped) {
  * @param {(persona: object, envMap: Map<string,string>) => {email: string, password: string}} [opts.resolveCredentials]
  *   defaults to `manifest.mjs` `resolvePersonaCredentials`, loaded lazily
  * @returns {Promise<{runId: string, runDir: string, findings: object[], runRecord: object,
- *   skipped: object[], skipSummary: Array<{what: string, reasons: string[], count: number}>}>}
+ *   skipped: object[], skipSummary: Array<{what: string, reasons: string[], count: number}>,
+ *   exitCode: number, message: string|null}>}
  * @throws {CollectError} on a precondition failure, or when the first login or
  *   route open fails (`base-url-unreachable` — the app is not running)
  */
@@ -875,6 +1305,8 @@ export async function collect({
   // BV-004: one login persona per run; revisit when a manifest needs a second
   // route persona. Journeys can still name their own credential substitutions.
   let login = null;
+  /** Every validated login, wait and journey step: location and raw split tokens (#2332). */
+  const checkedSteps = [];
   if (frontmatter['login-command'] !== undefined) {
     const command = frontmatter['login-command'];
     if (!command || typeof command !== 'object' || Array.isArray(command)
@@ -893,14 +1325,23 @@ export async function collect({
         throw new CollectError('invalid-login-command', 'login-command success must be a valid regex');
       }
     }
-    for (const line of command.steps) assertStepArgv(splitStepLine(line), { baseUrl });
+    command.steps.forEach((line, index) => {
+      const where = `login-command step ${index + 1}`;
+      const raw = splitStepLine(line);
+      withStepContext(where, () => assertStepArgv(raw, { baseUrl }));
+      checkedSteps.push({ where, raw });
+    });
     login = { persona, steps: command.steps, successRe };
   }
   const waits = frontmatter.wait === undefined ? [] : frontmatter.wait;
   if (!Array.isArray(waits) || !waits.every((line) => typeof line === 'string')) {
     throw new CollectError('invalid-wait', 'wait must be a list of wait commands');
   }
-  for (const line of waits) assertWaitStep(line, baseUrl);
+  waits.forEach((line, index) => {
+    const where = `wait step ${index + 1}`;
+    withStepContext(where, () => assertWaitStep(line, baseUrl));
+    checkedSteps.push({ where, raw: splitStepLine(line) });
+  });
 
   // Every manifest DEFECT is decided here, before a browser exists: a run that
   // dies half-way has already written artefacts and appended nothing to the
@@ -916,24 +1357,31 @@ export async function collect({
     const routePath = String(route?.path ?? '/');
     routeUrls.set(route, resolveWithinOrigin(baseUrl, routePath, {
       code: 'route-path-off-origin',
-      subject: `route ${routePath}`,
+      subject: `route ${displayName(routePath)}`,
     }));
     const verdict = titleMatches('', route?.['title-pattern']);
     if (!verdict.ok) {
-      throw new CollectError('invalid-title-pattern', `route ${routePath}: title-pattern is not a valid regular expression`);
+      throw new CollectError('invalid-title-pattern', `route ${displayName(routePath)}: title-pattern is not a valid regular expression`);
     }
   }
   const journeyUrls = new Map();
   for (const journey of journeys) {
-    const name = String(journey?.name ?? 'journey');
+    const name = displayName(journey?.name ?? 'journey');
     journeyUrls.set(journey, resolveWithinOrigin(baseUrl, journey?.start ?? '/', {
       code: 'journey-start-off-origin',
       subject: `journey ${name}`,
     }));
-    for (const line of Array.isArray(journey?.steps) ? journey.steps : []) {
-      assertStepArgv(splitStepLine(line), { baseUrl });
-    }
+    (Array.isArray(journey?.steps) ? journey.steps : []).forEach((line, index) => {
+      const where = `journey ${name} step ${index + 1}`;
+      const raw = splitStepLine(line);
+      withStepContext(where, () => assertStepArgv(raw, { baseUrl }));
+      checkedSteps.push({ where, raw });
+    });
   }
+  assertNoPageScriptWithCredentials(checkedSteps, { hasLogin: login !== null });
+
+  // After the manifest checks, before any artefact or session exists.
+  await assertAgentBrowserVersion({ exec });
 
   const runDir = runDirPath(repoRoot, runId);
   const shotsDir = screenshotsDir(repoRoot, runId);
@@ -948,8 +1396,9 @@ export async function collect({
   const ranRoutes = new Set();
   const targetSizeExempt = { inline: 0, hit_area: 0, partial: false };
   let isFirstOpen = true;
+  let measured = false;
 
-  const run = (args) => exec([...args, '--session', session]);
+  const run = (args, opts) => exec([...args, '--session', session], opts);
   const relative = (absolute) => path.relative(runDir, absolute);
 
   try {
@@ -957,9 +1406,8 @@ export async function collect({
       const vpName = String(viewport?.name ?? 'viewport');
       const applied = await applyViewport(run, viewport, measuresNs);
       if (!applied.ok) {
-        const measureFailed = applied.reason === SKIP_REASONS.MEASURE_FAILED;
-        const reason = measureFailed ? SKIP_REASONS.MEASURE_FAILED : SKIP_REASONS.DEVICE_MISMATCH;
-        const what = `viewport:${vpName}${measureFailed ? '|eval:viewport-width' : ''}`;
+        const { reason } = applied;
+        const what = `viewport:${displayName(vpName)}${reason === SKIP_REASONS.MEASURE_FAILED ? '|eval:viewport-width' : ''}`;
         for (const route of routes) {
           const scope = { kind: 'route', name: String(route?.path ?? '/'), viewport: vpName };
           skipped.push(skipEntry(what, reason, scope));
@@ -984,19 +1432,20 @@ export async function collect({
         const opened = await run(['open', routeUrls.get(route)]);
         if (opened.code !== 0) {
           if (isFirstOpen) {
-            throw new CollectError('base-url-unreachable', `cannot open route ${routePath} — is the build running?`);
+            throw new CollectError('base-url-unreachable', `cannot open route ${displayName(routePath)} — is the build running?`);
           }
-          skipped.push(skipEntry(`route:${routePath}|${vpName}`, SKIP_REASONS.ROUTE_UNREACHABLE, scope));
+          skipped.push(skipEntry(`route:${displayName(routePath)}|${displayName(vpName)}`, SKIP_REASONS.ROUTE_UNREACHABLE, scope));
           continue;
         }
         isFirstOpen = false;
         /** A measurement that did not happen is a SKIP, never a silent zero. */
         const measureFailed = (call) => {
-          skipped.push(skipEntry(`${routePath}|${vpName}|${call}`, SKIP_REASONS.MEASURE_FAILED, scope));
+          skipped.push(skipEntry(`${displayName(routePath)}|${displayName(vpName)}|${call}`, SKIP_REASONS.MEASURE_FAILED, scope));
         };
         const measuredValue = (call, payload) => {
           const value = payload.ok ? (payload.value ?? null) : null;
           if (value === null) measureFailed(call);
+          else measured = true;
           return value;
         };
         if (!await runWaits(run, waits, baseUrl)) {
@@ -1025,7 +1474,10 @@ export async function collect({
         const boxes = targetsRead.ok ? targetBoxes(targetsRead.value) : null;
         const targets = boxes === null ? null : targetsRead.value;
         if (boxes === null) measureFailed('eval:target-size');
-        else countTargetExemptions(targetSizeExempt, boxes);
+        else {
+          measured = true;
+          countTargetExemptions(targetSizeExempt, boxes);
+        }
         if (targets?.truncated === true || targets?.exempt_budget_exhausted === true) {
           targetSizeExempt.partial = true;
         }
@@ -1081,6 +1533,7 @@ export async function collect({
         });
         findings.push(...outcome.findings);
         if (outcome.skipped) skipped.push(outcome.skipped);
+        else measured = true;
       }
     }
   } finally {
@@ -1111,7 +1564,11 @@ export async function collect({
   // module imports `./paths.mjs` + `./schema.mjs` only.
   appendRunRecord(repoRoot, runRecord);
 
-  return { runId, runDir, findings, runRecord, skipped, skipSummary: summarizeSkips(skipped) };
+  return {
+    runId, runDir, findings, runRecord, skipped, skipSummary: summarizeSkips(skipped),
+    exitCode: measured ? 0 : UNMEASURED_EXIT_CODE,
+    message: measured ? null : noMeasurementsMessage(skipped),
+  };
 }
 
 /** Ask the daemon for a worktree-scoped session name; fall back to the deterministic one. */
@@ -1163,13 +1620,20 @@ async function runWaits(run, waits, baseUrl) {
 
 /** Login returns the remaining first-open state; errors never carry argv or credentials. */
 async function runLogin({ run, login, baseUrl, envMap, resolveCredentials, isFirstOpen }) {
+  // Locally constructed, value-free errors that may cross the redaction boundary.
   let unreachableError = null;
+  let refusedError = null;
   try {
     const credentials = (resolveCredentials ?? defaultResolveCredentials)(login.persona, envMap);
-    for (const line of login.steps) {
-      const argv = prepareStepArgv(line, credentials, baseUrl);
+    for (const [index, line] of login.steps.entries()) {
+      const { argv, substituted } = prepareStepArgv(line, credentials, baseUrl);
       if (argv.length === 0) continue;
-      if (!commandSucceeded(await run(argv))) {
+      const reply = substituted ? await runSecretStep(run, argv, baseUrl) : await run(argv);
+      if (typeof reply?.refused === 'string') {
+        refusedError = new CollectError('login-failed', `login failed: ${reply.refused} (login-command step ${index + 1})`);
+        throw refusedError;
+      }
+      if (!commandSucceeded(reply)) {
         if (argv[0] === 'open' && isFirstOpen) {
           unreachableError = new CollectError('base-url-unreachable', 'cannot open login — is the build running?');
           throw unreachableError;
@@ -1185,7 +1649,7 @@ async function runLogin({ run, login, baseUrl, envMap, resolveCredentials, isFir
   } catch (error) {
     // Only this locally constructed, value-free error may cross the redaction
     // boundary. Resolvers/exec can throw their own secret-bearing CollectError.
-    if (unreachableError !== null && error === unreachableError) throw error;
+    if (error !== null && (error === unreachableError || error === refusedError)) throw error;
     // Credential resolvers and browser errors can include secret-bearing text.
     throw new CollectError('login-failed', 'login failed');
   }
@@ -1257,10 +1721,9 @@ async function captureFullPage(run, viewport, file) {
 /**
  * Apply one viewport entry and VERIFY it took effect (PRD § 5 device-mismatch risk).
  *
- * Verification is against an EXPECTATION, and there are exactly two sources for
- * one: an explicit `expected-width` on the viewport entry, or {@link DEVICE_WIDTHS}
- * for a device name whose width was measured. With neither, the viewport is
- * SKIPPED (`no-expected-width`) — it is not verified.
+ * The expected width comes from `expected-width`, the configured viewport size
+ * or {@link DEVICE_WIDTHS} for the device name. A viewport without an expected
+ * width is skipped under `device-mismatch`.
  *
  * The previous rule ("differ from the last accepted width") accepted whatever
  * the FIRST viewport measured, since there is no previous width then. That is
@@ -1270,8 +1733,7 @@ async function captureFullPage(run, viewport, file) {
  * prevent. A viewport that cannot be verified is worth less than no viewport.
  *
  * @returns {Promise<{ok: boolean, width: number|null, reason?: string}>}
- *   `reason` ∈ `no-viewport-spec` | `apply-failed` | `measure-failed` |
- *   `no-expected-width` | `width-mismatch`
+ *   `reason` ∈ `apply-failed` | `measure-failed` | `device-mismatch`
  */
 async function applyViewport(run, viewport, measuresNs) {
   const size = parseViewport(viewport?.viewport);
@@ -1284,19 +1746,18 @@ async function applyViewport(run, viewport, measuresNs) {
     applyResult = await run(['set', 'device', String(viewport.device)]);
     expected = expected ?? DEVICE_WIDTHS[String(viewport.device)] ?? null;
   } else {
-    return { ok: false, width: null, reason: 'no-viewport-spec' };
+    return { ok: false, width: null, reason: SKIP_REASONS.DEVICE_MISMATCH };
   }
-  if (applyResult.code !== 0) return { ok: false, width: null, reason: 'apply-failed' };
+  if (!commandSucceeded(applyResult)) return { ok: false, width: null, reason: SKIP_REASONS.APPLY_FAILED };
 
   const measuredRead = await evalJson(run, measuresNs.VIEWPORT_WIDTH_EVAL);
-  if (!measuredRead.ok) return { ok: false, width: null, reason: 'measure-failed' };
+  if (!measuredRead.ok) return { ok: false, width: null, reason: SKIP_REASONS.MEASURE_FAILED };
   const measuredRaw = measuredRead.value;
   const measured = Number(measuredRaw && typeof measuredRaw === 'object' ? measuredRaw.innerWidth : measuredRaw);
-  if (!Number.isFinite(measured)) return { ok: false, width: null, reason: 'measure-failed' };
-  if (expected === null) return { ok: false, width: measured, reason: 'no-expected-width' };
+  if (!Number.isFinite(measured)) return { ok: false, width: null, reason: SKIP_REASONS.MEASURE_FAILED };
   return measured === expected
     ? { ok: true, width: measured }
-    : { ok: false, width: measured, reason: 'width-mismatch' };
+    : { ok: false, width: measured, reason: SKIP_REASONS.DEVICE_MISMATCH };
 }
 
 /**
@@ -1316,6 +1777,8 @@ async function applyViewport(run, viewport, measuresNs) {
  */
 async function runJourney({ run, journey, viewportName, startUrl, baseUrl, build, personas, envMap, shotsDir, relative, resolveCredentials, waits }) {
   const name = String(journey?.name ?? 'journey');
+  // Raw `name` feeds the locator, the scope and the screenshot name; `label` every message (#2331).
+  const label = displayName(name);
   const scope = { kind: 'journey', name, viewport: viewportName };
   const maxSteps = Number(journey?.['max-steps']);
   const steps = Array.isArray(journey?.steps) ? journey.steps : [];
@@ -1325,7 +1788,7 @@ async function runJourney({ run, journey, viewportName, startUrl, baseUrl, build
     try {
       successRe = new RegExp(String(successPattern));
     } catch (error) {
-      throw new CollectError('invalid-journey-success', `journey ${name}: success is not a valid regex (${error.message})`);
+      throw new CollectError('invalid-journey-success', `journey ${label}: success is not a valid regex (${displayName(error.message)})`);
     }
   }
 
@@ -1343,10 +1806,10 @@ async function runJourney({ run, journey, viewportName, startUrl, baseUrl, build
     // The journey never started, so `success: false` says nothing about the
     // product — filing `journey-failed` here would read as a UX defect and, on
     // the next run, as `fixed` once the page is reachable again.
-    return { findings: [], skipped: skipEntry(`journey:${name}`, SKIP_REASONS.ROUTE_UNREACHABLE, scope) };
+    return { findings: [], skipped: skipEntry(`journey:${label}`, SKIP_REASONS.ROUTE_UNREACHABLE, scope) };
   }
   if (!await runWaits(run, waits, baseUrl)) {
-    return { findings: [], skipped: skipEntry(`journey:${name}`, SKIP_REASONS.MEASURE_FAILED, scope) };
+    return { findings: [], skipped: skipEntry(`journey:${label}`, SKIP_REASONS.MEASURE_FAILED, scope) };
   }
   let stepsRun = 0;
   let success = false;
@@ -1362,21 +1825,28 @@ async function runJourney({ run, journey, viewportName, startUrl, baseUrl, build
       // depends on its caller having run another guard is not a guard (BV-002).
       // Validate both before and after single-pass substitution. The second
       // check never includes substituted values in its diagnostics.
-      const argv = prepareStepArgv(line, credentials, baseUrl);
+      const { argv, substituted } = prepareStepArgv(line, credentials, baseUrl);
       if (argv.length === 0) continue;
       let result;
       try {
-        result = await run([...argv, '--json']);
+        // The batch reply is JSON already, so the item carries no `--json`.
+        result = substituted ? await runSecretStep(run, argv, baseUrl) : await run([...argv, '--json']);
       } catch (error) {
         // Inspect the exception without serializing its possibly secret-bearing argv.
         result = { processFailure: processFailureKind(error) };
+      }
+      if (typeof result?.refused === 'string') {
+        // #2330: nothing was typed. Stop here — no screenshot or success read of the foreign page.
+        const what = `journey:${label}|${displayName(viewportName)}|step ${index + 1} (${argv[0]}): ${result.refused}`;
+        skipped = skipEntry(what, SKIP_REASONS.MEASURE_FAILED, scope);
+        break;
       }
       const outcome = journeyStepOutcome(result);
       if (outcome === 'tool-failed') {
         success = await journeySucceeded(run, successRe);
         if (!success) {
           const reason = PROCESS_FAILURE_MESSAGES[result.processFailure];
-          const what = `journey:${safeLocatorPart(name)}|${safeLocatorPart(viewportName)}|step ${index + 1} (${argv[0]}): ${reason}`;
+          const what = `journey:${label}|${displayName(viewportName)}|step ${index + 1} (${argv[0]}): ${reason}`;
           skipped = skipEntry(what, SKIP_REASONS.MEASURE_FAILED, scope);
           break;
         }
@@ -1440,17 +1910,30 @@ function substituteCredentials(token, credentials) {
   );
 }
 
-/** Keep substituted credentials in one token and out of options and foreign opens. */
+/**
+ * Keep substituted credentials in one token and out of options and foreign opens.
+ * @returns {{argv: string[], substituted: boolean}} `substituted` is true when a
+ *   credential was put into any token — that step must travel over stdin.
+ */
 function prepareStepArgv(line, credentials, baseUrl) {
-  const raw = assertStepArgv(splitStepLine(line), { baseUrl });
+  // Validate the raw split, but substitute into IT, not into the first pass's
+  // normalised return: WHATWG encodes `{`/`}` in a path as %7B/%7D, which would
+  // hide the placeholder. The second pass normalises the substituted value.
+  const raw = splitStepLine(line);
+  assertStepArgv(raw, { baseUrl });
+  let substituted = false;
   const argv = raw.map((token) => {
-    const substituted = substituteCredentials(token, credentials);
-    if (/\$\{LOGIN_(EMAIL|PASSWORD)\}/.test(token) && substituted.startsWith('-')) {
-      throw new CollectError('step-credential-option', 'credential placeholder resolves to an option — refusing step');
+    const value = substituteCredentials(token, credentials);
+    if (/\$\{LOGIN_(EMAIL|PASSWORD)\}/.test(token)) {
+      if (value.startsWith('-')) {
+        throw new CollectError('step-credential-option', 'credential placeholder resolves to an option — refusing step');
+      }
+      // Without credentials the placeholder stays literal: nothing secret to hide.
+      if (credentials) substituted = true;
     }
-    return substituted;
+    return value;
   });
-  return assertStepArgv(argv, { baseUrl });
+  return { argv: assertStepArgv(argv, { baseUrl }), substituted };
 }
 
 /** Test the journey `success` pattern against the current URL and the body text. */

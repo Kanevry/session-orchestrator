@@ -146,6 +146,118 @@ export function findExcludedCitations(root, excludes, includes, sourceFiles = nu
   return out;
 }
 
+/** Extensions the code-path counter reads (#2232 item 3). Markdown stays with {@link findExcludedCitations}. */
+export const CODE_CITATION_EXTENSIONS = ['.mjs', '.cjs', '.js', '.ts', '.json', '.sh', '.yml', '.yaml', '.toml'];
+// A path-shaped token: not glued to a word, dot, slash or dash on its left (so a URL
+// host part or the middle of `a/b/c` never starts one); an optional `./` is dropped.
+const CODE_PATH_TOKEN = /(?<![\w./-])(?:\.\/)?([\w.-]+(?:\/[\w.-]+)*\/?)/g;
+
+/**
+ * Mentions of non-exported source paths in exported CODE files (#2232 item 3): a
+ * MEASUREMENT for the dry run, never a refusal. Kept apart from
+ * {@link findExcludedCitations}, whose every finding refuses the export.
+ *
+ * Match rule, per line: every path-shaped token (`CODE_PATH_TOKEN`; trailing `/` and
+ * `.` stripped) that contains a `/` (a trailing one counts: `notes/`) or, once
+ * stripped, a `.` (`CLAUDE.md`), has no `..` segment, and names a path the
+ * export removed WHOLLY: a tracked file that is not exported, or a tracked directory
+ * with no exported file below it. Counted once per (file, line, path); `kind` is
+ * `excluded` when the policy's `exclude` list removes it, else `not-included` (outside
+ * the `include` allow-list). The policy file itself is skipped — it names every
+ * excluded path by design.
+ *
+ * Ceiling (BV-004): this is a text match, not a resolver. It misses paths built at
+ * run time (`join('docs', 'prd')`, template literals), bare directory names without
+ * `/` or `.` (`tests`), relative `../` forms, and paths containing `:` or spaces. It
+ * also counts a concept mention that happens to equal a tracked root file name
+ * (`CLAUDE.md`, `AGENTS.md` dominate `not-included` on 2026-11-27), which is why
+ * the two kinds are reported apart. Revisit when the counter becomes a gate: then it
+ * needs annotations like `check-skill-script-paths` and a resolver for relative paths.
+ * @param {Iterable<{ file: string, line: number, text: string }>} lines exported code lines
+ * @param {string[]} excludes
+ * @param {string[]|null} includes allow-list; null = deny-only. Required: undefined throws.
+ * @param {string[]} sourceFiles `git ls-tree -r --name-only <source>` list
+ * @returns {{ file: string, line: number, path: string, kind: 'excluded'|'not-included' }[]}
+ */
+export function findExcludedCodeCitations(lines, excludes, includes, sourceFiles) {
+  requireIncludes('findExcludedCodeCitations', includes);
+  const fileSet = new Set(sourceFiles);
+  const dirs = new Set();
+  const liveDirs = new Set();
+  for (const f of sourceFiles) {
+    const live = !isPublicExportExcluded(f, excludes, includes);
+    for (let i = f.indexOf('/'); i !== -1; i = f.indexOf('/', i + 1)) {
+      dirs.add(f.slice(0, i));
+      if (live) liveDirs.add(f.slice(0, i));
+    }
+  }
+  const kindOf = (rel) => {
+    const removed = fileSet.has(rel) ? isPublicExportExcluded(rel, excludes, includes) : dirs.has(rel) && !liveDirs.has(rel);
+    if (!removed) return null;
+    const probe = fileSet.has(rel) ? rel : `${rel}/`;
+    return isPublicExportExcluded(probe, excludes, null) ? 'excluded' : 'not-included';
+  };
+  const out = [];
+  for (const { file, line, text } of lines) {
+    if (file === PUBLIC_EXPORT_POLICY_FILE) continue;
+    const seen = new Set();
+    for (const m of text.matchAll(CODE_PATH_TOKEN)) {
+      const rel = m[1].replace(/[/.]+$/, '');
+      if (seen.has(rel) || !(m[1].includes('/') || rel.includes('.')) || rel.split('/').includes('..')) continue;
+      seen.add(rel);
+      const kind = kindOf(rel);
+      if (kind) out.push({ file, line, path: rel, kind });
+    }
+  }
+  return out;
+}
+
+/**
+ * Lines of the exported code files of a tree, read from the object store with one
+ * `git grep` (no work tree). Null when git grep fails: "not measurable", never zero.
+ * @param {GitRunner} git @param {string} tree
+ * @returns {{ file: string, line: number, text: string }[]|null}
+ */
+function readTreeCodeLines(git, tree) {
+  const res = git(['grep', '-I', '-n', '--no-color', '-e', '', tree, '--', ...CODE_CITATION_EXTENSIONS.map((e) => `*${e}`)]);
+  if (res.status === 1 && res.stdout === '') return [];
+  if (res.status !== 0) return null;
+  const lines = [];
+  const prefix = `${tree}:`;
+  for (const raw of res.stdout.split('\n')) {
+    const m = raw.startsWith(prefix) ? /^([^:]+):(\d+):(.*)$/.exec(raw.slice(prefix.length)) : null;
+    if (m) lines.push({ file: m[1], line: Number(m[2]), text: m[3] });
+  }
+  return lines;
+}
+
+/**
+ * Code-path citation counter for the export stats (#2232): per kind, or null when the
+ * snapshot or source tree is unreadable.
+ * @param {GitRunner} git @param {string} tree snapshot tree @param {string} sourceSha
+ * @param {string[]} excludes @param {string[]|null} includes
+ * @returns {{ excluded: number, notIncluded: number }|null}
+ */
+function countCodeCitations(git, tree, sourceSha, excludes, includes) {
+  const lines = readTreeCodeLines(git, tree);
+  if (!lines) return null;
+  let sourceFiles;
+  try {
+    sourceFiles = listTree(git, sourceSha);
+  } catch {
+    return null;
+  }
+  // A measurement must never stop an export or a release: any throw reads as "not measurable".
+  let hits;
+  try {
+    hits = findExcludedCodeCitations(lines, excludes, includes, sourceFiles);
+  } catch {
+    return null;
+  }
+  const excluded = hits.filter((h) => h.kind === 'excluded').length;
+  return { excluded, notIncluded: hits.length - excluded };
+}
+
 /**
  * Existence predicate over a source file list: true for a tracked file, or for a
  * directory that contains at least one tracked file.
@@ -357,6 +469,8 @@ export function verifyExportCommit({ git, sha, source, remote = MIRROR_REMOTE, m
  * @param {string} [opts.mirrorRef=MIRROR_REF] local tracking ref that must equal the remote main
  * @param {boolean} [opts.dryRun=false]
  * @param {(ctx: { git: GitRunner, commit: string, excludes: string[], includes: string[]|null, sourceSha: string }) => { ok: boolean, reason?: string, findings?: string[], warnings?: string[] }} [opts.snapshotCheck]
+ * `stats.codeCitations` counts code-file mentions of removed paths
+ * ({@link findExcludedCodeCitations}); null = not measurable. It never refuses.
  * @returns {{ status: 'created'|'unchanged'|'dry-run'|'refused', sha?: string, reason?: string, findings?: string[], stats?: object, warnings?: string[] }}
  */
 export function buildGithubExport({
@@ -415,6 +529,8 @@ export function buildGithubExport({
     excludedFiles: removed.length,
     snapshotFiles: sourceCount - removed.length,
     changedVsParent: diff.stdout.split('\0').filter(Boolean).length,
+    // Measurement only (#2232): read before every return below, never a refusal.
+    codeCitations: countCodeCitations(git, newTree, sourceSha, excludes, includes),
   };
 
   // Nothing to publish: the public main already carries this tree. The export ref is

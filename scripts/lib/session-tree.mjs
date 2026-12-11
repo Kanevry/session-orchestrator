@@ -6,7 +6,9 @@
  *
  *   1. `subagents.jsonl` — PRIMARY. One `start` and usually one `stop` row per
  *      agent, keyed by `parent_session_id` (the raw harness UUID). Optional
- *      `wave` (positive integer) / `wave_role` (string) when known.
+ *      `wave` (positive integer) / `wave_role` (string) when known; since
+ *      #2218 an unknown wave is written as `wave: null` (older rows lack the
+ *      key). Both read as "no wave" → `unassigned`.
  *   2. `events.jsonl` (+ rotated archives) — SECONDARY. `orchestrator.agent.stopped`
  *      maps raw ↔ semantic session ids and may carry `agent`, `wave`, `wave_role`.
  *   3. `sessions.jsonl` — one row per CLOSED session: semantic `session_id`,
@@ -35,7 +37,7 @@
  * @module scripts/lib/session-tree
  */
 
-import { createReadStream, existsSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
 
@@ -46,10 +48,8 @@ import { resolveEventsLedgerRoot } from './platform.mjs';
 /**
  * Events-ledger window for the #1401 census (`events-retention-banner.mjs`):
  * `null` — a session can be selected however old it is, so no day count bounds
- * the question. A cut history only removes the SECONDARY source: the raw ↔
- * semantic mapping and the events-side wave fallback for that session go
- * missing, which `sources.events.complete` / `rows_matched` make visible; the
- * agents themselves still come from `subagents.jsonl`.
+ * the question. A cut history can hide id mappings, events-only agents,
+ * redispatches and plan changes. Check `sources.events.complete` for gaps.
  */
 export const REQUIRED_EVENTS_WINDOW_DAYS = null;
 
@@ -57,8 +57,10 @@ const SUBAGENTS_REL = '.orchestrator/metrics/subagents.jsonl';
 const SESSIONS_REL = path.join('.orchestrator', 'metrics', 'sessions.jsonl');
 const AGENT_STOPPED = 'orchestrator.agent.stopped';
 const WAVE_COMPLETED = 'orchestrator.wave.completed';
+const AGENT_REDISPATCHED = 'orchestrator.agent.redispatched';
+const PLAN_CHANGED = 'orchestrator.wave.plan_changed';
 
-/** A ledger that must be readable for the tree to mean anything. */
+/** A ledger needed to load or select a session could not be read. */
 export class LedgerUnreadableError extends Error {
   /**
    * @param {string} file
@@ -83,10 +85,25 @@ const pick = (a, b) => (a !== null && a !== undefined ? a : b ?? null);
  * @returns {Promise<{present: boolean, rows: number, malformed_lines: number}>}
  */
 async function streamJsonl(file, onRow) {
-  if (!existsSync(file)) return { present: false, rows: 0, malformed_lines: 0 };
+  let handle;
+  try {
+    handle = await open(file);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { present: false, rows: 0, malformed_lines: 0 };
+    throw err;
+  }
+  try {
+    if (!(await handle.stat()).isFile()) throw new Error('not a regular file');
+    return await parseLines(handle.createReadStream({ encoding: 'utf8' }), onRow);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function parseLines(input, onRow) {
   let rows = 0;
   let malformed = 0;
-  const rl = readline.createInterface({ input: createReadStream(file, 'utf8'), crlfDelay: Infinity });
+  const rl = readline.createInterface({ input, crlfDelay: Infinity });
   for await (const line of rl) {
     if (line.trim() === '') continue;
     let row;
@@ -106,11 +123,11 @@ async function streamJsonl(file, onRow) {
   return { present: true, rows, malformed_lines: malformed };
 }
 
-function updateNewestSession(newest, row) {
-  if (!isStr(row.parent_session_id)) return;
+function updateNewestSession(newest, row, id = row.parent_session_id) {
+  if (!isStr(id)) return;
   const ms = Date.parse(row.timestamp);
   if (ms >= newest.ms) {
-    newest.id = row.parent_session_id;
+    newest.id = id;
     newest.ms = ms;
   }
 }
@@ -153,7 +170,7 @@ function widenSessionIds(raw, semantic, pairs) {
  *
  * @param {object} args
  * @param {string} args.selector — raw harness UUID or semantic session label
- * @param {object[]} args.subagentRows — parsed `subagents.jsonl` rows
+ * @param {object[]|null} args.subagentRows — parsed rows, null when absent
  * @param {object[]|null} args.eventRows — parsed events, `null` = not readable
  * @param {object[]|null} args.sessionRows — parsed `sessions.jsonl` rows, `null` = absent
  * @returns {{found: boolean, session: object, waves: object[], unassigned: object, coverage: object}}
@@ -162,41 +179,47 @@ export function buildSessionTree({ selector, subagentRows, eventRows, sessionRow
   const raw = new Set();
   const semantic = new Set();
   const pairs = new Map();
-  if (subagentRows.some((r) => r.parent_session_id === selector)) raw.add(selector);
+  if (subagentRows?.some((r) => r.parent_session_id === selector)) raw.add(selector);
   for (const s of sessionRows ?? []) {
     if (s.raw_session_id === selector) raw.add(selector);
     if (s.session_id === selector) semantic.add(selector);
     addSessionPair(pairs, s.raw_session_id, s.session_id);
   }
+  let planNamesSelector = false;
   for (const e of eventRows ?? []) {
-    if (e?.event !== AGENT_STOPPED) continue;
+    if (!isStr(e?.session_id)) continue;
+    if (e.event === PLAN_CHANGED && e.session_id === selector) planNamesSelector = true;
+    if (e.event !== AGENT_STOPPED && e.event !== AGENT_REDISPATCHED) continue;
     if (e.session_id === selector) raw.add(selector);
+    if (e.event !== AGENT_STOPPED) continue;
     if (e.semantic_session_id === selector) semantic.add(selector);
     addSessionPair(pairs, e.session_id, e.semantic_session_id);
   }
+  // A plan change can name a label in session_id. By itself it cannot prove a raw id.
+  if (planNamesSelector && !raw.has(selector)) semantic.add(selector);
   widenSessionIds(raw, semantic, pairs);
 
   /** @type {Map<string, object>} */
   const agents = new Map();
-  const touch = (id) => {
-    if (!agents.has(id)) {
-      agents.set(id, {
-        agent_id: id, session_id: null, agent_type: null, started_at: null, stopped_at: null,
-        wave: null, wave_role: null, wave_source: null,
+  const touch = (sessionId, id) => {
+    const key = JSON.stringify([sessionId, id]);
+    if (!agents.has(key)) {
+      agents.set(key, {
+        agent_id: id, session_id: sessionId, agent_type: null, started_at: null, stopped_at: null,
+        wave: null, wave_role: null, wave_source: null, redispatches: [],
       });
     }
-    return agents.get(id);
+    return agents.get(key);
   };
 
   let subRowsMatched = 0;
   let stopsWithoutTranscript = 0;
   // Agents whose rows name more than one wave (see module header: first row wins).
   const disagreeing = new Set();
-  for (const r of subagentRows) {
+  for (const r of subagentRows ?? []) {
     if (!raw.has(r.parent_session_id) || !isStr(r.agent_id)) continue;
     subRowsMatched += 1;
-    const a = touch(r.agent_id);
-    a.session_id = pick(a.session_id, r.parent_session_id);
+    const a = touch(r.parent_session_id, r.agent_id);
     a.agent_type = pick(a.agent_type, isStr(r.agent_type) ? r.agent_type : null);
     if (r.event === 'start') a.started_at = minTs(a.started_at, r.timestamp);
     if (r.event === 'stop') {
@@ -209,7 +232,7 @@ export function buildSessionTree({ selector, subagentRows, eventRows, sessionRow
         a.wave_role = isStr(r.wave_role) ? r.wave_role : null;
         a.wave_source = 'subagents';
       } else if (a.wave !== r.wave) {
-        disagreeing.add(r.agent_id);
+        disagreeing.add(a);
       }
     }
   }
@@ -218,11 +241,19 @@ export function buildSessionTree({ selector, subagentRows, eventRows, sessionRow
   // and add events-only agents (subagent row lost) as such.
   let evRowsMatched = 0;
   const waveCompleted = new Map();
+  const agentByToolUse = new Map();
+  const retries = [];
+  const planChanges = new Map();
+  const unresolved = new Map();
+  const appendAtWave = (map, wave, item) => {
+    if (!map.has(wave)) map.set(wave, []);
+    map.get(wave).push(item);
+  };
   for (const e of eventRows ?? []) {
     if (e?.event === AGENT_STOPPED && raw.has(e.session_id) && isStr(e.agent_id)) {
       evRowsMatched += 1;
-      const a = touch(e.agent_id);
-      a.session_id = pick(a.session_id, e.session_id);
+      const a = touch(e.session_id, e.agent_id);
+      if (isStr(e.tool_use_id)) agentByToolUse.set(JSON.stringify([e.session_id, e.tool_use_id]), a);
       a.agent_type = pick(a.agent_type, isStr(e.agent) ? e.agent : null);
       a.stopped_at = pick(a.stopped_at, isStr(e.timestamp) ? e.timestamp : null);
       if (isWave(e.wave)) {
@@ -231,13 +262,35 @@ export function buildSessionTree({ selector, subagentRows, eventRows, sessionRow
           a.wave_role = isStr(e.wave_role) ? e.wave_role : null;
           a.wave_source = 'events';
         } else if (a.wave !== e.wave) {
-          disagreeing.add(e.agent_id);
+          disagreeing.add(a);
         }
       }
     } else if (e?.event === WAVE_COMPLETED && raw.has(e.session_id) && isWave(e.wave_number)) {
       // A wave.completed row without session_id is never attributed.
       evRowsMatched += 1;
       waveCompleted.set(e.wave_number, e);
+    } else if (e?.event === AGENT_REDISPATCHED && raw.has(e.session_id) && isWave(e.wave)
+      && Number.isSafeInteger(e.attempt) && e.attempt >= 2 && (isStr(e.agent_id) || isStr(e.scope_id))) {
+      retries.push(e);
+      evRowsMatched++;
+    } else if (e?.event === PLAN_CHANGED && (raw.has(e.session_id) || semantic.has(e.session_id))
+      && isWave(e.wave) && Array.isArray(e.added) && Array.isArray(e.removed)) {
+      appendAtWave(planChanges, e.wave, { session_id: e.session_id, added: e.added, removed: e.removed });
+      evRowsMatched++;
+    }
+  }
+  // A retry can precede the stop row that binds its first dispatch to a harness agent.
+  for (const e of retries) {
+    const a = isStr(e.agent_id) ? touch(e.session_id, e.agent_id)
+      : agentByToolUse.get(JSON.stringify([e.session_id, e.scope_id]));
+    if (a) {
+      a.redispatches.push({ wave: e.wave, attempt: e.attempt });
+      if (a.wave === null) {
+        a.wave = e.wave;
+        a.wave_source = 'events';
+      }
+    } else {
+      appendAtWave(unresolved, e.wave, { session_id: e.session_id, scope_id: e.scope_id, attempt: e.attempt });
     }
   }
 
@@ -253,14 +306,18 @@ export function buildSessionTree({ selector, subagentRows, eventRows, sessionRow
       if (!isWave(w?.wave)) continue;
       if (!recorded.has(w.wave)) {
         recorded.set(w.wave, w);
-        recordedBy.set(w.wave, s.session_id);
-      } else if (recordedBy.get(w.wave) !== s.session_id) {
-        recordedConflicts.add(w.wave);
+        recordedBy.set(w.wave, { label: s.session_id, raw: s.raw_session_id });
+      } else {
+        const owner = recordedBy.get(w.wave);
+        if (owner.label !== s.session_id || (owner.raw && s.raw_session_id && owner.raw !== s.raw_session_id)) {
+          recordedConflicts.add(w.wave);
+        }
+        owner.raw ??= s.raw_session_id;
       }
     }
   }
 
-  const waveNums = new Set([...recorded.keys(), ...waveCompleted.keys()]);
+  const waveNums = new Set([...recorded.keys(), ...waveCompleted.keys(), ...planChanges.keys(), ...unresolved.keys()]);
   for (const a of agents.values()) if (a.wave !== null) waveNums.add(a.wave);
   const all = [...agents.values()].sort(byStart);
   const strip = ({ wave: _w, ...rest }) => rest;
@@ -272,6 +329,8 @@ export function buildSessionTree({ selector, subagentRows, eventRows, sessionRow
       wave: n,
       role: pick(isStr(rec?.role) ? rec.role : null, members.find((a) => a.wave_role)?.wave_role ?? null),
       agents: members.map(strip),
+      plan_changes: planChanges.get(n) ?? [],
+      unresolved_redispatches: unresolved.get(n) ?? [],
       recorded: rec || done
         ? {
             agent_count: Number.isInteger(rec?.agent_count) ? rec.agent_count : null,
@@ -281,9 +340,12 @@ export function buildSessionTree({ selector, subagentRows, eventRows, sessionRow
         : null,
     };
   });
+  /** A source that was read (not null/undefined); 0 rows still counts as read. */
+  const isPresent = (v) => v !== null && v !== undefined;
   const unassigned = all.filter((a) => a.wave === null).map(strip);
 
   const withWave = all.length - unassigned.length;
+  const measurable = raw.size > 0 && (isPresent(subagentRows) || isPresent(eventRows));
   return {
     found: raw.size > 0 || semantic.size > 0,
     session: {
@@ -292,20 +354,23 @@ export function buildSessionTree({ selector, subagentRows, eventRows, sessionRow
       semantic_session_ids: [...semantic].sort(),
     },
     waves,
-    unassigned: { count: unassigned.length, agents: unassigned },
+    unassigned: { count: measurable ? unassigned.length : null, agents: unassigned },
     coverage: {
-      // false = no raw id resolvable, so agents are NOT measurable (not zero).
-      agents_measurable: raw.size > 0,
-      agents_total: all.length,
-      agents_with_wave: withWave,
-      wave_from_subagents: all.filter((a) => a.wave_source === 'subagents').length,
-      wave_from_events: all.filter((a) => a.wave_source === 'events').length,
-      wave_disagreements: disagreeing.size,
-      unassigned: unassigned.length,
-      recorded_waves: recorded.size,
-      recorded_conflicts: recordedConflicts.size,
-      rows_matched: { subagents: subRowsMatched, events: evRowsMatched, sessions: sessRowsMatched },
-      stop_rows_without_transcript: stopsWithoutTranscript,
+      agents_measurable: measurable,
+      agents_total: measurable ? all.length : null,
+      agents_with_wave: measurable ? withWave : null,
+      wave_from_subagents: measurable && isPresent(subagentRows) ? all.filter((a) => a.wave_source === 'subagents').length : null,
+      wave_from_events: measurable && isPresent(eventRows) ? all.filter((a) => a.wave_source === 'events').length : null,
+      wave_disagreements: measurable ? disagreeing.size : null,
+      unassigned: measurable ? unassigned.length : null,
+      recorded_waves: isPresent(sessionRows) ? recorded.size : null,
+      recorded_conflicts: isPresent(sessionRows) ? recordedConflicts.size : null,
+      rows_matched: {
+        subagents: isPresent(subagentRows) ? subRowsMatched : null,
+        events: isPresent(eventRows) ? evRowsMatched : null,
+        sessions: isPresent(sessionRows) ? sessRowsMatched : null,
+      },
+      stop_rows_without_transcript: measurable && isPresent(subagentRows) ? stopsWithoutTranscript : null,
     },
   };
 }
@@ -321,7 +386,9 @@ function maxTs(a, b) {
 function byStart(x, y) {
   const a = x.started_at ?? x.stopped_at ?? '';
   const b = y.started_at ?? y.stopped_at ?? '';
-  return a < b ? -1 : a > b ? 1 : x.agent_id < y.agent_id ? -1 : 1;
+  if (a !== b) return a < b ? -1 : 1;
+  if (x.agent_id !== y.agent_id) return x.agent_id < y.agent_id ? -1 : 1;
+  return x.session_id < y.session_id ? -1 : x.session_id > y.session_id ? 1 : 0;
 }
 
 async function readRelatedRows(repoRoot, sessPath, raw, semantic, pairs) {
@@ -346,13 +413,14 @@ async function readRelatedRows(repoRoot, sessPath, raw, semantic, pairs) {
   try {
     const read = readEventsWithRotations(repoRoot, { filter: (e) => {
       if (e?.event === AGENT_STOPPED) return matchesSession(e.session_id, e.semantic_session_id);
-      return e?.event === WAVE_COMPLETED && raw.has(e.session_id);
+      if (e?.event === PLAN_CHANGED) return raw.has(e.session_id) || semantic.has(e.session_id);
+      return (e?.event === WAVE_COMPLETED || e?.event === AGENT_REDISPATCHED) && raw.has(e.session_id);
     } });
-    eventRows = read.events;
     // `present` = at least one source was actually READ. `complete !== null`
     // only says a source EXISTS: an unreadable active file with no archive
     // gives `complete: false` and zero events, which must not print as 0.
     const unreadable = read.sources.filter((s) => s.readable === false).length;
+    eventRows = read.sources.length > unreadable ? read.events : null;
     ev = {
       path: read.active_path, present: read.sources.some((s) => s.readable !== false),
       complete: read.complete, gaps: read.gaps.length, unreadable_sources: unreadable,
@@ -369,14 +437,11 @@ async function readRelatedRows(repoRoot, sessPath, raw, semantic, pairs) {
 }
 
 async function readSubagents(file, onRow) {
-  let stats;
   try {
-    stats = await streamJsonl(file, onRow);
+    return await streamJsonl(file, onRow);
   } catch (err) {
     throw new LedgerUnreadableError(file, err?.code ?? String(err?.message ?? err));
   }
-  if (!stats.present) throw new LedgerUnreadableError(file, 'absent');
-  return stats;
 }
 
 /**
@@ -390,12 +455,25 @@ async function readSubagents(file, onRow) {
  * @param {string} args.repoRoot — absolute repo root
  * @param {string|null} [args.session] — raw UUID or semantic label; default newest
  * @returns {Promise<object>} the tree plus a `sources` block
- * @throws {LedgerUnreadableError} when `subagents.jsonl` is absent or unreadable
+ * @throws {LedgerUnreadableError} when subagents cannot be read or an event
+ *   source is unreadable and no default session was found
  */
 export async function loadSessionTree({ repoRoot, session = null }) {
   const subPath = resolveLedgerPath(SUBAGENTS_REL, repoRoot);
   const newest = { id: null, ms: -Infinity };
-  if (!isStr(session)) await readSubagents(subPath, (row) => updateNewestSession(newest, row));
+  if (!isStr(session)) {
+    await readSubagents(subPath, (row) => updateNewestSession(newest, row));
+    if (!newest.id) {
+      const read = readEventsWithRotations(repoRoot, { filter: (e) => {
+        if (e?.event === AGENT_STOPPED) updateNewestSession(newest, e, e.session_id);
+        return false;
+      } });
+      if (!newest.id) {
+        const unreadable = read.sources.find((source) => source.readable === false);
+        if (unreadable) throw new LedgerUnreadableError(unreadable.path, unreadable.error ?? 'read failed');
+      }
+    }
+  }
   const selector = isStr(session) ? session.trim() : newest.id ?? '';
 
   // The selector can be either kind of id. Keep candidate rows here; the
@@ -417,7 +495,7 @@ export async function loadSessionTree({ repoRoot, session = null }) {
   });
   const tree = buildSessionTree({
     selector,
-    subagentRows,
+    subagentRows: sub.present ? subagentRows : null,
     eventRows,
     sessionRows: sess.present ? sessionRows : null,
   });
@@ -425,7 +503,7 @@ export async function loadSessionTree({ repoRoot, session = null }) {
     ...tree,
     session: { ...tree.session, defaulted: !isStr(session) },
     sources: {
-      subagents: { path: subPath, present: true, rows: sub.rows, malformed_lines: sub.malformed_lines },
+      subagents: { path: subPath, ...sub },
       events: ev,
       sessions: { path: sessPath, present: sess.present, rows: sess.rows, malformed_lines: sess.malformed_lines, error: sess.error },
     },

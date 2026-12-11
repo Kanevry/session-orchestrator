@@ -4,8 +4,9 @@
  * Judged at a commit (`ref`, default HEAD); expected values depend on the repo's
  * canonical package manager (`packageManager` field, else the tracked lockfile).
  * Checks, each `pass`/`fail`/`not-measurable`/`skipped`:
- *   script-execution  npm: `ignore-scripts=true`; pnpm: that, or a build allowlist
- *   release-age       npm `min-release-age`; pnpm `minimum-release-age` / `minimumReleaseAge`
+ *   script-execution  npm: `ignore-scripts=true`; pnpm: that (below 11 only), or a build allowlist
+ *                     (11+: `pnpm-workspace.yaml` only, the `pnpm` field of package.json is ignored)
+ *   release-age       npm `min-release-age`; pnpm `minimum-release-age` (below 11 only) / `minimumReleaseAge`
  *   floating-tag      security-delta check, base = empty tree
  *   runtime-floor     security-delta check, base = empty tree
  *   update-automation Renovate or Dependabot config present (list shared with status.mjs)
@@ -151,50 +152,123 @@ function readWorkspace(reader) {
 
 const notCovered = (pm) => `package manager ${pm} not covered`;
 
+/**
+ * First pnpm major of the v11 config model. pnpm v11.0.0 release notes: "`.npmrc` is
+ * auth/registry only" and "Removed deprecated build dependency settings: `onlyBuiltDependencies`
+ * […]", plus "Same as before, by default, none of the packages in the dependencies are allowed
+ * to run scripts"; pnpm.io/migration: "pnpm v12 retains those changes" (#2305 items 3 and 4).
+ */
+const PNPM_V11_CONFIG_MAJOR = 11;
+
+/** BV-004: an unpinned pnpm keeps the pre-11 reading. Revisit-Trigger: a false green from an unpinned repo on pnpm 11+ (#2305 follow-up). */
+const isPnpmV11Config = (pm) => pm.pm === 'pnpm' && pm.major >= PNPM_V11_CONFIG_MAJOR;
+
+/** Build keys pnpm 11+ no longer reads from the `pnpm` field of package.json, each with its fix. */
+const IGNORED_PKG_BUILD_KEYS = [
+  ['allowBuilds', 'move pnpm.allowBuilds from package.json to pnpm-workspace.yaml'],
+  ['onlyBuiltDependencies', 'migrate pnpm.onlyBuiltDependencies from package.json to allowBuilds in pnpm-workspace.yaml'],
+  ['neverBuiltDependencies', 'migrate pnpm.neverBuiltDependencies from package.json to false entries in allowBuilds in pnpm-workspace.yaml'],
+  ['ignoredBuiltDependencies', 'migrate pnpm.ignoredBuiltDependencies from package.json to false entries in allowBuilds in pnpm-workspace.yaml'],
+  ['onlyBuiltDependenciesFile', 'migrate the list referenced by pnpm.onlyBuiltDependenciesFile to allowBuilds in pnpm-workspace.yaml'],
+  ['dangerouslyAllowAllBuilds', 'remove pnpm.dangerouslyAllowAllBuilds from package.json'],
+];
+
+/**
+ * pnpm v11.0.0 release notes / pnpm.io/migration: "pnpm no longer reads settings from the `pnpm`
+ * field of `package.json`" (pnpm 12 keeps it, #2306). Names such keys, never their values.
+ */
+function withIgnoredPkgHint(result, pkgPnpm) {
+  if (typeof pkgPnpm !== 'object' || pkgPnpm === null || Array.isArray(pkgPnpm)) return result;
+  const ignored = IGNORED_PKG_BUILD_KEYS.filter(([key]) => Object.hasOwn(pkgPnpm, key));
+  if (ignored.length === 0) return result;
+  const fixes = ignored.map(([, fix]) => fix).join('; ');
+  return {
+    ...result,
+    detail: `${result.detail}; pnpm 11+ ignores ${ignored.map(([key]) => `pnpm.${key}`).join(', ')} in package.json (belongs in pnpm-workspace.yaml)`,
+    fix: result.fix ? `${result.fix}; ${fixes}` : fixes,
+  };
+}
+
 function scriptExecutionCheck(ctx) {
   const base = { id: 'script-execution', check: 'script execution' };
-  const { pm, npmrc, pkg, ws } = ctx;
+  const { pm, npmrc } = ctx;
   if (!pm.pm) return { ...base, state: 'not-measurable', detail: 'package manager unknown', reason: pm.problem };
   if (pm.pm !== 'npm' && pm.pm !== 'pnpm') return { ...base, state: 'not-measurable', detail: `package manager ${pm.pm}`, reason: notCovered(pm.pm) };
-  if (npmrc.problem) return { ...base, state: 'not-measurable', detail: '.npmrc not read', reason: npmrc.problem };
-  if (npmrc.map.get('ignore-scripts') === 'true') return { ...base, state: 'pass', detail: `${pm.pm}: ignore-scripts=true in .npmrc`, file: '.npmrc' };
+  const v11Config = isPnpmV11Config(pm);
+  if (!v11Config && npmrc.problem) return { ...base, state: 'not-measurable', detail: '.npmrc not read', reason: npmrc.problem };
+  if (!v11Config && npmrc.map.get('ignore-scripts') === 'true') return { ...base, state: 'pass', detail: `${pm.pm}: ignore-scripts=true in .npmrc`, file: '.npmrc' };
   if (pm.pm === 'pnpm') {
-    const sources = [
-      { config: ws.yaml, file: 'pnpm-workspace.yaml', prefix: '' },
-      { config: pkg.json?.pnpm, file: 'package.json', prefix: 'pnpm.' },
-    ];
-    const allow = sources.find(({ config }) => {
-      const builds = config?.allowBuilds;
-      return typeof builds === 'object' && builds !== null && !Array.isArray(builds);
-    });
-    if (allow) return { ...base, state: 'pass', detail: `pnpm: build allowlist ${allow.prefix}allowBuilds in ${allow.file}`, file: allow.file };
-    const legacy = sources.find(({ config }) => Array.isArray(config?.onlyBuiltDependencies));
-    // BV-004: Schwelle 12 gemessen an 12.21.0; pnpm 11 nicht gemessen. Revisit: Messung mit pnpm 11 oder ein Fehlalarm.
-    const ignoresLegacy = pm.major >= 12;
-    if (legacy && !ignoresLegacy) {
-      return { ...base, state: 'pass', detail: `pnpm: build allowlist ${legacy.prefix}onlyBuiltDependencies in ${legacy.file}`, file: legacy.file };
-    }
-    if (ws.problem) return { ...base, state: 'not-measurable', detail: 'pnpm-workspace.yaml not read', reason: ws.problem };
-    if (pkg.problem) return { ...base, state: 'not-measurable', detail: 'package.json not read', reason: pkg.problem };
-    // With the legacy list alone, pnpm 12.21.0 blocked builds (ERR_PNPM_IGNORED_BUILDS).
-    // BV-004 ceiling: dangerouslyAllowAllBuilds is not read here. Revisit-Trigger: a measured override of that default.
-    if (legacy) return {
-      ...base, state: 'pass', file: legacy.file,
-      detail: 'pnpm 12+ ignores the legacy list and blocks unapproved builds by default',
-      fix: 'migrate onlyBuiltDependencies to allowBuilds',
-    };
-    return {
-      ...base, state: 'fail', file: '.npmrc',
-      detail: 'pnpm: no ignore-scripts=true in .npmrc and no build allowlist',
-      fix: `set ignore-scripts=true in .npmrc or add ${ignoresLegacy ? 'allowBuilds' : 'onlyBuiltDependencies'} to pnpm-workspace.yaml`,
-    };
+    const result = pnpmBuildCheck(ctx, v11Config);
+    return v11Config ? withIgnoredPkgHint({ ...base, ...result }, ctx.pkg.json?.pnpm) : { ...base, ...result };
   }
   return { ...base, state: 'fail', file: '.npmrc', detail: 'npm: ignore-scripts=true is not set in .npmrc', fix: 'set ignore-scripts=true in .npmrc' };
 }
 
+/** The pnpm half of the script-execution check, without `id`/`check`. */
+function pnpmBuildCheck(ctx, v11Config) {
+  const { npmrc, pkg, ws } = ctx;
+  const sources = [
+    { config: ws.yaml, file: 'pnpm-workspace.yaml', prefix: '' },
+    // pnpm 11+ does not read the `pnpm` field of package.json (#2306); there it only feeds the hint.
+    ...(v11Config ? [] : [{ config: pkg.json?.pnpm, file: 'package.json', prefix: 'pnpm.' }]),
+  ];
+  // pnpm docs (settings/build.md, dangerouslyAllowAllBuilds): `true` runs every dependency
+  // build that is not explicitly denied, so it outranks any allowlist below.
+  // BV-004 ceiling: only the committed repo files are read, not the host/global pnpm config,
+  // PNPM_CONFIG_* env or CLI flags. Revisit-Trigger: a measured allow-all from one of those.
+  const allowAll = !v11Config && npmrc.map.get('dangerously-allow-all-builds') === 'true'
+    ? { file: '.npmrc', key: 'dangerously-allow-all-builds=true' }
+    : sources.filter(({ config }) => config?.dangerouslyAllowAllBuilds === true)
+      .map(({ file, prefix }) => ({ file, key: `${prefix}dangerouslyAllowAllBuilds: true` }))[0];
+  if (allowAll) return {
+    state: 'fail', file: allowAll.file,
+    detail: `pnpm: ${allowAll.key} in ${allowAll.file} runs every dependency build script`,
+    fix: `remove ${allowAll.key} from ${allowAll.file} and list approved packages in allowBuilds`,
+  };
+  // An unread workspace file could hold dangerouslyAllowAllBuilds, so no pass below without it
+  // (#2305 item 1). An unreadable package.json never gets here: detectPackageManager then
+  // returns pm null and the check stops at "package manager unknown".
+  if (ws.problem) return { state: 'not-measurable', detail: 'pnpm-workspace.yaml not read', reason: ws.problem };
+  const allow = sources.find(({ config }) => {
+    const builds = config?.allowBuilds;
+    return typeof builds === 'object' && builds !== null && !Array.isArray(builds);
+  });
+  if (allow) return { state: 'pass', detail: `pnpm: build allowlist ${allow.prefix}allowBuilds in ${allow.file}`, file: allow.file };
+  const legacy = sources.find(({ config }) => Array.isArray(config?.onlyBuiltDependencies));
+  if (legacy && !v11Config) {
+    return { state: 'pass', detail: `pnpm: build allowlist ${legacy.prefix}onlyBuiltDependencies in ${legacy.file}`, file: legacy.file };
+  }
+  // With the legacy list alone, pnpm 12.21.0 blocked builds (ERR_PNPM_IGNORED_BUILDS).
+  if (legacy) return {
+    state: 'pass', file: legacy.file,
+    detail: 'pnpm 11+ ignores the legacy list and blocks unapproved builds by default',
+    fix: `migrate ${legacy.prefix}onlyBuiltDependencies to ${legacy.prefix}allowBuilds in ${legacy.file}`,
+  };
+  // pnpm docs (settings/build.md, allowBuilds): "Packages not listed in `allowBuilds` are
+  // disallowed by default" (#2278 item 1). A present but malformed allowBuilds stays a fail
+  // below: how pnpm reads it is not measured.
+  // BV-004: only pinned 11+ is judged safe; an unpinned or older pnpm keeps the fail.
+  // Revisit-Trigger: a measured default-block on pnpm 10.
+  if (v11Config && sources.every(({ config }) => config?.allowBuilds === undefined)) return {
+    state: 'pass',
+    detail: 'pnpm 11+: no build allowlist; dependency build scripts are blocked by default',
+  };
+  if (v11Config) return {
+    state: 'fail', file: 'pnpm-workspace.yaml',
+    detail: 'pnpm 11+: no build allowlist map (.npmrc ignore-scripts is not read)',
+    fix: 'add allowBuilds as a map to pnpm-workspace.yaml',
+  };
+  return {
+    state: 'fail', file: '.npmrc',
+    detail: 'pnpm: no ignore-scripts=true in .npmrc and no build allowlist',
+    fix: 'set ignore-scripts=true in .npmrc or add onlyBuiltDependencies to pnpm-workspace.yaml',
+  };
+}
+
 /**
  * The repo's release-age cooldown in minutes, or why it is unknown.
- * @returns {{minutes: number|null, key: string, file: string|null, raw: string|null, problem: string|null, unit: string}}
+ * `ignoredRc`: pnpm 11+ with a `.npmrc` `minimum-release-age` that pnpm no longer reads.
+ * @returns {{minutes: number|null, key: string, file: string|null, raw: string|null, problem: string|null, unit: string, ignoredRc?: boolean}}
  */
 function repoCooldown(ctx) {
   const { pm, npmrc, ws } = ctx;
@@ -204,7 +278,8 @@ function repoCooldown(ctx) {
     const minutes = raw !== null && /^\d+$/.test(raw) ? Number(raw) * MINUTES_PER_DAY : null;
     return { minutes, key: 'min-release-age', file: raw === null ? null : '.npmrc', raw, problem: null, unit: 'days' };
   }
-  // pnpm: `.npmrc` key first, then the workspace setting; both in minutes.
+  if (isPnpmV11Config(pm)) return pnpmV11Cooldown(ctx);
+  // pnpm below 11 or unpinned: `.npmrc` key first, then the workspace setting; both in minutes.
   if (npmrc.problem) return { minutes: null, key: 'minimum-release-age', file: '.npmrc', raw: null, problem: npmrc.problem, unit: 'minutes' };
   const fromRc = npmrc.map.get('minimum-release-age') ?? null;
   if (fromRc !== null) {
@@ -216,7 +291,28 @@ function repoCooldown(ctx) {
     const raw = String(fromWs);
     return { minutes: /^\d+$/.test(raw) ? Number(raw) : null, key: 'minimumReleaseAge', file: 'pnpm-workspace.yaml', raw, problem: null, unit: 'minutes' };
   }
-  return { minutes: null, key: 'minimum-release-age (.npmrc) or minimumReleaseAge (pnpm-workspace.yaml)', file: null, raw: null, problem: null, unit: 'minutes' };
+  return { minutes: null, key: 'minimum-release-age in .npmrc or minimumReleaseAge in pnpm-workspace.yaml', file: null, raw: null, problem: null, unit: 'minutes' };
+}
+
+/**
+ * pnpm 11+ reads only auth and registry settings from `.npmrc` (v11.0.0 release notes, #2305
+ * item 3), so only `minimumReleaseAge` in pnpm-workspace.yaml counts.
+ * Unset stays a fail although the v11.0.0 release notes name a 1440-minute default:
+ * security-delta/age-gate.mjs records pnpm 12.15.0 installing a 19 h old package with only the
+ * `.npmrc` key set (#1822), so that default is not relied on.
+ */
+function pnpmV11Cooldown(ctx) {
+  const { npmrc, ws } = ctx;
+  const key = 'minimumReleaseAge';
+  // An unreadable .npmrc only hides the hint below, never the value.
+  const ignoredRc = npmrc.map.has('minimum-release-age');
+  if (ws.problem) return { minutes: null, key, file: 'pnpm-workspace.yaml', raw: null, problem: ws.problem, unit: 'minutes', ignoredRc };
+  const fromWs = ws.yaml?.minimumReleaseAge;
+  if (fromWs !== undefined && fromWs !== null) {
+    const raw = String(fromWs);
+    return { minutes: /^\d+$/.test(raw) ? Number(raw) : null, key, file: 'pnpm-workspace.yaml', raw, problem: null, unit: 'minutes', ignoredRc };
+  }
+  return { minutes: null, key: 'minimumReleaseAge in pnpm-workspace.yaml', file: null, raw: null, problem: null, unit: 'minutes', ignoredRc };
 }
 
 function releaseAgeCheck(ctx) {
@@ -225,14 +321,15 @@ function releaseAgeCheck(ctx) {
   if (!pm.pm) return { ...base, state: 'not-measurable', detail: 'package manager unknown', reason: pm.problem };
   if (pm.pm !== 'npm' && pm.pm !== 'pnpm') return { ...base, state: 'not-measurable', detail: `package manager ${pm.pm}`, reason: notCovered(pm.pm) };
   const c = ctx.cooldown;
-  if (c.problem) return { ...base, state: 'not-measurable', detail: `${c.key} not read`, reason: c.problem };
+  const rcNote = c.ignoredRc ? '; pnpm 11+ ignores minimum-release-age in .npmrc' : '';
+  if (c.problem) return { ...base, state: 'not-measurable', detail: `${c.key} not read${rcNote}`, reason: c.problem };
   if (c.raw === null) {
-    return { ...base, state: 'fail', detail: `release age not set (${c.key})`, fix: `set ${c.key} (${c.unit})` };
+    return { ...base, state: 'fail', detail: `release age not set (${c.key})${rcNote}`, fix: `set ${c.key} (${c.unit})` };
   }
-  if (c.minutes === null) return { ...base, state: 'not-measurable', detail: `${c.key} is set`, reason: `${c.key} is not a whole number`, file: c.file };
+  if (c.minutes === null) return { ...base, state: 'not-measurable', detail: `${c.key} is set${rcNote}`, reason: `${c.key} is not a whole number`, file: c.file };
   // npm and pnpm both read 0 as "no cooldown".
-  if (c.minutes === 0) return { ...base, state: 'fail', detail: `release age is 0 (${c.key}), no cooldown`, file: c.file, fix: `set ${c.key} above 0 (${c.unit})` };
-  return { ...base, state: 'pass', detail: `${c.key}=${shown(c.raw)} (${c.unit})`, file: c.file };
+  if (c.minutes === 0) return { ...base, state: 'fail', detail: `release age is 0 (${c.key}), no cooldown${rcNote}`, file: c.file, fix: `set ${c.key} above 0 (${c.unit})` };
+  return { ...base, state: 'pass', detail: `${c.key}=${shown(c.raw)} (${c.unit})${rcNote}`, file: c.file };
 }
 
 /** Map a security-delta check result onto a Check plus contract Findings. */
@@ -352,6 +449,8 @@ async function baselineNpmrcCheck(repoRoot, env, ctx) {
   if (c.raw !== null && c.minutes === null) {
     return { ...base, state: 'not-measurable', detail: `baseline expects ${expected} minutes`, reason: `${c.key} is not a whole number` };
   }
+  // The baseline `.npmrc` only supplies the expected number; the repo side is the cooldown pnpm
+  // actually reads (11+: pnpm-workspace.yaml only), so the comparison holds for 11+ too.
   const unitNote = pm.pm === 'npm' ? ' (npm min-release-age is in days, 1 day = 1440 minutes)' : '';
   // No value at all is release-age's finding; one cause, one finding.
   if (c.minutes === null) {

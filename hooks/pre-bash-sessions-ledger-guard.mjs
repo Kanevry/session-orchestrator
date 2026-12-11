@@ -2159,8 +2159,7 @@ async function main() {
         REPAIR_SANCTIONED_FORMS,
         `Wrapping it in $(...), backticks, or a subshell is denied even though the`,
         `command is otherwise identical — see hooks/pre-bash-sessions-ledger-guard.mjs #385.`,
-        `Override (intentional maintenance only): run the session with`,
-        `SO_DISABLED_HOOKS=pre-bash-sessions-ledger-guard`,
+        `For intentional maintenance, the operator configures the environment they launch the session with.`,
       ].join('\n'),
     );
     return;
@@ -2204,10 +2203,9 @@ async function main() {
         `The sanctioned repair invocation is allowed ONLY as one of these bare commands:`,
         REPAIR_SANCTIONED_FORMS,
         `Any other variant — an extra flag, a wrapper, an env prefix — is denied.`,
-        `A SO_DISABLED_HOOKS=… prefix INSIDE the command has no effect: this hook reads`,
-        `it from the environment of the whole session, never from the command text.`,
-        `Override (intentional maintenance only, operator-side — e.g. started with \`!\`):`,
-        `SO_DISABLED_HOOKS=pre-bash-sessions-ledger-guard as the environment of the session`,
+        `An environment prefix INSIDE the command has no effect on this guard: it reads its`,
+        `configuration from the environment of the whole session, never from the command text.`,
+        `For intentional maintenance, the operator configures the environment they launch the session with.`,
         `See: GitLab #958, #1442, skills/session-end/session-metrics-write.md`,
       ].join('\n'),
     );
@@ -2224,8 +2222,7 @@ async function main() {
       `Hand-composing a record and appending it — with a shell redirect, or from`,
       `inside an interpreter (node -e / python -c) — skips schema validation. That is`,
       `exactly how the malformed records in GitLab #958 and #1408 landed.`,
-      `Override (intentional maintenance only): run the session with`,
-      `SO_DISABLED_HOOKS=pre-bash-sessions-ledger-guard`,
+      `For intentional maintenance, the operator configures the environment they launch the session with.`,
       `See: GitLab #958, skills/session-end/session-metrics-write.md`,
     ].join('\n'),
   );

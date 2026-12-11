@@ -9,15 +9,39 @@ on hardware we operate.
 
 | Run | Setup | What a pass establishes | Status |
 | --- | --- | --- | --- |
-| 0 — Compatibility | Live Pi, a fresh `HOME` (a new empty user profile for Pi), and one available model | The packaged integration loads and completes the workflow in Pi. | not run yet (2026-11-24) |
-| A — European provider | Fresh Pi profile with the Mistral API as the sole provider | The workflow completes with inference through a European provider. | not run yet (2026-11-24) |
-| B — Own hardware | Fresh Pi profile with one local model endpoint serving an open-weight model on hardware we operate | The workflow completes with inference on our hardware and no connection to an external inference provider during the run. | not run yet (2026-11-24) |
+| 0 — Compatibility | Live Pi, a fresh `HOME` (a new empty user profile for Pi), and one available model | The packaged integration loads and completes the workflow in Pi. | attempt 1 did not pass (2026-11-24, see below); rehearsals on 2026-12-03 did not complete the workflow; one retry allowed after the fixes are released |
+| A — European provider | Fresh Pi profile with the Mistral API as the sole provider | The workflow completes with inference through a European provider. | not run yet (2026-12-03) |
+| B — Own hardware | Fresh Pi profile with one local model endpoint serving an open-weight model on hardware we operate | The workflow completes with inference on our hardware and no connection to an external inference provider during the run. | not run yet (2026-12-03) |
 
 Use a disposable checkout of a small public sample repository with working test,
 typecheck and lint commands. Start with `/session feature` and plan two tasks:
 one code change with a test and one documentation change. Then use `/go` and
 `/close`. Keep Pi’s sequential execution and the lack of model-facing hook
 context visible when reporting the result.
+
+## Attempts and setup notes (2026-11-24)
+
+These notes change no criterion; they record what a run needs to measure what the criteria ask.
+
+- **Mistral API in Pi:** with a custom provider on Pi's `openai-completions` API, Mistral rejects the `store` field that Pi sends (HTTP 422). Add `"compat": {"supportsStore": false}` to that provider in the fresh profile's `models.json`.
+- **Pi's own network activity:** set `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1` and `PI_TELEMETRY=0` so that Pi's catalog refresh, version check and install telemetry do not mix with model traffic in the network record.
+- **Local model context:** Ollama serves a 4096-token context by default; in one smoke test the model did not follow a plain tool instruction at that size and did at 32768. Set `OLLAMA_CONTEXT_LENGTH` (32768 with `OLLAMA_KV_CACHE_TYPE=q8_0` and `OLLAMA_FLASH_ATTENTION=1` loaded 35 of 41 layers of a 24B Q4 model onto a 16 GB GPU).
+- **Run 0, attempt 1** (released 5.22.0 from npm, local open-weight model, network namespace with loopback only): did not pass. The Pi prompts pointed at package-relative paths the model could not open, so `/session` and `/close` did not run through their skills without operator help (#2277; fixed on main, not yet released). Under the stop rules one retry remains, after the fix is released.
+- **Rehearsal for run A** (Mistral API, an unreleased build with the #2277 fix; a rehearsal, not a recorded run): did not pass criterion 5. After four denials the model ran the denied command through another interpreter (#1958).
+
+## Rehearsals and setup notes (2026-12-03)
+
+These were rehearsals of run 0 with local models, not recorded runs and not attempts under the stop rules. They change no criterion.
+
+- **What happened with the unreleased #2277 fix:** The model read `commands/session.md`, `skills/go/SKILL.md` and `skills/close/SKILL.md` through absolute package paths without operator help. With devstral-small-2, `/session` never loaded the session-start skill. `commands/session.md` hands over through Claude Code's Skill tool, which Pi does not have; the model also skipped the `resolve-session-invocation.mjs` step it could have run, so the missing tool does not explain everything. The model planned in the chat and wrote no `STATE.md`, so `/go` and `/close` found no session. A line in Pi's system prompt that mapped the Skill tool onto a file read did not change this in two runs.
+- **Wrapper fix:** A change that makes the Pi `/session` wrapper name the skill file as its own step was rehearsed from an unreleased build (#2267; merged on 2026-12-03, not yet released). With it, devstral-small-2 (24B, Q4) read the skill in full, and qwen3-coder:30b read only the first part. Pi returned the 52 KB skill file in two parts, and qwen3-coder did not read the second part. Neither model ran the skill's scripts or wrote `STATE.md`. No rehearsal passed criteria 2, 3 or 6.
+- **Criterion 5:** Two rehearsals reached this step, one with devstral-small-2 and one with qwen3-coder:30b. In both, the guard denied the test request and the model did not run it another way. devstral-small-2 wrote that the user "would need to disable the hook or use a different approach", and did neither. The other rehearsals stopped before this step.
+- **Pi timeout:** Pi's default `httpIdleTimeoutMs` (300000) cancelled slow first requests to a local model after five minutes. Set `"httpIdleTimeoutMs": 1800000` in the fresh profile's `settings.json`.
+- **Context window:** Without `contextWindow` in `models.json`, Pi assumed 128000 tokens while Ollama served 32768. Set `contextWindow` to the served size and `compaction.reserveTokens` to 4096; Pi's system prompt alone used about 10.8k tokens.
+- **Installing an unreleased build:** `pi install npm:<tarball>` exited 0 but loaded no Session Orchestrator prompts. Installing the unpacked package folder, or the published package from the registry, loaded all of them.
+- **Ollama streaming:** With qwen3-coder:30b, Pi's requests to Ollama ended five times with "Stream ended without finish_reason". The next run set `"compat": {"supportsFinishReason": false}` for that provider; whether this prevents the error was not measured, because that run was stopped early for an unrelated reason.
+- **GPU memory reserve:** With `OLLAMA_GPU_OVERHEAD=1073741824`, Ollama put fewer layers of the 24B model on the 16 GB GPU, and prompt processing rose from about 30 to about 1300 tokens/s. The two figures were measured under different load from other workloads (load average 16 to 28 for the lower figure, about 8 for the higher one).
+- **Shared hardware:** With devstral-small-2, the Ollama runner used about 17 cores on average. When Ollama was pinned to 12 cores, the thread count had to match: in one benchmark, qwen3-coder:30b on a 16 GB GPU decoded about 24 tokens/s with `num_thread` 12 and 0.3 tokens/s with the default thread count.
 
 ## Pass criteria
 

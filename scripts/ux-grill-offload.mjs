@@ -27,7 +27,8 @@
  *      the ledger only gains this run's lines;
  *   5. `offload clean --job … --apply` for both jobs, and the local image is removed.
  *
- * Exit: 0 ok · 1 usage · 2 offload missing or refused (overload: exit 10 of offload) ·
+ * Exit: 0 measured · 1 usage · 2 offload missing or refused, missing host
+ * agent-browser, or no measurements ·
  * 3 the host run failed · 4 artefacts could not be read back.
  * Issues are never filed here; `reconcileFindings()` stays with the operator (SKILL.md § Phase 4).
  */
@@ -48,19 +49,22 @@ import {
   OffloadGrillError,
   admissionFromStatus,
   decodeHostOutput,
+  hostRunFailureExitCode,
   newLedgerLines,
   parseSyncWorktree,
   repoNameFromCommonDir,
 } from './lib/ux-grill/offload.mjs';
 import { assertRunId } from './lib/test-runner/artifact-paths.mjs';
 import { UX_GRILL_LEDGER, UX_GRILL_METRICS_DIR, runRecordPath } from './lib/ux-grill/paths.mjs';
+import { UNMEASURED_EXIT_CODE } from './lib/ux-grill/schema.mjs';
 
 const execFile = promisify(execFileCb);
 const SO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOST_SCRIPT = 'scripts/ux-grill-offload-host.mjs';
 
 const USAGE = `usage: node scripts/ux-grill-offload.mjs --repo <target repo> [--app-dir <dir>] [--host m5] [--ref HEAD]
-       [--out <dir>] [--build <cmd> | --no-build] [--start "<cmd with {port}>"] [--klasse gate] [--timeout 1800] [--keep]`;
+       [--out <dir>] [--build <cmd> | --no-build] [--start "<cmd with {port}>"] [--klasse gate] [--timeout 1800] [--keep]
+Exit 2 when offload is unavailable, admission is refused, agent-browser is missing on the host, or collection ends without measurements.`;
 
 /**
  * @param {string[]} argv
@@ -318,6 +322,10 @@ async function main() {
       throw err;
     }
     const { result, artefacts } = decoded;
+    if (hostRunFailureExitCode(result?.error?.code) === UNMEASURED_EXIT_CODE) {
+      process.stderr.write(`${result.error.message}\n`);
+      return UNMEASURED_EXIT_CODE;
+    }
     if (ran.code !== 0 || result?.error) {
       const reason = result?.error ? `[${result.error.code}] ${result.error.message}` : (OFFLOAD_EXIT_MESSAGES[ran.code] ?? `exit ${ran.code}`);
       throw new OffloadGrillError(ran.code === 10 ? 'host-overloaded' : 'host-run-failed', `host run failed: ${reason}`);
@@ -325,6 +333,7 @@ async function main() {
     if (!result || !artefacts) throw new OffloadGrillError('no-artefacts', 'the host run printed no result or artefacts');
     const written = await landArtefacts(o, artefacts, result.runId);
     process.stdout.write(`${JSON.stringify({ ...result, host: o.host, target: `${img.name}@${img.sha.slice(0, 12)}`, out: o.out, written })}\n`);
+    return 0;
   } finally {
     process.removeListener('SIGINT', onSigint);
     await cleanup();
@@ -333,7 +342,7 @@ async function main() {
 
 if (isMainModule(import.meta.url)) {
   main().then(
-    () => { process.exitCode = 0; },
+    (exitCode) => { process.exitCode = exitCode; },
     (err) => {
       if (err?.code === 'help') { process.stdout.write(`${err.message}\n`); process.exitCode = 0; return; }
       process.stderr.write(`ux-grill-offload: ${err?.message ?? String(err)}\n`);

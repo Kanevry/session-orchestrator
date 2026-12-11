@@ -14,6 +14,7 @@
  */
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { isMap, parseAllDocuments } from 'yaml';
 
 import { resolveInstructionFile } from '../common.mjs';
 import { parseSessionConfig } from '../config.mjs';
@@ -106,7 +107,7 @@ function codeLines(text) {
 
 /**
  * Read every CI file of the target repo.
- * @returns {{files: Array<{rel: string, lines: string[]}>, problem: string|null}}
+ * @returns {{files: Array<{rel: string, lines: string[], jobNames: Set<string>}>, problem: string|null}}
  */
 function readCi(reader) {
   const files = [];
@@ -121,7 +122,7 @@ function readCi(reader) {
   for (const rel of rels) {
     try {
       const text = reader.read(rel);
-      if (text !== null) files.push({ rel, lines: codeLines(text) });
+      if (text !== null) files.push({ rel, lines: codeLines(text), jobNames: ciJobNames(rel, text) });
     } catch (err) {
       return { files, problem: `${rel} unreadable (${failureCode(err)})` };
     }
@@ -129,20 +130,51 @@ function readCi(reader) {
   return { files, problem: null };
 }
 
+/** Read job keys from the YAML tree without expanding aliases or evaluating CI expressions. */
+function ciJobNames(rel, text) {
+  const names = new Set();
+  const gitlab = rel === '.gitlab-ci.yml';
+  // GitLab can prefix the jobs document with a spec header.
+  const doc = parseAllDocuments(text).at(-1);
+  if (!doc || doc.errors.length || !isMap(doc.contents)) return names;
+  const jobs = gitlab ? doc.contents : doc.contents.get('jobs', true);
+  if (!isMap(jobs)) return names;
+  for (const { key, value } of jobs.items) {
+    const id = key?.value;
+    if (typeof id !== 'string' || !isMap(value)) continue;
+    if (gitlab) {
+      if (id.startsWith('.') || value.get('when') === 'never') continue;
+    } else {
+      if (value.get('if') === false) continue;
+      const displayName = value.get('name');
+      if (typeof displayName === 'string') names.add(displayName);
+    }
+    names.add(id);
+  }
+  return names;
+}
+
 const CI_MECHANISMS = [
   // `npm audit` etc., but not `npm audit signatures` (that is the next check).
-  { id: 'ci-audit-job', check: 'CI audit job', re: /\b(?:npm|pnpm|yarn|bun)\s+audit\b(?!\s+signatures)/, what: 'dependency audit' },
-  { id: 'ci-signature-check', check: 'CI signature check', re: /\bnpm\s+audit\s+signatures\b/, what: 'npm audit signatures' },
-  { id: 'secret-scan', check: 'secret scan', re: /\bgitleaks\b/, what: 'gitleaks' },
+  { id: 'ci-audit-job', check: 'CI audit job', re: /\b(?:npm|pnpm|yarn|bun)\s+audit\b(?!\s+signatures)/, what: 'dependency audit',
+    names: ['security-audit', 'dependency-audit', 'npm-audit', 'pnpm-audit', 'yarn-audit', 'bun-audit'] },
+  { id: 'ci-signature-check', check: 'CI signature check', re: /\bnpm\s+audit\s+signatures\b/, what: 'npm audit signatures',
+    names: ['npm-audit-signatures'] },
+  { id: 'secret-scan', check: 'secret scan', re: /\bgitleaks\b/, what: 'gitleaks',
+    names: ['secret-scan', 'secrets-scan'] },
 ];
 
 function ciChecks(ci) {
-  return CI_MECHANISMS.map(({ id, check, re, what }) => {
+  return CI_MECHANISMS.map(({ id, check, re, what, names }) => {
     if (ci.problem) return { id, check, state: 'not-measurable', detail: 'CI configuration could not be read', reason: ci.problem };
     // A missing CI file is a measured absence, not an unreadable state.
     if (ci.files.length === 0) return { id, check, state: 'not-wired', detail: 'no CI file in this repo' };
     const hits = ci.files.filter((f) => f.lines.some((l) => re.test(l))).map((f) => f.rel);
     if (hits.length > 0) return { id, check, state: 'on', detail: `${what} runs in ${hits.join(', ')}`, file: hits[0] };
+    for (const { rel, jobNames } of ci.files) {
+      const name = names.find((candidate) => jobNames.has(candidate));
+      if (name) return { id, check, state: 'on', detail: `job named ${name} in ${rel}`, file: rel };
+    }
     // Jobs may come from an included template this reader cannot see.
     const includes = ci.files.filter((f) => f.lines.some((l) => /^include\s*:/.test(l))).map((f) => f.rel);
     if (includes.length > 0) {

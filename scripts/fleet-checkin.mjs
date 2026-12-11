@@ -11,10 +11,11 @@
  * An explicit absolute `--repo-root` selects the project for events and the
  * working copy for Claude transcript lookup.
  *
- * Reads one JSON object from stdin, stamps `zeit` (always overwritten), validates
- * it with `validateCheckin()`, and writes it atomically (tmp file + rename in
+ * Reads one JSON object from stdin, overrides `zeit`, `lead` and `vorgaenger`,
+ * validates the check-in, and writes it atomically (tmp file + rename in
  * the target directory, mode 0600) to `<navigatorDir>/checkin/<session>.json`.
- * Then reads the navigator lease and emits `orchestrator.fleet.checkin` with the
+ * The same navigator lease supplies `lead` and the state in
+ * `orchestrator.fleet.checkin`, emitted after the write with the
  * payload `{ session, repo, modus, kandidaten, navigator_state }` — no paths, no
  * quota, no `auftrag_ref`.
  * Without fleet integration, valid input exits 0 with `skipped: "no-fleet"` and no directory, file or event.
@@ -44,7 +45,7 @@
  * value the caller may address a hint to; an unvalidated string never reaches it.
  * `fallback_due_at` is `fallbackDueAt(zeit, navigator_state)`: when the
  * Standard-Auflagen apply if no `auflagen/` file has appeared by then. It is
- * stdout only — the check-in FILE schema, which the navigator reads, is unchanged.
+ * stdout only.
  *
  * Exit codes:
  *   0 — check-in written (an event failure only WARNs; `event: false` on stdout)
@@ -66,6 +67,7 @@ import {
   fleetIntegrationEnabled,
   fallbackDueAt,
   isNativeUuid,
+  isSafeSessionId,
   navigatorDir,
   readNavigatorLease,
   utcSecondsTimestamp,
@@ -75,7 +77,7 @@ import { renameWithRetry } from './lib/io.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { openNoFollow } from './lib/no-follow-open.mjs';
 import { readProcessLocalSessionIds } from './lib/session-identity/own-session.mjs';
-import { encodeProjectDir } from './lib/skill-evidence-window.mjs';
+import { locateOwnTranscript } from './lib/transcript-locate.mjs';
 
 const PREFIX = 'fleet-checkin:';
 const USAGE = `${PREFIX} usage: fleet-checkin.mjs [--repo-root <absolute path>]\n`;
@@ -86,6 +88,25 @@ async function readStdin() {
   process.stdin.setEncoding('utf8');
   for await (const chunk of process.stdin) data += chunk;
   return data;
+}
+
+/**
+ * Predecessor from a handover file name. Only `uebergabe-<name>-an-<successor>.md`
+ * names it unambiguously: in `uebergabe-<name>.md` or `uebergabe-<name>-nachtrag.md`
+ * the file name alone cannot say where the name ends, so those give null rather
+ * than a session that may not exist (#2220 review).
+ * @param {unknown} auftragRef
+ */
+function handoverPredecessor(auftragRef) {
+  if (typeof auftragRef !== 'string') return null;
+  const match = /^uebergabe-(.+)\.md$/.exec(path.basename(auftragRef));
+  if (!match) return null;
+  const stem = match[1];
+  const separator = stem.indexOf('-an-');
+  if (separator === -1) return null;
+  const predecessor = stem.slice(0, separator);
+  const successor = stem.slice(separator + '-an-'.length);
+  return isSafeSessionId(predecessor) && isSafeSessionId(successor) ? predecessor : null;
 }
 
 /**
@@ -212,7 +233,12 @@ async function main() {
     return 2;
   }
 
-  const record = { ...input, zeit: utcSecondsTimestamp() };
+  const record = {
+    ...input,
+    zeit: utcSecondsTimestamp(),
+    lead: null,
+    vorgaenger: handoverPredecessor(input.auftrag_ref),
+  };
   // A process-local witness replaces a shared one (#1839, #1845). Precedence:
   // the native id from readProcessLocalSessionIds() overrides an input
   // `session_uuid`; with no native id the input value is kept and validated.
@@ -232,14 +258,19 @@ async function main() {
     const ownClaudeSession = isNativeUuid(nativeId)
       && nativeId === process.env.CLAUDE_CODE_SESSION_ID?.trim()
       && !['codex', 'cursor', 'pi'].includes(process.env.SO_PLATFORM?.trim());
-    // BV-004 ceiling: Claude's standard transcript layout only; revisit if the
-    // harness relocates it. Use the explicit worktree or cwd, never a peer's
-    // lock or newest transcript as a fallback when this session cannot be measured.
+    // The transcript lives under the folder the session was STARTED in, which
+    // differs from the explicit worktree or cwd when the session works in a
+    // worktree (#2320). locateOwnTranscript() tries the path derived from
+    // transcriptRoot, then scans the project folders under CLAUDE_CONFIG_DIR or
+    // ~/.claude for exactly `<own uuid>.jsonl` — never a peer's lock or newest
+    // transcript as a fallback when this session cannot be measured.
+    // BV-004 ceiling: Claude's `projects/<encoded dir>/<uuid>.jsonl` layout
+    // only; revisit if the harness relocates it.
     const transcriptRoot = ownClaudeSession && explicitRoot !== undefined
       ? await fs.realpath(explicitRoot).catch(() => path.resolve(explicitRoot))
       : process.cwd();
     const transcript = ownClaudeSession
-      ? path.join(os.homedir(), '.claude', 'projects', encodeProjectDir(transcriptRoot), `${nativeId}.jsonl`)
+      ? locateOwnTranscript({ uuid: nativeId, projectRoot: transcriptRoot })?.path
       : undefined;
     record.kontext_k = kontextK(measureContext(transcript));
   }
@@ -263,6 +294,14 @@ async function main() {
     }) + '\n');
     return 0;
   }
+
+  const navigator = await readNavigatorLease();
+  const navigatorState = navigator.state;
+  if (navigator.state === 'active') {
+    // The lease reader already validated session_id and adresse.
+    record.lead = { session_id: navigator.lease.session_id, adresse: navigator.lease.adresse ?? null };
+  }
+  const navigatorAdresse = record.lead?.adresse ?? null;
 
   const repoRoot = explicitRoot ?? ((process.env.CLAUDE_PROJECT_DIR || '').trim() || process.cwd());
   /** @param {string} reason @param {'uuid'|'none'} fallback */
@@ -305,13 +344,6 @@ async function main() {
     process.stderr.write(`${PREFIX} write failed: ${code} (${path.basename(target)})\n`);
     return 1;
   }
-
-  const navigator = await readNavigatorLease();
-  const navigatorState = navigator.state;
-  // readNavigatorLease() returns a lease only when it passed validation, its
-  // `adresse` included (an invalid one makes the whole lease `unreadable`).
-  const navigatorAdresse =
-    navigator.state === 'active' && typeof navigator.lease.adresse === 'string' ? navigator.lease.adresse : null;
 
   let event = true;
   try {

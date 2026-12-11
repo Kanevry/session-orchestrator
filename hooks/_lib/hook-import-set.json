@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-11-23T21:23:18.055Z",
-  "head": "52533356e96676409549aa556de6475c203ab3e1",
+  "generated_at": "2026-11-29T04:08:51.968Z",
+  "head": "3fd28f735eea39412e87d6fa4905295a16d91eff",
   "entries": [
     {
       "file": "hooks/_lib/atomic-json.mjs",
@@ -388,6 +388,37 @@
         "on-session-end.mjs",
         "on-session-start.mjs",
         "skill-invocation-telemetry.mjs"
+      ]
+    },
+    {
+      "file": "scripts/lib/claude-config-dir.mjs",
+      "reachable_from": [
+        "config-protection.mjs",
+        "cwd-change-restore.mjs",
+        "enforce-commands.mjs",
+        "enforce-scope.mjs",
+        "loop-guard.mjs",
+        "on-session-end.mjs",
+        "on-session-start.mjs",
+        "on-stop.mjs",
+        "post-bash-issue-budget-refund.mjs",
+        "post-bash-write-verify.mjs",
+        "post-edit-import-probe.mjs",
+        "post-edit-validate.mjs",
+        "post-subagent-discovery-validator.mjs",
+        "post-tool-batch-wave-signal.mjs",
+        "post-tool-failure-corrective-context.mjs",
+        "post-tooluse-frontend-slop.mjs",
+        "pre-agent-cap.mjs",
+        "pre-auq-clarity.mjs",
+        "pre-bash-issue-budget.mjs",
+        "pre-bash-memory-propose-audit.mjs",
+        "pre-bash-sessions-ledger-guard.mjs",
+        "pre-bash-staging-fence.mjs",
+        "pre-bash-templates-first.mjs",
+        "pre-task-scope-disjoint.mjs",
+        "skill-invocation-telemetry.mjs",
+        "subagent-telemetry.mjs"
       ]
     },
     {

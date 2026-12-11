@@ -153,6 +153,7 @@ import {
 import { CITATION_STEP, computeSnapshotTree, readSnapshotProbeReceipt } from './lib/snapshot-probe.mjs';
 import { describeNamesList, evaluateNamesListRow } from './lib/confidential-names-list.mjs';
 import { loadOwnerConfig } from './lib/owner-yaml.mjs';
+import { advanceLoadWorktree, resolveLoadWorktreePath } from './lib/load-worktree.mjs';
 import {
   archiveContentManifest,
   compareContentManifests,
@@ -1911,6 +1912,22 @@ async function settleDeferredTailSignals() {
   if (releaseTailShield.armed) await new Promise((r) => setImmediate(r));
 }
 
+/**
+ * Synchronous pause for the registry poll loops, in-process: native Windows has
+ * no `sleep` program, so the old default (spawning it) ended every real wait
+ * as `wait-failed` there (#1743). Returns the spawn-shaped success the
+ * loops check. NAMED CEILING (BV-004): seven other unexported Atomics.wait
+ * sleeps exist (session-lock, io x2, file-lock, agent-status, snapshot-probe,
+ * backlog-refine/fetch; `rg -n "Atomics\.wait" scripts` at 6a0f28f7), so one
+ * shared helper is overdue; extracting it is follow-up work on #1743.
+ * @param {number} seconds
+ * @returns {{status: 0}}
+ */
+function pauseSeconds(seconds) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
+  return { status: 0 };
+}
+
 function run(cmd, args, opts = {}) {
   // While the tail shield is armed, the child leads its own process group so a
   // group-wide signal (GNU `timeout`) cannot kill a push half-way. setsid also
@@ -2463,7 +2480,7 @@ export function waitForRegistryPropagation(repoRoot, target, deps = {}) {
   const attempts = deps.attempts ?? 12;
   const delaySeconds = deps.delaySeconds ?? 15;
   const runImpl = deps.runImpl ?? run;
-  const waitImpl = deps.waitImpl ?? (() => runImpl('sleep', [String(delaySeconds)], { cwd: repoRoot }));
+  const waitImpl = deps.waitImpl ?? (() => pauseSeconds(delaySeconds));
 
   for (let attempt = 1; attempt <= attempts; attempt++) {
     let view;
@@ -2876,7 +2893,7 @@ export function reconcileRelease(repoRoot, target, deps = {}) {
   const attempts = deps.attempts ?? 20;
   const delaySeconds = deps.delaySeconds ?? 60;
   const runImpl = deps.runImpl ?? run;
-  const waitImpl = deps.waitImpl ?? (() => runImpl('sleep', [String(delaySeconds)], { cwd: repoRoot }));
+  const waitImpl = deps.waitImpl ?? (() => pauseSeconds(delaySeconds));
   const base = { target, accepted: false, available: false, installable: false, attempts: 0 };
 
   const read = readReleaseProof(repoRoot, target, { readImpl: deps.readImpl });
@@ -3537,6 +3554,49 @@ export async function tagAndPush(repoRoot, target, deps = {}) {
 }
 
 /**
+ * Default load-worktree advance of a release tail (#2338): resolve the
+ * host-local path (env SO_LOAD_WORKTREE > owner.yaml `paths.load-worktree`)
+ * and switch that pointer to a worktree of `tag` (built first, #2346).
+ *
+ * @param {string} repoRoot
+ * @param {string} tag — `vX.Y.Z`
+ * @returns {{ ok: boolean, action: string, tag: string|null, path?: string|null, reason?: string }}
+ */
+export function advanceLoadWorktreeForRelease(repoRoot, tag) {
+  const resolved = resolveLoadWorktreePath();
+  if (!resolved) return { ok: true, action: 'not-configured', tag, path: null };
+  return advanceLoadWorktree(repoRoot, { path: resolved.path, tag });
+}
+
+/**
+ * Advance the load worktree after the release tag exists, without ever failing
+ * the release: a refusal or a throw becomes one WARN line on stderr (stdout may
+ * carry `--json`) with the manual command; "not configured" stays silent.
+ *
+ * @param {string} repoRoot
+ * @param {string} tag
+ * @param {{ advanceLoadWorktreeImpl?: (repoRoot: string, tag: string) => object, warn?: (line: string) => void }} deps
+ * @returns {Promise<object>}
+ */
+async function advanceLoadWorktreeSafely(repoRoot, tag, deps) {
+  const warn = deps.warn ?? console.error;
+  const manual = `node scripts/load-worktree.mjs --tag ${tag}`;
+  let result;
+  try {
+    result = await (deps.advanceLoadWorktreeImpl ?? advanceLoadWorktreeForRelease)(repoRoot, tag);
+  } catch (err) {
+    result = { ok: false, action: 'refused', tag, reason: err instanceof Error ? err.message : String(err) };
+  }
+  if (result?.action !== 'not-configured' && !result?.ok) {
+    warn(`WARN: load worktree not advanced to ${tag} — ${result?.reason ?? 'no result'}. The release itself is done; run by hand: ${manual}`);
+  } else if (result?.ok && result.hint) {
+    // #2346: the previous tag worktree is never deleted; say how to.
+    warn(`NOTE: load worktree switched to ${tag}; ${result.hint}`);
+  }
+  return result;
+}
+
+/**
  * Run the irreversible-release tail after npm's target-confirmed receipt.
  * A tag/push failure stops tag-dependent phases; every other post-receipt
  * finding remains a returned reconciliation result rather than a retry signal.
@@ -3546,6 +3606,7 @@ export async function tagAndPush(repoRoot, target, deps = {}) {
  * @param {{publishImpl?: Function, tagAndPushImpl?: Function, ensureGithubReleaseImpl?: Function, verifyLiveSiteImpl?: Function, expectedHead?: string}} [deps]
  *   `expectedHead` — the HEAD the preflight checked; the tail refuses to tag any other commit.
  *   `tailTimeoutMs` — per push/fetch deadline handed to tagAndPush (default TAIL_CHILD_TIMEOUT_MS).
+ *   `advanceLoadWorktreeImpl` / `warn` — load-worktree advance after the tag (#2338) and its WARN sink.
  * @returns {Promise<{status: 'complete'|'post-publish-reconciliation', receipt: object, tag: string|null, pushed: string[], tagProgress?: object, release: object, live: object, propagation: object, reconciliation: Array<{phase: string, kind?: string, detail: string}>}>}
  */
 export async function runPublishRelease(repoRoot, target, deps = {}) {
@@ -3609,6 +3670,7 @@ export async function runPublishRelease(repoRoot, target, deps = {}) {
   }
 
   const { tag, pushed, githubSnapshot, githubSkipped } = tagAndPushResult;
+  await advanceLoadWorktreeSafely(repoRoot, tag, deps);
   const release = githubSkipped
     ? { ok: true, skipped: true, state: 'skipped-mirror-none', detail: "GitHub release skipped — 'mirror: none'" }
     : ensureGithubReleaseImpl(repoRoot, target);
@@ -3774,7 +3836,8 @@ function resolveTrustedRepoSpec(repoRoot, deps) {
  * @param {{artifact: {tarballPath: string, digest: string, integrity: string}, expectedHead?: string,
  *   tagAndPushImpl?: Function, fetchEvidenceImpl?: Function, ensureGithubReleaseImpl?: Function, verifyLiveSiteImpl?: Function,
  *   writeImpl?: Function, readTarballImpl?: (p: string) => Buffer, sleepImpl?: (ms: number) => Promise<void>, nowImpl?: () => number,
- *   waitMs?: number, pollMs?: number, tailTimeoutMs?: number, installWaitMs?: number, runImpl?: Function, resolveRepoSpec?: Function}} deps
+ *   waitMs?: number, pollMs?: number, tailTimeoutMs?: number, installWaitMs?: number, runImpl?: Function, resolveRepoSpec?: Function,
+ *   advanceLoadWorktreeImpl?: Function, warn?: (line: string) => void}} deps — the last two: load-worktree advance after the push (#2338)
  * @returns {Promise<{status: 'complete'|'install-check-failed'|'install-check-not-measured'|'post-publish-reconciliation'|'awaiting-workflow'|'receipt-mismatch'|'handoff-incomplete',
  *   target: string, tag: string|null, pushed: string[], expectedCommit: string|null, receipt: object|null,
  *   release: object|null, live: object|null, proof: object, polls: number, detail: string, installCheck?: object, tagProgress?: object, githubSnapshot?: string}>}
@@ -3814,6 +3877,8 @@ export async function runTrustedPublishRelease(repoRoot, target, deps = {}) {
   proof = { ...proof, handedOff: { ...proof.handedOff, commit: expectedCommit } };
   written = writeProof(proof);
   const handed = { ...base, tag: pushed.tag, pushed: pushed.pushed, expectedCommit, ...(pushed.githubSnapshot ? { githubSnapshot: pushed.githubSnapshot } : {}) };
+  // The release tag is pushed and names the code the workflow publishes (#2338).
+  await advanceLoadWorktreeSafely(repoRoot, pushed.tag, deps);
 
   const deadline = now() + waitMs;
   let verdict;
@@ -4240,7 +4305,8 @@ function remoteTagCommit(lsRemoteOutput, tag) {
  *   ensureGithubReleaseImpl?: Function, verifyLiveSiteImpl?: Function, reconcileReleaseImpl?: Function, readImpl?: Function,
  *   reconcileTrustedReleaseImpl?: Function, fetchEvidenceImpl?: Function, writeImpl?: Function, nowImpl?: () => number,
  *   sleepImpl?: (ms: number) => Promise<void>, installWaitMs?: number, resolveRepoSpec?: Function,
- *   readMirrorSettingImpl?: (repoRoot: string) => object, gitRunnerImpl?: Function}} [deps]
+ *   readMirrorSettingImpl?: (repoRoot: string) => object, gitRunnerImpl?: Function,
+ *   advanceLoadWorktreeImpl?: Function, warn?: (line: string) => void}} [deps]
  *   `runImpl` runs local git (sync); `tailRunImpl` runs every network child (push, fetch, ls-remote);
  *   `gitRunnerImpl` is the github-export runner of the push-URL and plain-push guards. Under a
  *   trusted proof a confirmed receipt is written into the proof (`receiptAt` + `receipt`, step
@@ -4498,6 +4564,11 @@ export async function resumeReleaseTail(repoRoot, target, deps = {}) {
       }
     }
   }
+
+  // The release tag is in place on origin: move the load worktree (#2338).
+  // Never a step — a failed step would turn the exit code to 1; a refusal is a
+  // WARN on stderr. An incomplete run advances on the next --resume-tail.
+  if (tagsComplete) await advanceLoadWorktreeSafely(repoRoot, tag, deps);
 
   // 6. GitHub release and live site need the tags (mirrors runPublishRelease)
   // and, under route B, the confirmed trusted receipt.

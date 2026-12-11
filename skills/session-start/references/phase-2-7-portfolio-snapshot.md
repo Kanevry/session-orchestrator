@@ -11,10 +11,10 @@ When active, this phase surfaces a compact portfolio health banner at session-st
 ### Config check
 
 ```bash
-PORTFOLIO_ENABLED=$(echo "$CONFIG" | jq -r '."gitlab-portfolio".enabled // false')
-VAULT_ENABLED=$(echo "$CONFIG" | jq -r '."vault-integration".enabled // false')
-VAULT_DIR=$(echo "$CONFIG" | jq -r '."vault-integration"."vault-dir" // empty')
-PORTFOLIO_MODE=$(echo "$CONFIG" | jq -r '."gitlab-portfolio".mode // "warn"')
+PORTFOLIO_ENABLED=$(echo "$CONFIG" | jq -r '."gitlab-portfolio".enabled // false' | tr -d '\r')
+VAULT_ENABLED=$(echo "$CONFIG" | jq -r '."vault-integration".enabled // false' | tr -d '\r')
+VAULT_DIR=$(echo "$CONFIG" | jq -r '."vault-integration"."vault-dir" // empty' | tr -d '\r')
+PORTFOLIO_MODE=$(echo "$CONFIG" | jq -r '."gitlab-portfolio".mode // "warn"' | tr -d '\r')
 
 if [ "$PORTFOLIO_ENABLED" != "true" ] || [ "$VAULT_ENABLED" != "true" ] || [ -z "$VAULT_DIR" ]; then
   exit 0  # silent no-op

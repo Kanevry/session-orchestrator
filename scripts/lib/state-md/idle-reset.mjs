@@ -136,7 +136,8 @@ function dropSubsection(lines, heading) {
  * frontmatter (Phase 7.5 reads them); a readable copy heads `## Previous Session`.
  * 7. The five `scope-baseline-*` keys are deleted. 8. The three `outcome-*`
  * keys are deleted (#1824): the closed session's outcome is not the next one's.
- * 9. The per-session `files-touched` ledger is deleted (#868).
+ * 9. The per-session `files-touched` ledger is deleted (#868). 10. `## Predictions`
+ * is removed (#2291): a kept section would be marked and counted for the next session.
  *
  * When neither a Wave History section nor a recommendation exists, an existing
  * `## Previous Session` is left as it is — there is nothing to replace it with.
@@ -172,6 +173,7 @@ export function resetStateMdToIdle(contents) {
   const lines = [...preamble];
   for (const { heading, lines: own } of sections) {
     if (isSection(heading, 'Wave History')) continue;
+    if (isSection(heading, 'Predictions')) continue;
     if (archive && isSection(heading, 'Previous Session')) continue;
     lines.push(...(isSection(heading, 'Deviations') ? [heading, ''] : own));
   }

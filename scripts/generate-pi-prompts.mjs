@@ -88,7 +88,30 @@ function userInvocableSkills() {
   });
 }
 
-function renderWrapper(name, definitionPath, description, argumentHint) {
+/**
+ * Skills a command file hands over to through Claude Code's Skill tool
+ * ("Invoke `session-orchestrator:<name>` via the `Skill` tool"). Pi has no
+ * Skill tool, so the wrapper has to name the skill file itself.
+ *
+ * Measured in the EDIH rehearsal of run 0 (2026-12-03, #2267, not a recorded
+ * run): with the wrapper pointing only at `commands/session.md`, the model read
+ * that file and planned on its own in 7 of 7 runs. That count includes two runs
+ * with a system-prompt line mapping the Skill tool onto a file read. The
+ * `/go` and `/close` wrappers, which point straight at a SKILL.md, worked in 4 of 4.
+ *
+ * @param {string} body command file content
+ * @returns {string[]} skill names in order of first mention
+ */
+function skillToolHandoffs(body) {
+  const names = [];
+  const pattern = /Invoke\s+\*{0,2}`session-orchestrator:([a-z0-9-]+)`\s+via the\s+`?Skill`?\s+tool/gi;
+  for (const match of String(body).matchAll(pattern)) {
+    if (!names.includes(match[1])) names.push(match[1]);
+  }
+  return names;
+}
+
+function renderWrapper(name, definitionPath, description, argumentHint, handoffs = []) {
   const frontmatter = [
     '---',
     frontmatterLine('description', yamlQuote(clampDescription(description))),
@@ -96,23 +119,34 @@ function renderWrapper(name, definitionPath, description, argumentHint) {
     '---',
   ].filter(Boolean).join('\n');
 
+  const read = `Read \`${definitionPath}\` under the Session Orchestrator package root given in your system prompt and follow it exactly.`;
+  const steps = handoffs.length === 0
+    ? read
+    : [
+      `1. ${read}`,
+      ...handoffs.map((skill, index) => `${index + 2}. Pi has no Skill tool. Where that file says to invoke \`session-orchestrator:${skill}\` via the Skill tool, read \`skills/${skill}/SKILL.md\` under the Session Orchestrator package root in full and follow it exactly. Do not make a plan of your own instead.`),
+    ].join('\n');
+
+  // Pi substitutes the placeholder in this wrapper too, so the wrapper never
+  // spells it: with empty arguments the literal form rendered as "references ``".
   return `${frontmatter}
 
 # /${name}
 
-Read \`${definitionPath}\` under the Session Orchestrator package root given in your system prompt and follow it exactly.
+${steps}
 
 Arguments: $@
 
-When the file references \`$ARGUMENTS\`, substitute the arguments above. Keep all Session Orchestrator platform fallbacks intact.
+When the file references the ARGUMENTS placeholder, substitute the arguments above. Keep all Session Orchestrator platform fallbacks intact.
 `;
 }
 
 function renderPrompt(commandFile) {
   const commandPath = path.join(COMMANDS_DIR, commandFile);
   const commandName = commandFile.replace(/\.md$/, '');
-  const fields = parseFrontmatter(readFileSync(commandPath, 'utf8'));
-  return renderWrapper(commandName, `commands/${commandFile}`, fields.description, fields['argument-hint']);
+  const body = readFileSync(commandPath, 'utf8');
+  const fields = parseFrontmatter(body);
+  return renderWrapper(commandName, `commands/${commandFile}`, fields.description, fields['argument-hint'], skillToolHandoffs(body));
 }
 
 /**

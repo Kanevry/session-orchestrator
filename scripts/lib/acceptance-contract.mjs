@@ -1,0 +1,702 @@
+/**
+ * acceptance-contract.mjs — approved acceptance criteria as a versioned file,
+ * and the `/goal` line that keeps a session working until every required
+ * criterion passes (#2312).
+ *
+ * The acceptance contract is a JSON file under
+ * `.orchestrator/acceptance/<id>/vNNN.json`. It stays tracked in consumer repos
+ * (bootstrap ignores only runtime patterns under `.orchestrator/`) and private in
+ * this repo's public export (only `policy/` and `steering/` are exported). The
+ * result of the last `verify` of a version sits beside it as
+ * `vNNN.verify.json` (#2348, {@link verifyRecord}), and the record of the last
+ * printed `/goal` line as `vNNN.goal.json` (#2351, {@link goalRecord}). Both are
+ * runtime output, ignored by git here and by bootstrap in consumer repos; in a
+ * linked worktree the CLI writes them into the main checkout. The contract's
+ * check commands are executable configuration and go through MR review like
+ * the Session Config gate commands (security.md § Session Config Command Trust).
+ *
+ * Approval records a SHA-256 over the canonical acceptance contract (criteria,
+ * levels, check argv, timeouts, external issue references, bound). A file
+ * edited after approval no longer matches and `verify` refuses it: a change
+ * needs `revise` (a new version) and a new approval. The text of a criterion is
+ * approved where it lives (the PRD in `/plan`, the MVP.md Scope Change Log);
+ * the acceptance contract approves how each criterion is checked.
+ *
+ * Ceiling (BV-004): the approval is RECORDED, not authenticated. Anyone who can
+ * write the file can write `approval` too; the protection is review of the
+ * tracked file. `approval.by`, `at`, `evidence` and `commit` are outside the
+ * hash (#2316 point 3): editing them is not refused, because they record who
+ * and when, not what is approved. Revisit when an approval surface with a click record exists
+ * (an owner-queue decision that carries the sha8): then approve from that record.
+ *
+ * `/goal` (LM-008) judges the transcript and runs no tools, so a summary line
+ * can be typed without a run. The emitted condition therefore asks for a line
+ * with a fresh run id and the approval's sha8, and the only proof of MET is a
+ * deterministic `verify` exit 0 that the session runs itself after the goal
+ * ends. This module prints the `/goal` line; it never starts a goal.
+ *
+ * No I/O here except through injected functions; the CLI is
+ * `scripts/acceptance-contract.mjs`.
+ */
+
+import { createHash, randomUUID } from 'node:crypto';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+
+export const SCHEMA_VERSION = 1;
+export const CONTRACT_DIR = '.orchestrator/acceptance';
+export const LEVELS = Object.freeze(['unset', 'required', 'optional']);
+export const DEFAULT_BOUND = Object.freeze({ turns: 20, minutes: 60 });
+export const DEFAULT_CHECK_TIMEOUT_S = 300;
+/**
+ * Default timeout of the GATES check (#2316): the 900 s per-command ceiling of
+ * the gate itself (`DEFAULT_GATE_TIMEOUT_MS`, scripts/lib/process-group.mjs).
+ * The full gate of this repo took 310–325 s, so 300 s booked a green gate as
+ * timeout. Ceiling (BV-004): a repo whose `gate.timeout-path-b-ms` exceeds
+ * 900 000 still needs `timeout_s` raised by hand in the draft; revisit when one
+ * reports a GATES timeout under such a setting.
+ */
+export const DEFAULT_GATE_TIMEOUT_S = 900;
+/** The built-in gate check: the project's full quality gate (test, typecheck, lint). */
+export const GATE_CHECK = 'full-gate';
+export const GATES_CRITERION_ID = 'GATES';
+/** `/goal` accepts a condition of at most 4000 characters (docs/reference/loop-and-monitor-routing.md). */
+export const GOAL_CONDITION_MAX = 4000;
+/**
+ * The Bash tool of Claude Code ends a foreground call after 600 s. A verify run
+ * whose timeouts add up to more is told to run in the background instead.
+ */
+export const FOREGROUND_BUDGET_S = 540;
+
+/** Exit codes of `verify` and of the CLI. Documented in the CLI `--help`. */
+export const EXIT = Object.freeze({
+  MET: 0,
+  INPUT: 1,
+  SYSTEM: 2,
+  NOT_MET: 3,
+  EXTERNAL_PENDING: 4,
+  NOT_APPROVED: 5,
+});
+
+const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const ISSUE_REF_RE = /^(?:[\w.-]+(?:\/[\w.-]+)*)?#\d+$/;
+/** Placeholder for an [Abnahme] issue that `/plan` creates only in Phase 6.4. */
+export const PENDING_ISSUE = 'pending';
+
+/** @param {unknown} id */
+export function isValidContractId(id) {
+  return typeof id === 'string' && ID_RE.test(id);
+}
+
+/** `v001.json` for version 1. */
+export function versionFileName(version) {
+  return `v${String(version).padStart(3, '0')}.json`;
+}
+
+/** `v001` for version 1. */
+export function versionLabel(version) {
+  return `v${String(version).padStart(3, '0')}`;
+}
+
+/** `v001.verify.json` for version 1: the result of the last `verify` of that version (#2348). */
+export function resultFileName(version) {
+  return `v${String(version).padStart(3, '0')}.verify.json`;
+}
+
+/** `v001.goal.json` for version 1: the record of the last `/goal` line printed for that version (#2351). */
+export function goalFileName(version) {
+  return `v${String(version).padStart(3, '0')}.goal.json`;
+}
+
+/** Full commit SHA (SHA-1 or SHA-256), the only `approval.commit` shape handed to git (#2349 point 2). */
+export function isCommitSha(value) {
+  return typeof value === 'string' && /^[0-9a-f]{40,64}$/.test(value);
+}
+
+/** Parse `v001.json` → 1; anything else (including `v001.verify.json`) → null. */
+export function parseVersionFileName(name) {
+  const m = /^v(\d{3,})\.json$/.exec(name);
+  return m ? Number(m[1]) : null;
+}
+
+/** JSON with object keys sorted at every depth — the input of every hash here. */
+export function canonicalJson(value) {
+  return JSON.stringify(sortKeysDeep(value));
+}
+
+function sortKeysDeep(value) {
+  if (Array.isArray(value)) return value.map(sortKeysDeep);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value)
+        .filter((k) => value[k] !== undefined)
+        .sort()
+        .map((k) => [k, sortKeysDeep(value[k])]),
+    );
+  }
+  return value;
+}
+
+function sha256(text) {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+/**
+ * SHA-256 over everything the approval vouches for. `approval` itself is
+ * excluded, so recording it does not change the hash.
+ */
+export function contractHash(contract) {
+  const { schema, id, version, source, criteria, bound } = contract;
+  return sha256(canonicalJson({ schema, id, version, source, criteria, bound }));
+}
+
+/**
+ * The hash the owner reviews before approval (`/plan` § 5.3). It equals
+ * `contractHash` except that every `external.issue` counts as the same value:
+ * the [Abnahme] issues exist only after Phase 6.4, and filling in their numbers
+ * must not invalidate the review. `approve --expect` compares against this.
+ */
+export function reviewHash(contract) {
+  const criteria = (contract.criteria ?? []).map((c) => (c && c.external ? { ...c, external: { issue: '*' } } : c));
+  return contractHash({ ...contract, criteria });
+}
+
+/**
+ * Differences between the criteria texts of the acceptance contract and those
+ * the source yields today. Only `{id, text}` count, so a status note appended to
+ * an MVP item is no drift (HR-101). Two kinds of criteria are not from the
+ * parsed source and are never "no longer in the source": the built-in GATES, and
+ * external criteria added by hand for rows of the PRD's External Acceptance
+ * table (the parser leaves that table out). Empty array = in step.
+ *
+ * Ceiling (#2316 point 5): a source criterion that is switched to `external`
+ * and later struck from the source reports no drift, because nothing in the
+ * file tells it apart from a hand-added External Acceptance row. Telling them
+ * apart needs a new field in the contract; revisit when the first contract
+ * shows such a case.
+ * @returns {string[]}
+ */
+export function sourceDrift(contract, sourceCriteria) {
+  const mine = new Map(contract.criteria.filter((c) => c.id !== GATES_CRITERION_ID).map((c) => [c.id, c]));
+  const theirs = new Map(sourceCriteria.map((c) => [c.id, c.text]));
+  const out = [];
+  for (const [id, text] of theirs) {
+    if (!mine.has(id)) out.push(`${id}: in the source, missing here`);
+    else if (mine.get(id).text !== text) out.push(`${id}: text differs from the source`);
+  }
+  for (const [id, c] of mine) if (!theirs.has(id) && !c.external) out.push(`${id}: no longer in the source`);
+  return out;
+}
+
+// ---------------------------------------------------------------- sources
+
+const MVP_ITEM_RE = /^\s*[-*]\s*\[([ xX])\]\s*\*\*(MVP-\d{3,})\s*[—–-]\s*(.+?)\*\*\s*(.*)$/;
+
+/**
+ * Criteria from the `## MVP Scope (IN)` section of an MVP.md
+ * (projects-baseline `templates/shared/MVP.md.template`):
+ * `- [ ] **MVP-001 — Name** — acceptance criterion`. An `_Erfüllt, wenn …_`
+ * clause is the criterion when present; trailing status notes `_(…)_` are cut.
+ * Ticked items are kept and marked `doneInSource` — nothing is dropped silently.
+ * @returns {{id: string, text: string, doneInSource?: true}[]}
+ */
+export function criteriaFromMvp(markdown) {
+  const section = sectionBody(markdown, /^##\s+MVP Scope \(IN\)\s*$/im, /^##\s+/m);
+  if (section === null) return [];
+  const out = [];
+  for (const line of section.split(/\r?\n/)) {
+    const m = MVP_ITEM_RE.exec(line);
+    if (!m) continue;
+    const name = m[3].trim();
+    let rest = m[4].replace(/^\s*[—–-]\s*/, '');
+    const fulfilled = /_(Erfüllt, wenn[^_]+)_/.exec(rest);
+    if (fulfilled) rest = fulfilled[1];
+    else rest = rest.replace(/\s*_\([^)]*\)_.*$/, '');
+    const criterion = rest.replace(/^[*_]+|[*_]+$/g, '').trim();
+    out.push({
+      id: m[2],
+      text: criterion ? `${name}: ${criterion}` : name,
+      ...(m[1].toLowerCase() === 'x' ? { doneInSource: true } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * Criteria from `## 3. Acceptance Criteria` of a PRD in the template form of
+ * `skills/plan/prd-feature-template.md`: every fenced gherkin block is one
+ * criterion. Ids are `<area-slug>-<n>` per `###` heading, so a scenario added
+ * to one area does not renumber another. The `Oracle:` line under a block is
+ * kept as text — it is not a command. `### External Acceptance` and anything
+ * after it are not criteria for a goal run.
+ * @returns {{id: string, text: string, area: string|null, oracle?: string}[]}
+ */
+export function criteriaFromPrd(markdown) {
+  let section = sectionBody(markdown, /^##\s+3\.\s+Acceptance Criteria\s*$/im, /^##\s+(?!#)/m);
+  if (section === null) return [];
+  const ext = /^###\s+External Acceptance\b/im.exec(section);
+  if (ext) section = section.slice(0, ext.index);
+  const out = [];
+  const perArea = new Map();
+  const lines = section.split(/\r?\n/);
+  let area = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const heading = /^###\s+(.+?)\s*$/.exec(lines[i]);
+    if (heading) {
+      area = heading[1];
+      continue;
+    }
+    if (!/^```\s*gherkin\s*$/i.test(lines[i])) continue;
+    const body = [];
+    i += 1;
+    while (i < lines.length && !/^```\s*$/.test(lines[i])) body.push(lines[i++].trim());
+    let oracle = null;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (/^```/.test(lines[j]) || /^###\s/.test(lines[j])) break;
+      const m = /^Oracle:\s*(.+)$/.exec(lines[j].trim());
+      if (m) {
+        oracle = m[1].trim();
+        break;
+      }
+    }
+    const text = body.filter(Boolean).join(' / ');
+    if (!text) continue;
+    const slug = slugify(area ?? 'ac');
+    const n = (perArea.get(slug) ?? 0) + 1;
+    perArea.set(slug, n);
+    out.push({ id: `${slug}-${n}`, text, area, ...(oracle ? { oracle } : {}) });
+  }
+  return out;
+}
+
+function slugify(text) {
+  const s = text
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/, '');
+  return s || 'ac';
+}
+
+function sectionBody(markdown, startRe, endRe) {
+  const start = startRe.exec(markdown);
+  if (!start) return null;
+  const rest = markdown.slice(start.index + start[0].length);
+  const end = endRe.exec(rest);
+  return end ? rest.slice(0, end.index) : rest;
+}
+
+// ---------------------------------------------------------------- lifecycle
+
+/**
+ * A fresh, unapproved v001. Every source criterion starts at level `unset`: no
+ * source format carries a required/optional marker, so classification belongs
+ * to whoever approves. The built-in GATES criterion (the project's full quality
+ * gate) is added as required; the approver may lower it to optional.
+ */
+export function draftContract({ id, sourcePath, sourceKind, criteria }) {
+  return {
+    schema: SCHEMA_VERSION,
+    id,
+    version: 1,
+    source: { path: sourcePath, kind: sourceKind },
+    criteria: [
+      {
+        id: GATES_CRITERION_ID,
+        text: 'The project quality gates (test, typecheck, lint from Session Config) pass.',
+        level: 'required',
+        check: { gate: GATE_CHECK, timeout_s: DEFAULT_GATE_TIMEOUT_S },
+      },
+      ...criteria.map((c) => ({ ...c, level: 'unset' })),
+    ],
+    bound: { ...DEFAULT_BOUND },
+    approval: null,
+  };
+}
+
+/**
+ * Everything that keeps an acceptance contract from approval. Empty = approvable.
+ * @returns {string[]}
+ */
+export function approvalProblems(contract) {
+  const problems = [];
+  if (!contract || typeof contract !== 'object') return ['acceptance contract is not an object'];
+  if (contract.schema !== SCHEMA_VERSION) problems.push(`schema must be ${SCHEMA_VERSION}`);
+  if (!isValidContractId(contract.id)) problems.push('id must be lower-case letters, digits and hyphens');
+  if (!Number.isInteger(contract.version) || contract.version < 1) problems.push('version must be an integer ≥ 1');
+  if (contract.approval) problems.push(`version ${contract.version} is already approved; use revise for a change`);
+  const bound = contract.bound ?? {};
+  for (const key of ['turns', 'minutes']) {
+    if (!Number.isInteger(bound[key]) || bound[key] < 1) problems.push(`bound.${key} must be an integer ≥ 1`);
+  }
+  if (!Array.isArray(contract.criteria) || contract.criteria.length === 0) {
+    problems.push('criteria must be a non-empty array');
+    return problems;
+  }
+  const seen = new Set();
+  let required = 0;
+  for (const c of contract.criteria) {
+    const label = typeof c?.id === 'string' && c.id ? c.id : '(no id)';
+    if (seen.has(label)) problems.push(`${label}: duplicate id`);
+    seen.add(label);
+    if (typeof c?.text !== 'string' || !c.text.trim()) problems.push(`${label}: text is empty`);
+    if (!LEVELS.includes(c?.level) || c.level === 'unset') {
+      problems.push(`${label}: level must be required or optional`);
+      continue;
+    }
+    if (c.level !== 'required') continue;
+    required += 1;
+    const hasCheck = c.check !== undefined;
+    const hasExternal = c.external !== undefined;
+    if (hasCheck && hasExternal) problems.push(`${label}: give either check or external, not both`);
+    if (!hasCheck && !hasExternal) {
+      problems.push(`${label}: a required criterion needs check.argv, check.gate or external.issue`);
+    }
+    if (hasCheck) problems.push(...checkProblems(label, c.check));
+    if (hasExternal && c.external?.issue === PENDING_ISSUE) {
+      problems.push(`${label}: external.issue is still "${PENDING_ISSUE}"; create the [Abnahme] issue (/plan § 6.4) and fill in its number`);
+    } else if (hasExternal && !(c.external && typeof c.external.issue === 'string' && ISSUE_REF_RE.test(c.external.issue))) {
+      problems.push(`${label}: external must be {"issue": "#N"} — the [Abnahme] issue that carries this criterion`);
+    }
+  }
+  if (required === 0) problems.push('at least one criterion must be required');
+  return problems;
+}
+
+function checkProblems(label, check) {
+  if (!check || typeof check !== 'object' || Array.isArray(check)) return [`${label}: check must be an object`];
+  const out = [];
+  const { argv, gate, timeout_s: timeout } = check;
+  if (gate !== undefined && argv !== undefined) out.push(`${label}: check takes either argv or gate`);
+  else if (gate !== undefined) {
+    if (gate !== GATE_CHECK) out.push(`${label}: check.gate must be "${GATE_CHECK}"`);
+  } else if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === 'string')) {
+    out.push(`${label}: check.argv must be a non-empty array of strings (it runs without a shell)`);
+  } else if (!argv[0].trim()) {
+    out.push(`${label}: check.argv[0] must name a program`);
+  }
+  if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < 1)) {
+    out.push(`${label}: check.timeout_s must be an integer ≥ 1`);
+  }
+  return out;
+}
+
+/** Timeout of one check in seconds: its `timeout_s`, else the default of its kind. */
+export function checkTimeoutSeconds(check) {
+  return check.timeout_s ?? (check.gate === undefined ? DEFAULT_CHECK_TIMEOUT_S : DEFAULT_GATE_TIMEOUT_S);
+}
+
+/** Sum of the timeouts of every check `verify` runs, in seconds. */
+export function checkBudgetSeconds(contract) {
+  return contract.criteria
+    .filter((c) => c.level === 'required' && c.check)
+    .reduce((sum, c) => sum + checkTimeoutSeconds(c.check), 0);
+}
+
+/**
+ * Record an approval. Throws with `.problems` when the contract is not
+ * approvable, or when `expect` (the review hash prefix the owner saw) does not
+ * match the file being approved.
+ */
+export function approveContract(contract, { by, evidence, expect, commit = null, now = new Date() }) {
+  const problems = approvalProblems(contract);
+  if (expect !== undefined) {
+    const want = String(expect).trim().toLowerCase();
+    if (!/^[0-9a-f]{8,64}$/.test(want)) problems.push('--expect must be the hex prefix (≥ 8) that status printed as review');
+    else if (!reviewHash(contract).startsWith(want)) problems.push(`the file changed since review ${want}: review it again before approval`);
+  }
+  if (!by || !String(by).trim()) problems.push('approval needs --by (a role such as owner, not a personal name)');
+  if (!evidence || !String(evidence).trim()) problems.push('approval needs --evidence (queue click, AUQ answer, issue note)');
+  if (problems.length) {
+    const err = new Error(`not approvable: ${problems.join('; ')}`);
+    err.problems = problems;
+    throw err;
+  }
+  return {
+    ...contract,
+    // `commit`, the repo HEAD at approval (#2315), lets verify see check paths changed since.
+    approval: { by: String(by).trim(), at: now.toISOString(), evidence: String(evidence).trim(), sha256: contractHash(contract), commit },
+  };
+}
+
+/**
+ * Is this exact file content the approved one?
+ * @returns {{ok: boolean, reason: null|'not-approved'|'changed-after-approval', sha256: string}}
+ */
+export function approvalState(contract) {
+  const hash = contractHash(contract);
+  if (!contract?.approval) return { ok: false, reason: 'not-approved', sha256: hash };
+  if (contract.approval.sha256 !== hash) return { ok: false, reason: 'changed-after-approval', sha256: hash };
+  return { ok: true, reason: null, sha256: hash };
+}
+
+/** The next version, unapproved, as the starting point for a change. */
+export function reviseContract(contract) {
+  return { ...JSON.parse(JSON.stringify(contract)), version: contract.version + 1, approval: null };
+}
+
+/**
+ * The argv of the built-in GATES check: this plugin's full gate with the
+ * repo's own Session Config (`parse-config.mjs` output), like every other
+ * full-gate caller (skills/quality-gates/SKILL.md). `--receipt` reuses a green
+ * run on the same content tree.
+ */
+export function gateArgv({ execPath, pluginRoot, config }) {
+  return [execPath, join(pluginRoot, 'scripts', 'run-quality-gate.mjs'), '--variant', 'full-gate', '--config', config, '--receipt'];
+}
+
+// ---------------------------------------------------------------- verify
+
+/**
+ * Run every required check and judge the acceptance contract. Spawn errors,
+ * timeouts and processes that survive the kill ladder are FAIL with a reason,
+ * never a crash of `verify`.
+ * @param {object} contract an approved acceptance contract (the caller checked `approvalState`)
+ * @param {{
+ *   run: (check: {argv?: string[], gate?: string}, timeoutMs: number) => Promise<{exitCode: number, durationMs: number, timedOut?: boolean, error?: string|null, survivors?: number[]|null, leftoverGroup?: {survivors: number[]}|null, output?: string}>,
+ *   now?: () => Date,
+ *   runId?: () => string,
+ *   pathDrift?: (criterion: object) => 'unchanged'|'changed-since-approval'|'added-since-approval'|'not-measurable'|'none',
+ * }} deps `pathDrift` tells whether the paths a check names changed since the
+ *   approval (#2315); the caller measures it before the first check runs.
+ */
+export async function verifyContract(contract, { run, now = () => new Date(), runId = newRunId, pathDrift = () => 'none' }) {
+  const startedAt = now();
+  const id = runId();
+  const results = [];
+  for (const c of contract.criteria) {
+    if (c.level !== 'required') {
+      results.push({ id: c.id, level: c.level, status: 'OPTIONAL' });
+      continue;
+    }
+    if (c.external) {
+      results.push({ id: c.id, level: c.level, status: 'EXTERNAL', issue: c.external.issue });
+      continue;
+    }
+    const drift = pathDrift(c);
+    const timeoutMs = checkTimeoutSeconds(c.check) * 1000;
+    let r;
+    try {
+      r = await run(c.check, timeoutMs);
+    } catch (error) {
+      r = { exitCode: -1, durationMs: 0, error: error.message };
+    }
+    const survived = (r.survivors?.length ?? 0) + (r.leftoverGroup?.survivors?.length ?? 0);
+    const reason = r.timedOut ? 'timeout' : r.error ? 'spawn' : survived ? 'survivors' : null;
+    const pass = r.exitCode === 0 && reason === null;
+    results.push({
+      id: c.id,
+      level: c.level,
+      status: pass ? 'PASS' : 'FAIL',
+      exitCode: r.exitCode,
+      durationMs: r.durationMs,
+      ...(reason ? { reason } : {}),
+      ...(r.error ? { error: r.error } : {}),
+      ...(!pass && r.output ? { outputTail: String(r.output).split(/\r?\n/).slice(-20).join('\n') } : {}),
+      drift,
+    });
+  }
+  const checked = results.filter((r) => r.status === 'PASS' || r.status === 'FAIL');
+  const passed = checked.filter((r) => r.status === 'PASS').length;
+  const external = results.filter((r) => r.status === 'EXTERNAL').length;
+  let verdict;
+  if (passed < checked.length) verdict = 'NOT-MET';
+  else if (external > 0) verdict = 'EXTERNAL-PENDING';
+  else verdict = 'MET';
+  const sha8 = contractHash(contract).slice(0, 8);
+  const finishedAt = now();
+  const summary = summaryLine({ contract, sha8, passed, checked: checked.length, external, verdict, run: id, at: finishedAt });
+  const exitCode = verdict === 'MET' ? EXIT.MET : verdict === 'NOT-MET' ? EXIT.NOT_MET : EXIT.EXTERNAL_PENDING;
+  return { results, passed, checked: checked.length, external, verdict, summary, exitCode, runId: id, sha8, startedAt, finishedAt };
+}
+
+function newRunId() {
+  return randomUUID().replace(/-/g, '').slice(0, 8);
+}
+
+/** Schema of the result file `vNNN.verify.json`, documented in docs/reference/loop-and-monitor-routing.md (#2348). */
+export const RESULT_SCHEMA_VERSION = 1;
+const MAIN_CHECKOUT = Object.freeze({ kind: 'main', name: null });
+
+function criterionResult(r) {
+  if (r.status === 'OPTIONAL') return 'not-run';
+  if (r.status === 'EXTERNAL') return 'external-pending';
+  if (r.status === 'PASS') return 'met';
+  if (r.reason === 'timeout') return 'timeout';
+  if (r.reason === 'spawn') return 'not-started';
+  return 'not-met';
+}
+
+/**
+ * The result file of one `verify` run (#2348). Built from a whitelist: no check
+ * output and no error text, so nothing a check printed lands in it. `run_id`
+ * and `sha8` are the values of the summary line, `finished_at` is its `at=`.
+ */
+export function verifyRecord({ contract, outcome, notes = [], checkout = MAIN_CHECKOUT, head = null }) {
+  return {
+    schema: RESULT_SCHEMA_VERSION,
+    id: contract.id,
+    version: contract.version,
+    run_id: outcome.runId,
+    sha8: outcome.sha8,
+    approval_commit: contract.approval?.commit ?? null,
+    checkout,
+    head,
+    started_at: outcome.startedAt.toISOString(),
+    finished_at: outcome.finishedAt.toISOString(),
+    verdict: outcome.verdict,
+    refused: null,
+    notes,
+    criteria: outcome.results.map((r) => ({
+      id: r.id,
+      level: r.level,
+      result: criterionResult(r),
+      // A check that never started has no exit code; the 1 or -1 on its line is a stand-in.
+      exit_code: r.reason === 'spawn' ? null : r.exitCode ?? null,
+      reason: r.reason ?? null,
+      duration_ms: r.durationMs ?? null,
+      issue: r.issue ?? null,
+      paths: r.drift ?? null,
+    })),
+  };
+}
+
+/**
+ * The result file of a `verify` that refused the version and ran nothing
+ * (`refused`: `not-approved`, `changed-after-approval` or `invalid`). It
+ * replaces an earlier result of the same version, so a reader never shows a
+ * MET for a file that has changed since.
+ */
+export function refusedRecord({ contract, refused, at = new Date(), runId = newRunId, notes = [], checkout = MAIN_CHECKOUT, head = null }) {
+  const criteria = Array.isArray(contract.criteria) ? contract.criteria : [];
+  return {
+    schema: RESULT_SCHEMA_VERSION,
+    id: contract.id,
+    version: contract.version,
+    run_id: runId(),
+    sha8: typeof contract.approval?.sha256 === 'string' ? contract.approval.sha256.slice(0, 8) : null,
+    approval_commit: contract.approval?.commit ?? null,
+    checkout,
+    head,
+    started_at: at.toISOString(),
+    finished_at: at.toISOString(),
+    verdict: 'REFUSED',
+    refused,
+    notes,
+    criteria: criteria.map((c) => ({
+      id: typeof c?.id === 'string' ? c.id : null,
+      level: typeof c?.level === 'string' ? c.level : null,
+      result: 'not-run',
+      exit_code: null,
+      reason: null,
+      duration_ms: null,
+      issue: null,
+      paths: null,
+    })),
+  };
+}
+
+/**
+ * The argv elements of a check that look like paths inside the repo, as
+ * repo-relative POSIX paths (#2315): no leading `-`, no whitespace, and a `/`,
+ * a `\` or a file extension. Paths outside `repoRoot` (the node binary, `../x`)
+ * are dropped.
+ *
+ * Ceiling (BV-004): `--flag=path` and paths inside a code string are not seen.
+ * Revisit when a real contract names its test file that way.
+ */
+export function checkPaths(argv, repoRoot) {
+  const root = resolve(repoRoot);
+  const out = [];
+  for (const arg of Array.isArray(argv) ? argv : []) {
+    if (typeof arg !== 'string' || !arg || arg.startsWith('-') || /\s/.test(arg)) continue;
+    if (!/[/\\]/.test(arg) && !/\.[A-Za-z0-9]{1,8}$/.test(arg)) continue;
+    const rel = relative(root, isAbsolute(arg) ? arg : resolve(root, arg));
+    if (!rel || rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || isAbsolute(rel)) continue;
+    const posix = rel.split('\\').join('/');
+    if (!out.includes(posix)) out.push(posix);
+  }
+  return out;
+}
+
+/** The one line a `/goal` condition points at. */
+export function summaryLine({ contract, sha8, passed, checked, external, verdict, run, at }) {
+  return `ACCEPTANCE ${contract.id} ${versionLabel(contract.version)} ${sha8}: `
+    + `required ${passed}/${checked} pass, ${external} external, verdict ${verdict} run=${run} at=${at.toISOString()}`;
+}
+
+/** Per-criterion lines printed before the summary. */
+export function resultLines(results) {
+  return results.map((r) => {
+    if (r.status === 'OPTIONAL') return `OPTIONAL ${r.id}`;
+    if (r.status === 'EXTERNAL') return `EXTERNAL ${r.id} — checked in ${r.issue}`;
+    const drift = r.drift === 'changed-since-approval' || r.drift === 'added-since-approval'
+      ? ` ${r.drift}`
+      : r.drift === 'not-measurable' ? ' paths-not-measurable' : '';
+    const extra = `${r.reason ? ` reason=${r.reason}` : ''}${drift}`;
+    const head = `${r.status} ${r.id} exit=${r.exitCode} ${r.durationMs}ms${extra}`;
+    return r.outputTail ? `${head}\n${r.outputTail.split('\n').map((l) => `    ${l}`).join('\n')}` : head;
+  });
+}
+
+// ---------------------------------------------------------------- /goal line
+
+/**
+ * The `/goal` command for an approved acceptance contract. It is printed, never
+ * started. A contract with an external criterion can never reach MET inside a
+ * goal run; the line then stops at EXTERNAL-PENDING and names the issues.
+ * @param {object} contract approved
+ * @param {{verifyCommand: string}} opts the exact shell line that runs `verify` for this version
+ * @returns {{line: string, condition: string, externalIssues: string[], background: boolean}}
+ */
+export function goalLine(contract, { verifyCommand }) {
+  const sha8 = contractHash(contract).slice(0, 8);
+  const ver = versionLabel(contract.version);
+  const externalIssues = contract.criteria.filter((c) => c.level === 'required' && c.external).map((c) => c.external.issue);
+  const target = externalIssues.length ? 'EXTERNAL-PENDING' : 'MET';
+  const background = checkBudgetSeconds(contract) > FOREGROUND_BUDGET_S;
+  const { turns, minutes } = contract.bound;
+  const condition = [
+    `Run \`${verifyCommand}\` after every change`,
+    background
+      ? '(its checks can outlast a 600 s tool call: run it in the background and wait for its exit)'
+      : '(Bash timeout 600000 ms)',
+    'and quote its last output line verbatim in your reply.',
+    `Done only when that command, run in this turn, printed a line that starts with "ACCEPTANCE ${contract.id} ${ver} ${sha8}:",`,
+    `says "verdict ${target}" and carries a run= id that appears nowhere earlier in the conversation;`,
+    'a line from an earlier turn or typed without running the command does not count.',
+    externalIssues.length ? `Criteria checked in ${externalIssues.join(', ')} stay open; do not try to close them.` : null,
+    `Or stop after ${turns} turns or ${minutes} minutes and report the last verify output.`,
+  ].filter(Boolean).join(' ');
+  if (condition.length > GOAL_CONDITION_MAX) {
+    throw new Error(`goal condition has ${condition.length} characters, /goal accepts at most ${GOAL_CONDITION_MAX}`);
+  }
+  return { line: `/goal ${condition}`, condition, externalIssues, background, target };
+}
+
+/** Schema of `vNNN.goal.json`, documented in docs/reference/loop-and-monitor-routing.md (#2351). */
+export const GOAL_SCHEMA_VERSION = 1;
+
+/**
+ * The record of one printed `/goal` line (#2351). It proves only WHEN the line
+ * was issued: `/goal` is native, and nothing here sees whether it was started,
+ * is still running or has ended. `run_id` identifies this issue of the line; it
+ * is not in the line and not a `verify` run id. `bound` is the turn and minute
+ * limit exactly as the line states it, `target` the verdict its condition waits for.
+ */
+export function goalRecord({ contract, target, at = new Date(), runId = newRunId, checkout = MAIN_CHECKOUT, head = null }) {
+  return {
+    schema: GOAL_SCHEMA_VERSION,
+    id: contract.id,
+    version: contract.version,
+    run_id: runId(),
+    sha8: contractHash(contract).slice(0, 8),
+    checkout,
+    head,
+    issued_at: at.toISOString(),
+    bound: { turns: contract.bound.turns, minutes: contract.bound.minutes },
+    target,
+  };
+}

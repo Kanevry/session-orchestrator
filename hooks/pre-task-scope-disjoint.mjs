@@ -246,6 +246,7 @@ import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
 
 import { shouldRunHook } from './_lib/profile-gate.mjs';
 import { execFileSync } from '../scripts/lib/native-command.mjs';
@@ -312,9 +313,10 @@ const DISPATCH_TOOL = 'Agent';
  * a per-session file"): `hooks/on-session-end.mjs` removes the ending session's
  * own ledger + lock, and sweeps other sessions' files older than 7 days that
  * the root's live `session.lock` does not name — names, token derivation and
- * the age ceiling live in `scripts/lib/wave-dispatch-ledger.mjs`. Each FILE is
- * bounded: it holds one `waveKey`'s agents, reset on the next wave. The hook
- * itself never lists the directory, so the count costs disk, not latency.
+ * the age ceiling live in `scripts/lib/wave-dispatch-ledger.mjs`. Each file
+ * holds up to 64 live claims for one `waveKey`. Attempt history for the wave
+ * number holds up to 64 agent keys and the latest 16 tool-use IDs per key.
+ * The hook itself never lists the directory, so the count costs disk, not latency.
  */
 
 /**
@@ -364,6 +366,7 @@ const MAX_PATH_CHARS = 120;
 
 /** Ledger bound: a wave dispatching more than this is pathological; drop oldest. */
 const MAX_LEDGER_AGENTS = 64;
+const MAX_DISPATCH_USE_IDS = 16;
 
 /**
  * Scope-signal classes (#1092). Counter-only — see {@link bumpSignalCounter}.
@@ -1682,6 +1685,44 @@ function waveNumberOf(waveKey) {
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
+// Keep attempt history separate from live file claims. Completion, supersession
+// and the claim cap can remove an agent from the latter between two dispatches.
+// The first tool-use id can later be joined to the harness agent's stop row.
+// Without one, a digest identifies the scope without publishing a description.
+function recordDispatchAttempt(input, waveKey, ledger, nextLedger) {
+  const wave = waveNumberOf(waveKey);
+  const sessionId = input.session_id;
+  if (!wave || typeof sessionId !== 'string' || !/^[\w.:-]+$/.test(sessionId)) return null;
+  const sameWave = typeof ledger?.waveKey === 'string' && ledger.waveKey.startsWith(`${sessionId}|`)
+    && waveNumberOf(ledger.waveKey) === wave;
+  const history = sameWave ? { ...ledger.dispatchAttempts } : {};
+  nextLedger.dispatchAttempts = history;
+  if (!agentDescOf(input.tool_input)) return null;
+  const id = agentIdOf(input.tool_input);
+  const key = createHash('sha256').update(id).digest('hex');
+  let entry = history[key];
+  const useId = exactUseId(input.tool_use_id);
+  if (!entry || !Array.isArray(entry.useIds) || !Number.isSafeInteger(entry.attempt) || entry.attempt < 1
+    || typeof entry.scope_id !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(entry.scope_id)) {
+    // Adopt the evidence an older ledger actually retains.
+    const prior = sameWave && Array.isArray(ledger.agents) ? ledger.agents.filter((a) => a?.id === id) : [];
+    const useIds = prior.map((a) => exactUseId(a.useId)).filter(Boolean);
+    const first = prior.length ? useIds[0] : useId;
+    entry = {
+      scope_id: first && /^[A-Za-z0-9_-]+$/.test(first) ? first : `scope-${key}`,
+      attempt: prior.length,
+      useIds,
+    };
+  }
+  history[key] = entry;
+  // A harness may evaluate the very same tool call more than once.
+  if (useId && entry.useIds.includes(useId)) return null;
+  if (useId) entry.useIds.push(useId);
+  entry.attempt++;
+  return entry.attempt > 1
+    ? { session_id: sessionId, wave, scope_id: entry.scope_id, attempt: entry.attempt } : null;
+}
+
 /** Thrown instead of spawning once the shared git deadline has passed. */
 class GitBudgetExhausted extends Error {
   /** @param {string} subcommand */
@@ -2197,7 +2238,7 @@ export function scopeDigestFields(files, prompt, digestFn) {
 
 /**
  * @typedef {{action: 'allow'|'deny'|'warn', reason?: string, suggestion?: string,
- *            ledger?: object|null, note?: string, telemetry?: object}} Verdict
+ *            ledger?: object|null, note?: string, telemetry?: object, redispatch?: object}} Verdict
  */
 
 /**
@@ -2576,8 +2617,26 @@ async function main() {
     // Not on a stale-base deny — the same rule as the collision deny path
     // (`decide()`, "Deliberately NOT persisting the ledger on deny").
     if (verdict.ledger && staleDeny === null) {
+      let redispatch;
       try {
-        writeJsonAtomicSync(ledgerPath, verdict.ledger);
+        redispatch = recordDispatchAttempt(input, waveKey, ledger, verdict.ledger);
+        const history = verdict.ledger.dispatchAttempts;
+        if (history) {
+          // BV-004: insertion order drops the oldest keys and use IDs first.
+          // Revisit if wave sizes or retries routinely exceed either bound:
+          // an evicted key loses its history and an evicted use ID loses deduplication.
+          verdict.ledger.dispatchAttempts = Object.fromEntries(
+            Object.entries(history).slice(-MAX_LEDGER_AGENTS).map(([key, entry]) => [
+              key,
+              Array.isArray(entry?.useIds) && entry.useIds.length > MAX_DISPATCH_USE_IDS
+                ? { ...entry, useIds: entry.useIds.slice(-MAX_DISPATCH_USE_IDS) } : entry,
+            ]),
+          );
+        }
+      } catch { /* malformed historical telemetry cannot interfere with the claim write */ }
+      try {
+        const saved = writeJsonAtomicSync(ledgerPath, verdict.ledger);
+        if (saved.ok && redispatch) verdict.redispatch = redispatch;
       } catch {
         // Ledger persistence is best-effort. Failing to record must not turn an
         // allow into a deny — the next dispatch simply sees less history.
@@ -2640,6 +2699,11 @@ async function main() {
       const { emitEvent, sessionAttribution } = await import(
         pathToFileURL(path.join(PLUGIN_ROOT, 'scripts', 'lib', 'events.mjs')).href
       );
+      if (verdict.redispatch) {
+        try {
+          await emitEvent('orchestrator.agent.redispatched', verdict.redispatch, { repoRoot: sessionRoot });
+        } catch { /* preserve both the existing telemetry and the hook decision */ }
+      }
       await emitEvent(
         SCOPE_EVENT,
         { hook: HOOK_NAME, ...telemetry, ...sessionAttribution(sessionRoot) },

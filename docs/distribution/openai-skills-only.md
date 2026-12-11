@@ -120,7 +120,7 @@ Vier Skills funktionieren ohne Hooks und ohne fremde Dateien. eli5 tat das schon
 | deepen | Eine Datei, dazu eine mitgenommene Datei (siehe unten). Der Export schneidet die Abschnitte „Judge order“ und „Brief B — Deepen“ aus `skills/plan/prd-premortem-panel.md` und legt sie im Paket unter `references/prd-premortem-panel.md` im Ordner von deepen ab. In der exportierten `SKILL.md` zeigt der Verweis dorthin; die Quelle im Repo bleibt unverändert. Für `AskUserQuestion` gibt es zwei Ersatzwege: Antwortet ein Mensch, gibt deepen den Block mit nummerierten Optionen aus und wartet; antwortet niemand (Lead-geführt oder kopflos, #1976), führt deepen die Umschreibung aus und nennt das Original als verworfen (§ „Lead-guided runs“, im Skill selbst ausgeschrieben). |
 | debug | Zwei Dateien (`SKILL.md`, `soul.md`). Phase 0 sucht zuerst die Gate-Datei des Plugins unter `../_shared/bootstrap-gate.md`, aufgelöst vom Ordner der `SKILL.md` aus, nie vom Arbeitsverzeichnis des Projekts. Ist sie da, gilt das Gate wie bisher, ohne Ausnahme. Fehlt sie, läuft der Skill allein, und es gibt nichts zu bootstrappen. Testbefehl und Session-ID haben einen Ersatz (Testbefehl des Projekts, heutiges Datum). „Integration with wave-executor“ und „See Also“ sind als „Session Orchestrator only“ markiert. Die `description` ist jetzt `>-` statt `>` (gleicher Text, ohne Zeilenumbruch am Ende). |
 
-Die verbliebenen Treffer von deepen und debug, gelesen mit `rg -n` in der exportierten Kopie: deepen `auq` 2 sind Zeile 54 und der Ersatz in Zeile 55; `agent` 2 sind zwei Sätze, die Subagenten ausschließen oder an eine Zustimmung binden; `cred` 1 ist „tokens“ als Kostenart. debug `outside` 3 sind die beiden Nennungen der Gate-Datei in Phase 0 (bedingt) und `.claude/rules/…` unter „See Also (Session Orchestrator only)“; `node` 3 sind „Node version“ zweimal und `npm test --watch` im freiwilligen `/tmux-layout`-Hinweis; `glab` 1 ist „GitLab #562“ im selben Hinweis.
+Die verbliebenen Treffer von deepen und debug, gelesen mit `rg -n` in der exportierten Kopie: deepen `auq` 2 sind Zeile 54 und der Ersatz in Zeile 55; `agent` 2 sind zwei Sätze, die Subagenten ausschließen oder an eine Zustimmung binden; `cred` 1 ist „tokens“ als Kostenart. debug `outside` 3 sind die beiden Nennungen der Gate-Datei in Phase 0 (bedingt) und `.claude/rules/…` unter „See Also (Session Orchestrator only)“; `node` 3 sind „Node version“ zweimal und `npm test --watch` im freiwilligen `/tmux-layout`-Hinweis (seit #2285 als „Session Orchestrator only“ markiert); `glab` 0, der Verweis „GitLab #562“ in diesem Hinweis ist seit #2285 entfernt.
 
 ### Mitgenommene Dateien (`include`)
 
@@ -164,10 +164,47 @@ node scripts/export-openai-skills.mjs --check <dir|zip> --json
 - Zur Wurzel gehört eine `plugin.json` nach Agent Plugins 1.0.0. Version, Homepage, Lizenz und Repository kommen aus `package.json`, der Autor aus `.claude-plugin/plugin.json`, denn `package.json` hat kein `author`. Dazu kommen `skills/<name>/…` aus der Allowlist samt ihren angegebenen `include`-Dateien, sonst nichts.
 - Das ZIP ist deterministisch: Einträge sortiert, feste Zeitstempel (1980-01-01), DEFLATE über `node:zlib`, keine neue Abhängigkeit. Zwei Builds desselben Stands sind Byte für Byte gleich.
 - `--check` meldet jeden Verstoß einzeln: Hooks (Verzeichnis, Datei oder Eintrag im Manifest), MCP-Konfiguration, ungültiges Manifest nach Schema (ajv), fehlende oder zu lange Frontmatter, `session-orchestrator:<skill>` über 64 Zeichen, leerer Inhalt, Pfad außerhalb der Wurzel (`..`, absolut, Symlink), mehr als ein Wurzelverzeichnis, Dateien, die zu keinem Skill der Allowlist gehören.
+- `--check` braucht dieselben `--target`, `--name`, `--repo` und `--display-name` wie der Build. Es meldet fehlende Skills (keine `SKILL.md`) und beim Claude-Ziel Abweichungen im Manifest (`manifest-unexpected` nennt die abweichenden Schlüsselpfade, nie die Werte).
 - Seit dem Review vom 2026-11-06 meldet `--check` zusätzlich: Hooks und MCP-Dateien in jeder Groß- und Kleinschreibung, `hooks`/`mcpServers` auch tief im Manifest (`extensions`) und im Skill-Frontmatter, Nicht-`.md`-Dateien in Skill-Ordnern, mehrzeilige `description`, Frontmatter, die kein gültiges YAML ist oder doppelte Schlüssel, Anker oder Aliase enthält (`frontmatter-invalid`; die Frontmatter wird mit `yaml` geparst, nicht zeilenweise gelesen), Steuerzeichen und doppelte Namen im ZIP, abweichende Namen zwischen lokalem Header und Zentralverzeichnis, falsche CRC. Ein kaputtes ZIP ist ein Verstoß (Exit 1), kein Systemfehler.
 - Seit #1968 müssen die lokalen Einträge den Bereich vor dem Zentralverzeichnis lückenlos und ohne Überlappung füllen. Sonst könnte dort ein lokaler Eintrag liegen, den das Zentralverzeichnis nicht nennt (etwa `session-orchestrator/hooks/hooks.json`): `--check` sähe ihn nicht, ein Entpacker, der lokale Header der Reihe nach liest, würde ihn auspacken. Einträge mit Datendeskriptor (Bit 3, etwa aus `ditto` oder dem macOS-Archivprogramm) werden mitgezählt. Das Zentralverzeichnis muss direkt vor dem Endsatz enden; Bytes dazwischen sind ein Verstoß. ZIP64 wird ausdrücklich abgelehnt („ZIP64 is not supported“).
 - `--out` gilt relativ zum aktuellen Verzeichnis. Ein vorhandenes `<out>/session-orchestrator` oder `<out>/session-orchestrator.zip` wird nur ersetzt, wenn es ein früherer Export ist; sonst bricht der Build mit Exit 1 ab. Ein `--out`, das das Repo oder das Home-Verzeichnis selbst ist oder enthält, wird abgelehnt. Ein erkannter früherer Export gehört ganz dem Exporter: alles darin, auch eigene Dateien unter `skills/`, wird beim nächsten Build ersetzt. Scheitert das Einsetzen des neuen Exports, nachdem der alte schon beiseitegelegt wurde, stellt der Exporter den alten zurück (#1968).
 - Exit-Codes: 0 in Ordnung, 1 Verstöße, Ablehnung oder falsche Argumente, 2 Systemfehler.
+
+## Herstellerneutrales Paket: `--target agent-plugin` (#2421)
+
+```bash
+node scripts/export-openai-skills.mjs --target agent-plugin           # baut .orchestrator/tmp/agent-plugin/session-orchestrator/
+node scripts/export-openai-skills.mjs --target agent-plugin --check   # prüft den letzten Build
+```
+
+- Eine Plugin-Wurzel nach Agent Plugins 1.0.0 (agent-plugins.org): `plugin.json` ohne Hersteller-`extensions`, `mcp.json` mit dem entfernten Doku-Server (`streamable-http`, dieselben Bytes wie bei `--with-mcp`) und dieselben freigegebenen Skills. Kein Icon (1.0.0 hat kein Feld dafür), keine Hooks, keine Skripte.
+- Eine `mcp_config.json` an der Wurzel nennt denselben Server noch einmal in Antigravitys eigener Form (`serverUrl`). agy 1.5.22 liest `mcp.json` nur, solange sein Schalter `enable-agent-plugins-spec` an ist, sonst `mcp_config.json` (gemessen 2026-12-08). Die Datei entfällt, sobald der Schalter standardmäßig an ist.
+- Das ist eine bewusste Abweichung von Agent Plugins 1.0.0 § 8: Herstellerdateien gehören dort in ein Verzeichnis, das nach dem Namensraum des Herstellers benannt ist. agy liest `mcp_config.json` aber nur an der Wurzel. Das Paket ist also Agent Plugins 1.0.0 plus eine Antigravity-Datei an der Wurzel. Clients, die streng nach der Spezifikation prüfen, können sie melden.
+- MCP ist immer an: `--with-mcp` und `--repo` werden abgelehnt. `--zip` und `--check <dir|zip>` arbeiten wie beim openai-Ziel; eine Prüfung braucht dasselbe `--target`.
+- `--check` lehnt jede Manifest-`extensions` ab (`vendor-extension-present`), ebenso eine fehlende oder veränderte `mcp.json` oder `mcp_config.json` und jede Datei außerhalb der vier Einträge auf oberster Ebene, auch das Icon.
+- Das Standard-Ausgabeverzeichnis ist ein anderes als beim openai-Ziel; ein vorhandener openai-Export am selben Pfad wird nicht ersetzt (Exit 1).
+- Gemessen 2026-12-08 mit agy 1.5.22, isoliert (eigener HOME-Ordner, keine Installation): `agy plugin validate --strict` auf dieses Paket endet mit rc 0, erkennt die Agent-Plugins-Spezifikation, 4 Skills und 1 MCP-Server. In einem Client installiert und benutzt wurde es noch nicht.
+
+## Workflow-Paket für Antigravity: `--target agy-workflow` (#2425)
+
+```bash
+node scripts/export-openai-skills.mjs --target agy-workflow   # baut .orchestrator/tmp/agy-workflow/session-orchestrator/
+```
+
+Das Paket bringt den ganzen Ablauf von `/session` bis `/close` nach Antigravity (`agy`), nicht nur die vier eigenständigen Skills von `agent-plugin`. Der Exporter baut dafür zuerst die volle Claude-Ausgabe (`claude-full`, Laufzeit gebündelt) und formt sie dann um:
+
+- An der Wurzel liegen `plugin.json`, `mcp.json` und `mcp_config.json`, erzeugt von denselben Funktionen wie bei `agent-plugin`.
+- Agents: `tools` wird eine YAML-Liste. `model` wird auf agys Stufen abgebildet (`opus` → `pro`, `sonnet` → `flash`, `haiku` → `flash_lite`). Andere Werte fallen weg; der Agent lädt dann mit agys Standardmodell, und das Build-Ergebnis nennt ihn unter `agy.agent_models_dropped`.
+- Skills mit mehr als 24 000 Byte Körper kürzt agy beim Laden. Der Exporter teilt sie darum an `## `-Überschriften außerhalb von Codeblöcken. Der Rest liegt in `continued-1.md`, `continued-2.md` … im selben Skill-Ordner, damit relative Links gültig bleiben. Ein Abschnitt am Ende des gekürzten Körpers verweist auf diese Dateien. Ist ein einzelner Abschnitt zu groß, teilt der Exporter an `### `; reicht auch das nicht, bricht der Build mit Meldung ab. Die Teile ergeben zusammen den Originalkörper. Die Quell-SKILL.md und die Claude-Ausgabe bleiben unverändert.
+- Regeln: agy liest nur Dateien direkt unter `rules/`, und jede braucht einen `trigger`. `rules/_index.md` bekommt `trigger: manual`. Die Vorlagen in den Unterordnern werden in Fremd-Repos synchronisiert (siehe `rules/README.md`); sie bleiben unverändert und werden nicht geladen.
+- Commands werden Skills (`skills/session/`, `skills/templates-ack/`), denn agy-Plugins haben keine Commands. `go` und `close` sind schon Skills.
+- Keine Hook-Registrierung: `hooks/hooks.json` fehlt im Paket, die Hook-Skripte liegen nur als Laufzeitdateien bei. Damit fehlen in agy auch die Guards, etwa der Destructive-Command-Guard. Payload, Arbeitsverzeichnis und Plugin-Wurzel beim Hook-Lauf in agy sind ungemessen. Ein PreToolUse-Hook, der daran scheitert, könnte jeden Tool-Aufruf blockieren. Der Adapter gehört zu #2423.
+- Kein lokaler MCP-Server `session-orchestrator`: Er liest das Projekt aus dem Arbeitsverzeichnis, und mit welchem Arbeitsverzeichnis agy ihn startet, ist ungemessen. Nur der entfernte Doku-Server ist eingetragen.
+- `--check`, `--zip`, `--with-mcp`, `--name` und `--display-name` werden abgelehnt; `--repo` geht an den `claude-full`-Bau weiter.
+
+Gemessen am 2026-12-08 mit agy 1.5.22, isoliert über einen eigenen HOME-Ordner und `sandbox-exec` mit Schreibsperre auf den Konfigurationsordnern von agy und Claude Code. Das Paket hat 523 Dateien: 13 Skills sind geteilt (16 Fortsetzungsdateien), 14 Agents umgeformt, 0 Modellzeilen entfernt.
+
+`agy plugin validate --strict` endet mit rc 0. Gezählt werden 14 Agents, 57 Skills, 1 Regel, 1 MCP-Server und 0 Hooks, bei 0 Fehlern und 0 Warnungen. Zum Vergleich: Dieselbe volle Ausgabe mit nur dem `agent-plugin`-Manifest ergab 15 Fehler und 15 Warnungen. Ein Lauf von `/session` bis `/close` in agy steht noch aus (#2425).
 
 ## Lauf in einer sauberen Codex-Umgebung (2026-11-06)
 

@@ -103,10 +103,9 @@ const MAX_CRITERION_CHARS = 512;
  * Markdown-body limits for `## Mission` and `## Context Files` (#1857). The
  * body is operator-authored prompt material, so every value is bounded.
  *
- * MAX_MISSION_CHARS is 2000, not 600: the shipped `templates/personas/*.v1.md`
- * missions measure 398..1061 chars (2026-11-01, measured with parsePersonaBody;
- * 7 of 10 exceed 600), and a tighter cap would make loadCatalog reject the very
- * templates the plugin ships.
+ * The shipped `templates/personas/*.v1.md` missions measure 398..1061 chars
+ * (2026-11-30, measured with parsePersonaBody). A 600-char cap would make
+ * loadCatalog reject 8 of the 11 templates.
  */
 const MAX_MISSION_CHARS = 2000;
 const MAX_CONTEXT_FILES = 8;

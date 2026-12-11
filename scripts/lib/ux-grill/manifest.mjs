@@ -18,11 +18,15 @@
  *   ManifestError, DEFAULT_MANIFEST_PATH, DEFAULT_VIEWPORTS, LOOPBACK_HOSTS,
  *   parseManifest(), isLoopbackUrl(), assertLoopbackBaseUrl(), readEnvFile(),
  *   assertGuardedEnvsLoopback(), resolvePersonaCredentials(), manifestHash(),
- *   loadManifest(), buildBootstrapManifest(), writeBootstrapManifest(),
+ *   loadManifest(), loadEnvForBootstrap(), buildBootstrapManifest(), writeBootstrapManifest(),
  *   UX_GRILL_ARTEFACT_IGNORE
  */
 
-import { appendFileSync, readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import {
+  appendFileSync, closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import * as yaml from 'js-yaml';
 import { digestSha256 } from '../crypto-digest-utils.mjs';
@@ -225,19 +229,28 @@ export function assertLoopbackBaseUrl(frontmatter) {
  * live here.
  *
  * @param {string} absPath - absolute path of the env file
+ * @param {{private?: boolean, getuid?: (() => number)|null}} [opts] - `private`
+ *   demands a private file, checked on the OPENED descriptor (see
+ *   {@link readPrivateFile}); `getuid` is the owner seam (tests), defaulting to
+ *   `process.getuid`, which is absent on win32
  * @returns {Map<string,string>}
  * @throws {ManifestError} code `env-file-missing` — the message names only the
- *   BASENAME, never the absolute path (host paths must not reach CI logs).
+ *   BASENAME, never the absolute path (host paths must not reach CI logs);
+ *   `env-file-unsafe` when `private` is set and the file is not private.
  */
-export function readEnvFile(absPath) {
+export function readEnvFile(absPath, { private: requirePrivate = false, getuid = process.getuid } = {}) {
   if (typeof absPath !== 'string' || absPath.length === 0) {
     throw new ManifestError('env-file-missing', 'env-file path must be a non-empty string');
   }
   let raw;
-  try {
-    raw = readFileSync(absPath, 'utf8');
-  } catch {
-    throw new ManifestError('env-file-missing', `env-file ${path.basename(absPath)} not found`);
+  if (requirePrivate) {
+    raw = readPrivateFile(absPath, getuid);
+  } else {
+    try {
+      raw = readFileSync(absPath, 'utf8');
+    } catch {
+      throw new ManifestError('env-file-missing', `env-file ${path.basename(absPath)} not found`);
+    }
   }
 
   const map = new Map();
@@ -252,6 +265,52 @@ export function readEnvFile(absPath) {
     map.set(key, stripQuotes(withoutExport.slice(eq + 1).trim()));
   }
   return map;
+}
+
+/** Message for every private-file refusal: names the rule, never the path or a value. */
+const ENV_FILE_UNSAFE = 'env-file outside the repo must be a regular file owned by you with mode 0600';
+
+/**
+ * Read an env file that lives OUTSIDE the target repo (#2298), and only if it
+ * is private: a regular file (not a symlink), owned by the current user, with
+ * mode exactly 0600.
+ *
+ * Every check runs on the descriptor that is then read — `O_NOFOLLOW` makes a
+ * symlink in the last path component fail the open (ELOOP), and `fstat` on that
+ * same descriptor cannot be raced by swapping the path between check and read.
+ *
+ * BV-004 ceiling: without `process.getuid` (win32) there is no owner to
+ * compare and POSIX mode bits do not exist, so an out-of-repo env-file is
+ * refused there outright — Windows keeps the in-repo env-file only.
+ * Revisit-Trigger: a Windows operator needs an out-of-repo env-file; then
+ * check the file's ACL owner instead of the uid.
+ *
+ * @param {string} absPath
+ * @param {(() => number)|null|undefined} getuid
+ * @returns {string} the file text
+ * @throws {ManifestError} `env-file-missing` or `env-file-unsafe`
+ */
+function readPrivateFile(absPath, getuid) {
+  if (typeof getuid !== 'function') {
+    throw new ManifestError('env-file-unsafe', 'env-file outside the repo needs a POSIX owner check, unavailable on this platform');
+  }
+  let fd;
+  try {
+    // O_NONBLOCK: a FIFO would otherwise block the open before fstat can refuse it.
+    fd = openSync(absPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+  } catch (err) {
+    if (err?.code === 'ENOENT') throw new ManifestError('env-file-missing', `env-file ${path.basename(absPath)} not found`);
+    throw new ManifestError('env-file-unsafe', ENV_FILE_UNSAFE);
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== getuid() || (stat.mode & 0o777) !== 0o600) {
+      throw new ManifestError('env-file-unsafe', ENV_FILE_UNSAFE);
+    }
+    return readFileSync(fd, 'utf8');
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
@@ -380,11 +439,13 @@ export function manifestHash(text) {
  * @param {object} opts
  * @param {string} opts.repoRoot - absolute path of the target repo
  * @param {string} [opts.manifestPath] - repo-relative, defaults to {@link DEFAULT_MANIFEST_PATH}
+ * @param {(() => number)|null} [opts.getuid] - owner seam for an out-of-repo
+ *   env-file (tests); defaults to `process.getuid`
  * @returns {{frontmatter: object, body: string, envMap: Map<string,string>, manifestHash: string, path: string}}
  * @throws {ManifestError} `repo-root-invalid`, `manifest-missing`,
- *   `env-file-outside-repo`, or any code thrown by the steps above.
+ *   `env-file-outside-repo`, `env-file-unsafe`, or any code thrown by the steps above.
  */
-export function loadManifest({ repoRoot, manifestPath = DEFAULT_MANIFEST_PATH } = {}) {
+export function loadManifest({ repoRoot, manifestPath = DEFAULT_MANIFEST_PATH, getuid = process.getuid } = {}) {
   if (typeof repoRoot !== 'string' || repoRoot.length === 0) {
     throw new ManifestError('repo-root-invalid', 'repoRoot must be a non-empty string');
   }
@@ -401,12 +462,102 @@ export function loadManifest({ repoRoot, manifestPath = DEFAULT_MANIFEST_PATH } 
 
   const envFile = frontmatter['env-file'];
   const envMap = typeof envFile === 'string' && envFile.length > 0
-    ? readEnvFile(resolveInsideRepo(repoRoot, envFile))
+    ? loadEnvForBootstrap({ repoRoot, envFile, getuid })
     : new Map();
 
   assertGuardedEnvsLoopback(frontmatter, envMap);
 
   return { frontmatter, body, envMap, manifestHash: manifestHash(text), path: absolute };
+}
+
+/**
+ * Read the env file a bootstrap run names, before any manifest exists
+ * (SKILL.md § 0.2) — with EXACTLY the resolution and checks
+ * {@link loadManifest} applies: repo-relative and contained, or absolute /
+ * `~/` outside the repo and private (0600, own uid, no symlink).
+ *
+ * @param {object} opts
+ * @param {string} opts.repoRoot - absolute path of the target repo
+ * @param {string} opts.envFile - the env-file value the operator named
+ * @param {(() => number)|null} [opts.getuid] - owner seam (tests)
+ * @returns {Map<string,string>} VALUES — never print or serialise them
+ * @throws {ManifestError} `repo-root-invalid`, `env-file-missing`,
+ *   `env-file-outside-repo` or `env-file-unsafe`
+ */
+export function loadEnvForBootstrap({ repoRoot, envFile, getuid = process.getuid } = {}) {
+  if (typeof repoRoot !== 'string' || repoRoot.length === 0) {
+    throw new ManifestError('repo-root-invalid', 'repoRoot must be a non-empty string');
+  }
+  if (typeof envFile !== 'string' || envFile.length === 0) {
+    throw new ManifestError('env-file-missing', 'env-file path must be a non-empty string');
+  }
+  const { absPath, inRepo } = resolveEnvFile(repoRoot, envFile);
+  return readEnvFile(absPath, { private: !inRepo, getuid });
+}
+
+/**
+ * Resolve the manifest's `env-file` (#2298).
+ *
+ * Two homes are accepted:
+ * - repo-relative, contained by {@link resolveInsideRepo} — today's behaviour,
+ *   no extra file checks, so existing manifests and their 0644 files keep
+ *   working; the file must already be gitignored (bootstrap template);
+ * - absolute or `~/…` OUTSIDE the repo — the recommended home, because a file
+ *   in the work tree travels with every copy of it; it must be private
+ *   ({@link readPrivateFile}). An absolute path that lands inside the repo is
+ *   treated as in-repo.
+ *
+ * A RELATIVE path that walks out (`../../x.env`) stays `env-file-outside-repo`:
+ * leaving the repo has to be spelled out as an absolute path, never reached by
+ * traversal.
+ *
+ * "Inside" is decided twice and both must hold (#2327): lexically, and on the
+ * `realpath` of file and repo root whenever the file resolves (a missing file
+ * or dangling link keeps the lexical verdict). A path that is inside by name but whose
+ * file or a directory on the way is a symlink out of the repo counts as
+ * outside, so the private-file rule applies to it. A last-component symlink
+ * is then refused by that rule's `O_NOFOLLOW`, exactly like a directly named
+ * outside symlink — one rule for both spellings, no second read path. Only
+ * tightening: a lexically outside path never becomes in-repo.
+ *
+ * BV-004 ceiling: `realpath` and the read are two calls, so a link swapped in
+ * between on an in-repo path is read without the private check. That needs
+ * write access to the work tree, which already owns the in-repo env-file.
+ * Revisit-Trigger: the in-repo env-file gets its own private-file rule.
+ *
+ * @param {string} repoRoot
+ * @param {string} envFile - the manifest value
+ * @returns {{absPath: string, inRepo: boolean}}
+ * @throws {ManifestError} `env-file-outside-repo`
+ */
+function resolveEnvFile(repoRoot, envFile) {
+  const root = path.resolve(repoRoot);
+  const home = envFile === '~' || envFile.startsWith('~/') ? path.join(os.homedir(), envFile.slice(1)) : null;
+  const absPath = home === null && !path.isAbsolute(envFile)
+    ? resolveInsideRepo(root, envFile)
+    : path.resolve(home ?? envFile);
+  const realFile = realOrNull(absPath);
+  // An unresolvable file (missing, dangling link) keeps the lexical verdict:
+  // comparing its UNresolved path with the resolved root would make the answer
+  // depend on how the root is spelled (macOS `/var` → `/private/var`). Nothing
+  // exists to read, so the read reports `env-file-missing` either way.
+  const inRepo = isInside(root, absPath)
+    && (realFile === null || isInside(realOrNull(root) ?? root, realFile));
+  return { absPath, inRepo };
+}
+
+/** @returns {boolean} `child` is `root` or below it (lexical comparison). */
+function isInside(root, child) {
+  return child === root || child.startsWith(root + path.sep);
+}
+
+/** @returns {string|null} the `realpath` of `p`, or `null` when it cannot be resolved. */
+function realOrNull(p) {
+  try {
+    return realpathSync(p);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -469,7 +620,8 @@ function titlePatternFor(title) {
  * @param {object} opts
  * @param {string} opts.baseUrl - must be loopback
  * @param {string} [opts.build] - `'dev'` (default) or `'prod'`
- * @param {string} [opts.envFile] - filename relative to the target repo root
+ * @param {string} [opts.envFile] - repo-relative (gitignored) filename, or an
+ *   absolute / `~/` path outside the repo to a private 0600 file (recommended, #2298)
  * @param {string} [opts.loginEnvEmail] - env NAME, never a value
  * @param {string} [opts.loginEnvPassword] - env NAME, never a value
  * @param {string} [opts.personaName] - defaults to `'operator'`
@@ -528,8 +680,10 @@ export function buildBootstrapManifest({
     'persona `goal`, `guarded-url-envs` (env NAMES of every endpoint the app',
     'talks to), `seed-command`, and at least one entry under `journeys`.',
     '',
-    'Credentials are env NAMES only — the values belong in the gitignored file',
-    'named by `env-file`, never in this file.',
+    'Credentials are env NAMES only — the values belong in the file named by',
+    '`env-file`, never in this file. Prefer a path outside the repo',
+    '(`env-file: ~/.config/<app>/ux.env`, owned by you, `chmod 600`): a file in',
+    'the work tree travels with every copy of it.',
     ...(typeof notes === 'string' && notes.length > 0 ? ['', notes] : []),
     '',
   ].join('\n');

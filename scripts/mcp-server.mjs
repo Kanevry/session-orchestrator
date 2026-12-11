@@ -18,16 +18,26 @@ function packageVersion() {
   }
 }
 const SERVER_INFO = { name: 'session-orchestrator', version: packageVersion() };
+/** Protocol revisions this server speaks, newest first (lifecycle: echo a supported request, else the newest). */
+export const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+// Both tools only read files and run `git rev-parse`. No outputSchema: their
+// results are free text (raw config body, JSONL lines plus a prose summary),
+// not a stable JSON object, so there is no structuredContent to declare.
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const TOOLS = [
   {
     name: 'session_config',
+    title: 'Read Session Config',
     description: 'Reads Session Config section from the project instruction file (CLAUDE.md or AGENTS.md alias)',
     inputSchema: { type: 'object', properties: {}, required: [] },
+    annotations: READ_ONLY,
   },
   {
     name: 'session_metrics',
+    title: 'Read session metrics',
     description: 'Reads the last 5 MEASURED session metrics entries from .orchestrator/metrics/sessions.jsonl (unmeasured records excluded)',
     inputSchema: { type: 'object', properties: {}, required: [] },
+    annotations: READ_ONLY,
   },
 ];
 const textContent = (text) => ({ content: [{ type: 'text', text }] });
@@ -119,25 +129,44 @@ export function readSessionMetrics(root) {
 }
 
 /** Handle one JSON-RPC line. null means a notification or blank line, not a reply. */
-export function handleLine(line, { cwd = process.cwd(), resolveRoot = resolveProjectRoot } = {}) {
+export function handleLine(line, options = {}) {
   if (!line.trim()) return null;
   let request;
   try { request = JSON.parse(line); } catch { return errorResponse(null, -32700, 'Parse error'); }
+  // MCP 2025-03-26 basic: implementations MUST support receiving JSON-RPC
+  // batches. Accepted under every revision (2025-06-18 removed batching, but
+  // nothing there obliges a refusal). An empty array stays one Invalid Request.
+  // BV-004 ceiling: handled statelessly, so not gated on the negotiated version.
+  // Revisit-Trigger: a future revision that requires rejecting batches.
+  if (Array.isArray(request) && request.length) {
+    const replies = request.map((message) => handleMessage(message, options)).filter(Boolean);
+    return replies.length ? replies : null;
+  }
+  return handleMessage(request, options);
+}
+
+function handleMessage(request, { cwd = process.cwd(), resolveRoot = resolveProjectRoot } = {}) {
   if (!request || typeof request !== 'object' || Array.isArray(request)) {
     return errorResponse(null, -32600, 'Invalid Request');
   }
   const hasId = Object.hasOwn(request, 'id');
-  const validId = typeof request.id === 'string' || typeof request.id === 'number';
+  const validId = typeof request.id === 'string' || Number.isInteger(request.id);
   const id = hasId && validId ? request.id : null;
   if (request.jsonrpc !== '2.0' || typeof request.method !== 'string' || (hasId && !validId)) {
     return errorResponse(id, -32600, 'Invalid Request');
   }
-  if (!hasId || request.method.startsWith('notifications/')) return null;
+  if (!hasId) return null;
+  if (request.method.startsWith('notifications/')) return errorResponse(id, -32600, 'Invalid Request');
   let result;
   switch (request.method) {
-    case 'initialize':
-      result = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: SERVER_INFO };
+    case 'initialize': {
+      const requested = request.params?.protocolVersion;
+      result = {
+        protocolVersion: PROTOCOL_VERSIONS.includes(requested) ? requested : PROTOCOL_VERSIONS[0],
+        capabilities: { tools: {} }, serverInfo: SERVER_INFO,
+      };
       break;
+    }
     case 'ping':
       // basic/utilities/ping: the receiver MUST answer with an empty result (#2272).
       result = {};

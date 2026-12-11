@@ -5,7 +5,6 @@ metadata:
   user-invocable: "true"
   argument-hint: "[--kind skill|agent|command] [--window-days N]"
   model: inherit
-  color: amber
 ---
 
 # sunset-review

@@ -16,7 +16,10 @@ Write a session-scoped acknowledgement entry to the policy's `acknowledgement_fi
 Run the following node snippet to write the acknowledgement:
 
 The acknowledgement requires proof from the nearest ancestor whose process name
-(basename of `comm`) is `claude`: its `~/.claude/sessions/<pid>.json` must supply a valid `sessionId`.
+(basename of `comm`) is `claude`. Its Claude session registry entry `<pid>.json`
+must supply a valid `sessionId`. The registry path rule uses
+`<CLAUDE_CONFIG_DIR>/sessions/` when `CLAUDE_CONFIG_DIR` is absolute after
+trimming whitespace, and `~/.claude/sessions/` otherwise.
 Only parent PID and process name are measured, with at most 64 processes and no
 cycles. Nonempty native environment IDs must agree with that invocation.
 Missing process/session evidence refuses the acknowledgement, including on

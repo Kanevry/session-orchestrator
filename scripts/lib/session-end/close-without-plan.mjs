@@ -96,18 +96,18 @@ async function readOwnRegistryStart(rawId) {
 }
 
 /**
- * True when the file at `filePath` was last modified at or after `sinceIso`
- * (#1790 legacy evidence); false when it is unreadable.
+ * Whether the file was last modified at or after `sinceIso`
+ * (#1790 legacy evidence), or null when it is unreadable.
  *
  * @param {string} filePath
  * @param {string} sinceIso
- * @returns {boolean}
+ * @returns {boolean|null}
  */
 function misplacedWrittenSince(filePath, sinceIso) {
   try {
     return fs.statSync(filePath).mtimeMs >= Date.parse(sinceIso);
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -120,18 +120,23 @@ function misplacedWrittenSince(filePath, sinceIso) {
  * @param {{ verdict: string, reason?: string,
  *   misplacedState?: { path: string, ownership: string } }} opts.precheck  result of
  *   `classifyCloseState`
+ * @param {boolean} [opts.requireOlderLegacyPlan=false]  require evidence that a
+ *   legacy misplaced plan predates this session
  * @param {object} [opts.env=process.env]  injectable for tests
  * @param {() => Date} [opts.now]  injectable clock
  * @returns {Promise<{ written: boolean, verified?: boolean, reason?: string,
  *   session_id?: string, raw_session_id?: string, path?: string, misplaced_path?: string }>}
  *   `written: false` always carries a `reason`: `no-native-id`,
- *   `hand-off-verdict`, `misplaced-plan` (with `path`; own, or legacy written since this
- *   session started), `ledger-unreadable`, `ledger-root-unresolved`,
+ *   `hand-off-verdict`, `misplaced-plan` (with `path`; own, legacy written since this
+ *   session started, or legacy with unknown age when evidence is required),
+ *   `ledger-unreadable`, `ledger-root-unresolved`,
  *   `already-recorded`, `marker-exists`, `marker-failed`, `invalid-record`,
  *   `append-failed`. `written: true` carries `misplaced_path` when a non-own plan
  *   sat under `.orchestrator/STATE.md`.
  */
-export async function recordCloseWithoutPlan({ repoRoot, precheck, env = process.env, now = () => new Date() } = {}) {
+export async function recordCloseWithoutPlan({
+  repoRoot, precheck, requireOlderLegacyPlan = false, env = process.env, now = () => new Date(),
+} = {}) {
   const rawId = readProcessLocalSessionIds({ env })[0] ?? null;
   if (!rawId) return { written: false, reason: 'no-native-id' };
   const refuse = (reason) => ({ written: false, reason, raw_session_id: rawId });
@@ -145,11 +150,13 @@ export async function recordCloseWithoutPlan({ repoRoot, precheck, env = process
   // empty native-id list, which already returned `no-native-id`.)
   const misplaced = precheck?.misplacedState;
   let own = null;
+  let startedAt;
   if (misplaced?.ownership === 'own') return { ...refuse('misplaced-plan'), path: misplaced.path };
   if (misplaced?.ownership === 'legacy') {
     own = readOwnEvents(repoRoot, rawId);
-    const startedAtEvidence = own.startedAt ?? await readOwnRegistryStart(rawId);
-    if (startedAtEvidence !== null && misplacedWrittenSince(misplaced.path, startedAtEvidence)) {
+    startedAt = own.startedAt ?? await readOwnRegistryStart(rawId);
+    const writtenSince = startedAt === null ? null : misplacedWrittenSince(misplaced.path, startedAt);
+    if (writtenSince === true || (requireOlderLegacyPlan && writtenSince === null)) {
       return { ...refuse('misplaced-plan'), path: misplaced.path };
     }
   }
@@ -176,7 +183,7 @@ export async function recordCloseWithoutPlan({ repoRoot, precheck, env = process
   if (fs.existsSync(markerPath)) return refuse('marker-exists');
 
   own ??= readOwnEvents(repoRoot, rawId);
-  const startedAt = own.startedAt ?? await readOwnRegistryStart(rawId);
+  if (startedAt === undefined) startedAt = own.startedAt ?? await readOwnRegistryStart(rawId);
   const nowIso = now().toISOString();
   // Same naming as the abandoned backfill: the own semantic label when it is
   // not already a key in the ledger, otherwise the raw id (label kept beside).

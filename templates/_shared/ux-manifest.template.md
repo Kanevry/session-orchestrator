@@ -13,9 +13,16 @@ base-url: http://127.0.0.1:3100
 # so target-size findings from it are marked `provisional: true`.
 build: dev
 
-# Filename (relative to the target repo root) of the GITIGNORED env file that
-# holds the VALUES for every env NAME named below. Omit it if no run needs
-# credentials or guarded endpoints.
+# The env file that holds the VALUES for every env NAME named below. Omit it
+# if no run needs credentials or guarded endpoints. Two forms:
+#   - an absolute or `~/` path OUTSIDE the repo (recommended — a file in the
+#     work tree travels with every copy of it): must be a regular file owned
+#     by you with mode 0600 (`chmod 600`), else `env-file-unsafe`; refused on
+#     Windows;
+#   - a filename relative to the repo root of a GITIGNORED file. If it, or a
+#     directory on its path, is a symlink out of the repo, the outside rule
+#     applies; a symlinked file itself is then refused — name the target by
+#     its absolute path instead.
 env-file: .env.e2e.local
 
 # Env NAMES whose values must point at loopback. Use this for every endpoint
@@ -63,9 +70,13 @@ login-command:
 # successful route open / journey start open, before measurement / journey steps.
 # Choose app-specific readiness; networkidle alone may leave a skeleton visible.
 # Every command has a 120-second limit; failure skips with `measure-failed`.
+# A run with credentials (a `login-command`, or a `${LOGIN_*}` step) refuses
+# `wait --fn <js>` anywhere with `step-fn-with-credentials` (#2332): page script
+# could read a typed value and send it away. Wait for an element to go away
+# with `--state hidden` instead.
 wait:
   - wait --load networkidle
-  - wait --fn "!document.querySelector('[data-slot=skeleton]')"
+  - wait "[data-slot=skeleton]" --state hidden
 
 # Routes to measure. `title-pattern` is a regular expression matched against
 # the page title. `frame` is optional and only used by the Pencil coverage
@@ -99,12 +110,17 @@ routes:
 # "anything the CLI accepts" — whoever can commit this file can drive the
 # BROWSER, not the host.
 #
-# An `open` step must resolve to the same origin as `base-url`, else
-# `step-open-off-origin`. A step may not carry `--session`: the run owns its
+# Every location of an `open` step must be an absolute URL or a `/`-rooted
+# path on the same origin as `base-url` (a path is resolved against
+# `base-url` before it runs), else `step-open-off-origin`. Options
+# are a positive list: only `find --name`/`--exact` and `wait --url`/`--load`/
+# `--text`/`--fn` (not in a run with credentials)/`--state <selector state>`; any other `-` token aborts with
+# `step-option-not-allowed`. A step may not carry `--session`: the run owns its
 # session, and a step that retargets it aborts with `step-session-override`.
 # Login lines use the same splitStepLine/assertStepArgv allowlist before session
 # creation, then again before and after credential substitution; no shell is
-# involved. Login takes no screenshots; a failed first login open aborts as
+# involved. A step with a substituted `${LOGIN_*}` value reaches agent-browser
+# as a one-item `batch` on stdin, never as argv (readable via `ps`, #2298). Login takes no screenshots; a failed first login open aborts as
 # `base-url-unreachable`, other command/success failures abort as `login-failed`
 # with a secret-free message. The browser closes in finally; login repeats each run.
 #
@@ -159,9 +175,12 @@ parsed — use them for context the fields cannot carry.
 (`login-env-email`, `login-env-password`, `guarded-url-envs`); their values are
 read at run time from the gitignored file named by `env-file`. A value pasted
 here is a secret in a tracked file, and the run itself will never print one:
-guarded-env and persona errors name the variable, never its content. `env-file`
-must resolve INSIDE the repo (`env-file-outside-repo` otherwise) — it names a
-file of this repo, never a host-wide secrets file.
+guarded-env and persona errors name the variable, never its content. A
+RELATIVE `env-file` must resolve inside the repo (`env-file-outside-repo`
+otherwise — no `../` traversal); a file outside the repo is named by an
+absolute or `~/` path and must be private (owned by you, mode 0600,
+`env-file-unsafe` otherwise). A relative `env-file` that is a symlink out of
+the repo, or sits under a directory that is, is judged as outside.
 
 **Run artefacts can carry a credential even though findings cannot.** Three
 classes: journey step screenshots (one is taken after EVERY step, including the

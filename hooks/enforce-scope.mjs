@@ -339,12 +339,13 @@ async function main() {
     if (verdict === 'foreign') {
       // Observability only, and deliberately NOT emitWarn: this branch is hit on
       // every single Edit of the non-owning session, so a stderr line per write
-      // would be noise the operator learns to ignore. One event per decision
-      // point, awaited before emitAllow() — emitAllow() calls process.exit(),
-      // which would discard a pending append.
+      // would be noise the operator learns to ignore. One event per (hook,
+      // manifest state, own session) — not per write (#2441: 79 % of a ledger
+      // from one dead session's manifest) — awaited before emitAllow(), which
+      // calls process.exit() and would discard a pending append.
       try {
-        const { emitEvent } = await import('../scripts/lib/events.mjs');
-        await emitEvent(
+        const { emitEventOnce } = await import('../scripts/lib/events.mjs');
+        await emitEventOnce(
           'orchestrator.scope.foreign_session_ignored',
           {
             hook: HOOK_NAME,
@@ -354,7 +355,11 @@ async function main() {
             wave: scope.wave,
             file_path: filePath,
           },
-          { repoRoot: manifestRoot },
+          {
+            repoRoot: manifestRoot,
+            onceKey: `${HOOK_NAME}|${scopePath}|${JSON.stringify([...ownIds].sort())}`,
+            onceFile: scopePath,
+          },
         );
       } catch { /* observability is best-effort — never blocks the decision */ }
       return emitAllow();

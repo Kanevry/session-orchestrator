@@ -91,7 +91,7 @@
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.22.0</span></span></a>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.23.0</span></span></a>
     <nav class="nav" aria-label="Main">
       <a href="/guide#how-it-works">How it works</a>
       <a href="/commands" aria-current="page">Commands</a>
@@ -244,7 +244,7 @@
       <dt>Needs</dt><dd>/bootstrap done. <code>/plan new</code> uses <code>plan-baseline-path</code> when configured, else the bundled templates; <code>feature</code> and <code>retro</code> never need it.</dd>
       <dt>Which</dt><dd>Only an idea: <code>/brainstorm</code>. Scope known: <code>/plan feature</code>. Exactly clear: <code>/session feature</code>. The PRD lands in <code>docs/prd/</code> by default (<code>plan-prd-location</code>).</dd>
       <dt>Example</dt><dd>Type <code>/plan feature</code>. Answer the first question (what to build) with your task, for example &ldquo;Add CSV export to the invoice list&rdquo;. The PRD is written to <code>docs/prd/YYYY-MM-DD-&lt;feature-name&gt;.md</code>.</dd>
-      <dt>Then</dt><dd>Optionally <code>/grill</code> the PRD, then <code>/session feature</code> to build it.</dd>
+      <dt>Then</dt><dd>Optionally <code>/grill</code> the PRD, then <code>/session feature</code> to build it. To keep working until the criteria pass, <code>/plan</code> turns them into an acceptance contract you approve with the PRD and prints a <code>/goal</code> line for it.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/plan/SKILL.md">Source: skills/plan/SKILL.md</a></p>
     </article>

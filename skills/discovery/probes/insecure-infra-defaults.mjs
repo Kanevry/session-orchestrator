@@ -45,7 +45,7 @@
  * Output: {findings[], metrics, duration_ms, [skipped_reason]}. Never throws.
  */
 
-import { execFile } from '../../../scripts/lib/native-command.mjs';
+import { execFile, resolveGitBash } from '../../../scripts/lib/native-command.mjs';
 import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -151,9 +151,13 @@ function relativizeFile(value, repoRoot) {
  * repo would run. PYTHONSAFEPATH=1 (Python ≥3.11) drops that entry as defence in depth.
  */
 function defaultRunScript(scriptPath, repoRoot, { timeoutMs, cwd }) {
+  // A bare `bash` resolves to the WSL launcher in System32 on native Windows,
+  // which cannot run a Windows script path (#1743); Git Bash or nothing.
+  let bash;
+  try { bash = resolveGitBash(); } catch { return Promise.resolve({ exitCode: null, stdout: '', failure: 'spawn-error' }); }
   return new Promise((resolve) => {
     execFile(
-      'bash',
+      bash,
       [scriptPath, '--json', repoRoot],
       {
         cwd,

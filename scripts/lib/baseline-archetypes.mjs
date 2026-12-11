@@ -1,7 +1,7 @@
 /** Offline consumer of a configured baseline's reduced archetype export.
  * Lookup is read-only; command strings are documentation, never shell input.
  */
-import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { readConfigFile } from './config/io.mjs';
@@ -21,9 +21,12 @@ const object = (value) => value !== null && typeof value === 'object' && !Array.
 
 /** `message` must never interpolate a baseline root or any other host path. */
 export class BaselineContractError extends Error {
-  constructor(reason, message = `Baseline archetype lookup failed (${reason}).`) { super(message); this.name = 'BaselineContractError'; this.reason = reason; }
+  constructor(reason, message = `Baseline archetype lookup failed (${reason}).`, next) {
+    super(message); this.name = 'BaselineContractError'; this.reason = reason;
+    if (next) this.next = next;
+  }
 }
-function fail(reason = 'invalid-contract', message) { throw new BaselineContractError(reason, message); }
+function fail(reason = 'invalid-contract', message, next) { throw new BaselineContractError(reason, message, next); }
 function check(condition) { if (!condition) fail(); }
 function shape(value, required, optional = []) {
   check(object(value) && required.every((key) => Object.hasOwn(value, key)) && Object.keys(value).every((key) => [...required, ...optional].includes(key)));
@@ -264,18 +267,40 @@ export async function loadBaselineArchetypes(options = {}) {
   }
 }
 
-function sourceFiles(root) {
+// The one link the baseline renderer writes (projects-baseline #1010, #2308):
+// top-level CLAUDE.md whose literal target is AGENTS.md, a regular file.
+const INSTRUCTION_ALIAS = Object.freeze({ name: 'CLAUDE.md', target: 'AGENTS.md' });
+function isInstructionAlias(root, name) {
+  if (name !== INSTRUCTION_ALIAS.name) return false;
+  try {
+    return readlinkSync(path.join(root, name)) === INSTRUCTION_ALIAS.target
+      && lstatSync(path.join(root, INSTRUCTION_ALIAS.target)).isFile();
+  } catch { return false; }
+}
+const SAFE_NAME = /^[A-Za-z0-9_.@/{}[\]()-]{1,256}$/;
+function unsafeSourceNext(name) {
+  const shown = SAFE_NAME.test(name) ? name : 'a rendered file';
+  return `${shown} is a symlink or special file; only a top-level CLAUDE.md -> AGENTS.md link is accepted. Check the baseline template or renderer output.`;
+}
+
+/** List regular files below `root`. With `links`, the instruction alias is
+ * collected there instead of being refused; every other link stays unsafe. */
+function sourceFiles(root, links) {
   const files = [];
   let entries = 0;
   function visit(relativePath, depth) {
     if (depth > 16) fail('unsafe-source');
     for (const entry of readdirSync(path.join(root, relativePath), { withFileTypes: true })) {
-      if (++entries > 20000 || entry.isSymbolicLink()) fail('unsafe-source');
+      if (++entries > 20000) fail('unsafe-source');
       const name = relativePath ? `${relativePath}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) {
+        if (links && isInstructionAlias(root, name)) { links.push(name); continue; }
+        fail('unsafe-source', undefined, unsafeSourceNext(name));
+      }
       relative(name);
       if (entry.isDirectory()) visit(name, depth + 1);
       else if (entry.isFile()) files.push(name);
-      else fail('unsafe-source');
+      else fail('unsafe-source', undefined, unsafeSourceNext(name));
     }
   }
   visit('', 0);
@@ -307,17 +332,43 @@ function destinationState(repoRoot, target) {
   }
   return { to: current, exists };
 }
-function applyCopies(plan) {
-  const created = []; const preserved = [];
+// Plan the alias like a file: absent → link, an identical link or an owner
+// file → preserved, any other link or a directory → unsafe-destination.
+function aliasPlan(staging, repoRoot) {
+  const { name, target } = INSTRUCTION_ALIAS;
+  const to = path.join(repoRoot, name);
+  let exists = false;
+  try {
+    const stat = lstatSync(to);
+    if (stat.isSymbolicLink() ? readlinkSync(to) !== target : !stat.isFile()) fail('unsafe-destination');
+    exists = true;
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  return { from: baselineSourcePath(staging, target), target: name, to, exists, link: target };
+}
+function applyCopies(plan, { symlink = symlinkSync } = {}) {
+  const created = []; const preserved = []; const aliasCopies = [];
   try {
     for (const item of plan) {
       if (item.exists) { preserved.push(item.target); continue; }
       mkdirSync(path.dirname(item.to), { recursive: true });
-      copyFileSync(item.from, item.to, constants.COPYFILE_EXCL);
+      if (item.link) {
+        // Ceiling (BV-004): a destination that refuses links (EPERM, ENOTSUP),
+        // e.g. a repository on a filesystem without symlinks while staging in
+        // tmpdir has them, gets a one-time copy of the staged AGENTS.md that
+        // does not follow later edits, reported as `aliasCopies`. A host where
+        // the renderer's own symlinkSync fails (Windows without link rights)
+        // stops earlier at render-failed; the renderer has no fallback (2026-11-29).
+        // Revisit when a bootstrap reports aliasCopies or the renderer changes.
+        try { symlink(item.link, item.to); } catch (error) {
+          if (error?.code !== 'EPERM' && error?.code !== 'ENOTSUP') throw error;
+          copyFileSync(item.from, item.to, constants.COPYFILE_EXCL);
+          aliasCopies.push(item.target);
+        }
+      } else copyFileSync(item.from, item.to, constants.COPYFILE_EXCL);
       created.push(item.target);
     }
-  } catch { return { status: 'error', reason: 'copy-failed', created, preserved }; }
-  return { status: 'applied', created, preserved };
+  } catch { return { status: 'error', reason: 'copy-failed', created, preserved, ...(aliasCopies.length && { aliasCopies }) }; }
+  return { status: 'applied', created, preserved, ...(aliasCopies.length && { aliasCopies }) };
 }
 function applyFailure(error) {
   const contract = error instanceof BaselineContractError;
@@ -364,6 +415,7 @@ function normalizeStagedCommands(staging, selected, files) {
 
 /** Explicit bootstrap action: stage the canonical local renderer, then add only
  * missing non-rule files. Lookup never calls this function. No Git/install/API.
+ * `options.symlink` (default `fs.symlinkSync`) is a test seam for the alias link.
  */
 export async function scaffoldBaselineArchetype(options = {}) {
   let staging;
@@ -389,13 +441,25 @@ export async function scaffoldBaselineArchetype(options = {}) {
       cwd: root, encoding: 'utf8', shell: false, timeout: 30000, maxBuffer: MAX_BYTES, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'],
     });
     if (result.error || result.status !== 0) fail('render-failed');
-    const files = sourceFiles(staging).filter((name) => !name.startsWith('.claude/rules/') && !name.startsWith('.git/') && !name.startsWith('.orchestrator/'));
+    const links = [];
+    const files = sourceFiles(staging, links).filter((name) => !name.startsWith('.claude/rules/') && !name.startsWith('.git/') && !name.startsWith('.orchestrator/'));
     if (files.some((name) => name.endsWith('.template'))) fail('incomplete-render');
     // A declared CI requirement remains archetype-owned, regardless of tier.
     if (selected.ci.required && !files.some((name) => name === '.gitlab-ci.yml' || name.startsWith('.github/workflows/'))) fail('incomplete-render');
+    // The alias is never in `files`, so normalization writes AGENTS.md only.
     const unavailableGates = normalizeStagedCommands(staging, selected, files);
-    return { ...applyCopies(copyPlan(staging, repoRoot, files.map((name) => ({ source: name, target: name })))), unavailableGates };
-  } catch (error) { return applyFailure(error); }
+    const plan = copyPlan(staging, repoRoot, files.map((name) => ({ source: name, target: name })));
+    // The alias belongs to the AGENTS.md this run creates. Beside a preserved
+    // owner AGENTS.md it is dropped (no link, no copy), so bootstrap's own
+    // CLAUDE.md step runs as before and never appends to the owner's file.
+    const agentsCreated = plan.some((item) => item.target === INSTRUCTION_ALIAS.target && !item.exists);
+    // The link comes after its target: a failed copy leaves no dangling link.
+    if (agentsCreated) plan.push(...links.map(() => aliasPlan(staging, repoRoot)));
+    return { ...applyCopies(plan, { symlink: options.symlink }), unavailableGates };
+  } catch (error) {
+    const failure = applyFailure(error);
+    return error instanceof BaselineContractError && error.next ? { ...failure, next: error.next } : failure;
+  }
   finally { if (staging) rmSync(staging, { recursive: true, force: true }); }
 }
 

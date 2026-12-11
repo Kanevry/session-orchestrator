@@ -856,7 +856,7 @@ function selectPreferredRemote(remotes, vcs) {
  * @param {GitRemote} remote
  * @returns {{ family: 'gitlab'|'github', via: 'host-match'|'remote-name' }|null}
  */
-function classifyRemoteFamily(remote) {
+export function classifyRemoteFamily(remote) {
   const host = extractHostname(remote.url);
   if (host !== null) {
     if (host === 'github.com' || host.startsWith('github.')) return { family: 'github', via: 'host-match' };

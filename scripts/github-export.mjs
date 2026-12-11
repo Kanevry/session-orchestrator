@@ -111,6 +111,13 @@ if (result.stats) {
   console.error(
     `github-export: source files ${s.sourceFiles}, excluded ${s.excludedFiles}, snapshot files ${s.snapshotFiles}, changed vs parent ${s.changedVsParent}`,
   );
+  // Own line, so the stats line above keeps its shape; a measurement, not a gate (#2232).
+  const c = s.codeCitations;
+  console.error(
+    c
+      ? `github-export: code-path citations into removed paths — excluded ${c.excluded}, not included ${c.notIncluded} (measurement, not a gate)`
+      : 'github-export: code-path citations into removed paths — not measurable',
+  );
 }
 for (const line of result.findings ?? []) console.error(line);
 for (const line of result.warnings ?? []) {

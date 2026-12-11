@@ -197,17 +197,20 @@ function killGroup(child) {
  * that reason. `timeoutMs` is one deadline per shot: the rerun gets only what
  * the rejected attempt left, and a failed rerun keeps the first error.
  *
+ * `now` is the clock the deadline is read from; tests inject it so the rerun
+ * budget does not depend on host load (#2065 point 4).
+ *
  * @returns {Promise<{ ok: true, critique: object, role_fallback?: string } | { ok: false, error: string }>}
  */
-export async function runCritique({ command, image, viewport, context = null, value = null, role = null, timeoutMs = DEFAULT_CRITIQUE_TIMEOUT_MS }) {
+export async function runCritique({ command, image, viewport, context = null, value = null, role = null, timeoutMs = DEFAULT_CRITIQUE_TIMEOUT_MS, now = Date.now }) {
   if (!VIEWPORT.test(String(viewport))) return { ok: false, error: `invalid viewport "${viewport}" (want WxH)` };
   if (!existsSync(image)) return { ok: false, error: `screenshot not found: ${image}` };
   if (role !== null && !CRITIQUE_ROLES.includes(role)) return { ok: false, error: `invalid role "${role}" (want ${CRITIQUE_ROLES.join('|')})` };
-  const deadline = Date.now() + timeoutMs;
+  const deadline = now() + timeoutMs;
   const plain = ({ roleRejected: _, ...rest }) => rest;
   const first = await critiqueOnce({ command, image, viewport, context, value, role, timeoutMs });
   if (role === null || first.ok || !first.roleRejected) return plain(first);
-  const remaining = deadline - Date.now();
+  const remaining = deadline - now();
   if (remaining <= 0) return { ok: false, error: `${first.error}; no time left to rerun without --role` };
   const retry = plain(await critiqueOnce({ command, image, viewport, context, value, role: null, timeoutMs: remaining }));
   return retry.ok

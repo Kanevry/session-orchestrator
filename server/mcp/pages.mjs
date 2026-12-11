@@ -65,7 +65,7 @@ ${body}
 
 const privacyHtml = (o) => page(
   'Privacy policy',
-  '2026-11-23',
+  '2026-11-25',
   `
 <h2>Who is responsible</h2>
 <p>${controllerHtml(o)}</p>
@@ -88,7 +88,7 @@ const privacyHtml = (o) => page(
   <li><strong>No access log.</strong> The server keeps no log of requests, inputs or IP addresses, and the proxy in front of it keeps no access log for this service. If the server cannot be reached or a response is cut off, the proxy writes a technical error line with time, status and at most the request path, without input and without IP address.</li>
   <li><strong>Requests that are not for this service.</strong> A request that carries a host name the proxy does not serve, for example a mistyped one, never reaches the server. The proxy records it in its general log with the IP address, as it does for any stray request, and that log is overwritten within a few days.</li>
   <li><strong>Rate limiting.</strong> To stop abuse, the server keeps a count of requests per IP address in memory for at most 60 seconds. The count is never written to disk.</li>
-  <li><strong>Counters.</strong> The server counts how often each tool was called and which HTTP status codes it returned. These numbers contain no input and no address and are reset at every restart.</li>
+  <li><strong>Counters.</strong> The server counts how often each tool was called and which HTTP status codes it returned. It also counts whether a request carried an Origin header and whether that origin was on its list of allowed origins, without storing the origin itself. These numbers contain no input and no address and are reset at every restart.</li>
 </ul>
 <p>The purpose is to answer the request and to keep the service running safely. The legal basis is Art. 6(1)(f) GDPR, our legitimate interest in operating a stable service.</p>
 

@@ -307,11 +307,12 @@ async function main() {
     if (verdict === 'foreign') {
       // Observability only, and deliberately NOT emitWarn: this branch is hit on
       // every Bash call of the non-owning session, so a stderr line per call
-      // would be noise. Awaited before the allow — flushNotices() exits the
+      // would be noise. Once per (hook, manifest state, own session), not per
+      // call (#2441). Awaited before the allow — flushNotices() exits the
       // process, which would discard a pending append.
       try {
-        const { emitEvent } = await import('../scripts/lib/events.mjs');
-        await emitEvent(
+        const { emitEventOnce } = await import('../scripts/lib/events.mjs');
+        await emitEventOnce(
           'orchestrator.scope.foreign_session_ignored',
           {
             hook: HOOK_NAME,
@@ -321,7 +322,11 @@ async function main() {
             wave: scope.wave,
             command_hash: hashCommand(command),
           },
-          { repoRoot: context.manifestRoot },
+          {
+            repoRoot: context.manifestRoot,
+            onceKey: `${HOOK_NAME}|${scopePath}|${JSON.stringify([...ownIds].sort())}`,
+            onceFile: scopePath,
+          },
         );
       } catch { /* observability is best-effort — never blocks the decision */ }
       return flushNotices(notices);

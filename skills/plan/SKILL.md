@@ -337,6 +337,16 @@ AskUserQuestion({
 })
 ```
 
+### 5.2a Acceptance Contract (optional, #2312)
+
+When the user wants the work to run until its criteria pass, turn § 3 into an acceptance contract before the review gate, so one approval covers both (AUQ-001). In `/plan new` this waits until `mode-new.md` Phase 3 has created the repo.
+
+1. `node "${CLAUDE_PLUGIN_ROOT}/scripts/acceptance-contract.mjs" draft --id <slug> --from <prd-path>` writes `.orchestrator/acceptance/<slug>/v001.json`: one criterion per gherkin block (`<area>-<n>`) plus the built-in `GATES` (the project's full quality gate with its Session Config).
+2. Set each criterion to `required` or `optional`. A required one gets `check.argv` (runs without a shell; point it at the tests `/write-executable-plan` stubs from § 3.A) or `external: {"issue": "pending"}` for a row of § External Acceptance. Bound defaults to 20 turns / 60 minutes.
+3. `status --id <slug>` prints the `review` hash prefix and lists what still blocks approval; apart from pending issues, fix until it lists nothing.
+
+The contract approves how each criterion is checked; the PRD approves its text, and `approve` refuses criteria that no longer match the PRD. In 5.3, name the contract path and its `review` prefix in the approve option. Commit the contract with the PRD in 5.5. After Phase 6.4 created the `[Abnahme]` issues, replace each `pending` with its number, run `approve --id <slug> --by owner --evidence "<5.3 answer>" --expect <review>` (issue numbers do not change the review hash, any other edit does) and commit the approved file. `goal-line --id <slug>` then prints the `/goal` command for you to start and writes the issuance record `.orchestrator/acceptance/<slug>/vNNN.goal.json` beside the verify record. The goal ending proves nothing: only a later `verify --id <slug>` exit 0 does, and it closes no `[Abnahme]` issue. A change after approval: `revise`, edit v00N+1, approve again. `check.argv` is executable configuration (`security.md` § Session Config Command Trust). An earlier advisory `/goal` hook (`goal-integration`) was removed unused, so this stays a step of `/plan`, not a config switch.
+
 ### 5.3 User Review Gate
 
 After the reviewer passes (or user accepts), present the final PRD in plain text — path plus a short section summary — then ask:
@@ -373,6 +383,7 @@ The Epic issue does not exist yet at this point in the flow — do NOT reference
 
 ```bash
 git add {plan-prd-location}/YYYY-MM-DD-{project-or-feature-name}.md   # or {plan-retro-location}/YYYY-MM-DD-retro.md
+git add .orchestrator/acceptance/<slug>/v001.json   # only when § 5.2a drafted an acceptance contract
 git commit -m "docs(prd): {project-or-feature-name} PRD (plan-session YYYY-MM-DD)"
 ```
 
@@ -386,6 +397,8 @@ Both checks MUST pass before Phase 6 starts. Quote both outputs per VBC-001 — 
 git status --porcelain <doc-path>   # MUST be empty — no staged/unstaged diff remains on the doc
 git ls-files <doc-path>             # MUST print the path — confirms it is tracked at HEAD
 ```
+
+When § 5.2a drafted an acceptance contract, run both checks for `.orchestrator/acceptance/<slug>/v001.json` too (one path per call, or both paths in each).
 
 If either check fails, the commit did not land. Do not proceed to Phase 6 — diagnose (uncommitted hunk, wrong path, `.gitignore` collision) and retry § 5.5.1.
 

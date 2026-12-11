@@ -46,7 +46,7 @@ Entered when `$ARGUMENTS` contains `--retroactive`. Writes the lock file and, pe
    archetype: <INFERRED_ARCHETYPE or null>
    timestamp: <current ISO 8601 UTC>
    source: retroactive
-   plugin-version: <current plugin version from ${CLAUDE_PLUGIN_ROOT}/package.json>
+   plugin-version: <current plugin version from ${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json>
    ```
 
 6. **Patch Session Config (#182, #1567).** Find the mandatory fields the `## Session Config` block does not carry and append them with defaults. The mandatory fields are the keys of the FIRST `## Session Config` block in `${CLAUDE_PLUGIN_ROOT}/docs/session-config-template.md` (today the 7 validated by `scripts/lib/config-schema.mjs`): `test-command`, `typecheck-command`, `lint-command`, `agents-per-wave`, `waves`, `persistence`, `enforcement`.

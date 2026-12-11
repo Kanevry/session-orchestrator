@@ -40,6 +40,7 @@ The `session-type: none` + `status: idle` combination is used only for bootstrap
 | `## Current Wave` | Next wave to execute | wave-executor (post-wave) |
 | `## Wave History` | Completed wave records | wave-executor (post-wave) |
 | `## Deviations` | Plan adaptation log | wave-executor (step 3) |
+| `## Predictions` | Plan predictions, verbatim, never edited (#2291); removed by the Idle Reset | wave-executor (Pre-Wave 1b) |
 | `## What Not To Retry` | Failed and abandoned approaches (#623, #867) | session-end (Phase 1.6), wave-executor (abandonment checkpoint) |
 | `## Open Questions` | Unresolved user-facing questions (agent → gate → next session) | wave-executor (inter-wave) + session-end (marks answered; appends one vault-orphan entry at Phase 3.7e, #1563) |
 
@@ -160,7 +161,7 @@ The rule above deconflicts writers *inside one wave*. The same working copy is a
 
 **The manifest is SESSION-BOUND since #1123.** The coordinator that writes it names itself in two optional fields, `session_id` (the raw harness session id) and `semantic_session_id` (renamed from `session` / `semantic_session` in #1153 P2 to match `session.lock` and `current-session.json`; the legacy pair is still READ until the next minor release), both from ONE `sessionAttribution(repoRoot)` call (`scripts/lib/events.mjs`) — see `skills/wave-executor/wave-loop.md` § Scope Manifest 1. `hooks/enforce-scope.mjs` Gate 3b classifies the manifest with `readProcessLocalSessionIds()` + `classifyManifestSession()` (`scripts/lib/session-identity/own-session.mjs`) — process-local tiers only (hook payload, `CLAUDE_CODE_SESSION_ID`), never the repo-global `session.lock`, which is shared by every session in the checkout and made a peer's manifest read `own` (#1194):
 
-- **`foreign`** (ids present, none of them ours) → the gate ALLOWS the write and emits one `orchestrator.scope.foreign_session_ignored` event. A foreign manifest is somebody else's wave plan; it never had authority here, and the event keeps the skip counted rather than silent.
+- **`foreign`** (ids present, none of them ours) → the gate ALLOWS the write and emits one `orchestrator.scope.foreign_session_ignored` event per hook and manifest state (#2441), so the skip is visible rather than silent. A foreign manifest is somebody else's wave plan; it never had authority here.
 - **`own`** → enforce, unchanged.
 - **`unknown`** — no id in the manifest (legacy, pre-#1123) or our own identity unresolvable → enforce, unchanged. Only what is PROVABLY foreign is treated as foreign; a guess would turn "cannot tell" into a silent enforcement-off.
 

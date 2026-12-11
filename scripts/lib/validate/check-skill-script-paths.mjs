@@ -492,7 +492,7 @@ const HOOK_ENV_EXAMPLES = new Set([
 // AND script so a consumer-facing command in the same skill is still checked.
 const CHECKOUT_SCRIPTS = new Map([
   ['skills/release/SKILL.md', ['scripts/release.mjs', 'scripts/snapshot-probe.mjs', 'scripts/directory-preflight.mjs']],
-  ['skills/npm-publish/SKILL.md', ['scripts/release.mjs']], // Publish this package.
+  ['skills/npm-publish/SKILL.md', ['scripts/release.mjs', 'scripts/load-worktree.mjs']], // Publish this package; move its load worktree.
   ['skills/sunset-review/SKILL.md', ['scripts/lib/sunset/walker.mjs']], // Inventory this plugin's own surface.
   ['skills/vault-sync/SKILL.md', ['scripts/sync-vault-schema.mjs']], // Regenerate the vendored validator.
   ['skills/discovery/probes-arch.md', ['scripts/generate-hook-import-set.mjs']], // Regenerate the committed hook allowlist.

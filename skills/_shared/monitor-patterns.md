@@ -69,7 +69,7 @@ while true; do
     sleep 30
     continue
   fi
-  cur=$(jq -r '.jobs[] | select(.status!="running" and .status!="pending") | "\(.name): \(.status)"' <<<"$s" 2>/dev/null | sort)
+  cur=$(jq -r '.jobs[] | select(.status!="running" and .status!="pending") | "\(.name): \(.status)"' <<<"$s" 2>/dev/null | tr -d '\r' | sort)
   comm -13 <(echo "$prev") <(echo "$cur")
   prev=$cur
   jq -e '(.jobs|length) > 0 and (.jobs | all(.status=="success" or .status=="failed" or .status=="canceled" or .status=="skipped"))' <<<"$s" >/dev/null 2>&1 && {
@@ -231,7 +231,7 @@ watch can observe another sample before its 10-minute deadline. Interactive
 
 **When.** After `git push github main` when there is any chance of a
 secret-scanner false positive. The plugin hit one on 2026-04-28 (the
-`${SCHEMA_DRIFT_TOKEN}` placeholder); silent push success without mirror
+`SCHEMA_DRIFT_TOKEN` placeholder); silent push success without mirror
 parity bit the operator a day later.
 
 **Description.** `github mirror parity vs local main`

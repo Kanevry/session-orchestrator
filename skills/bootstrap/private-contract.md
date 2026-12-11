@@ -55,12 +55,19 @@ NODE
 ) || exit 2
 printf '%s\n' "$SCAFFOLD_RESULT"
 while IFS= read -r _file; do BOOTSTRAP_FILES+=("$_file"); done \
-  < <(printf '%s\n' "$SCAFFOLD_RESULT" | jq -r '.created[]')
+  < <(printf '%s\n' "$SCAFFOLD_RESULT" | jq -r '.created[]' | tr -d '\r')
 ```
 
 The report lists relative `created` and `preserved` files plus `unavailableGates`. Add only `created`
 files to `BOOTSTRAP_FILES`; an existing file is preserved for owner review.
-All sources and destinations are checked for symlinks before the first copy.
+All sources and destinations are checked for symlinks before the first copy. One
+link is allowed: the renderer's top-level `CLAUDE.md -> AGENTS.md`, whose target
+must read literally `AGENTS.md` and be a regular file. It is recreated as a link,
+and only when this run creates `AGENTS.md`; beside a preserved `AGENTS.md` no
+`CLAUDE.md` is written. An existing identical link is preserved. Where the
+repository refuses links, `CLAUDE.md` becomes a copy and is listed in
+`aliasCopies`. Any other link is `unsafe-source`, with a `next` hint naming the
+relative file.
 The renderer's commands are fixed function calls; exported `commands` and
 `qualityGates[].command` remain data throughout lookup and staging.
 

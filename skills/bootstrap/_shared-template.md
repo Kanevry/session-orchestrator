@@ -36,7 +36,7 @@ NODE
 ) || exit 2
 printf '%s\n' "$RULES_RESULT"
 while IFS= read -r _file; do BOOTSTRAP_FILES+=("$_file"); done \
-  < <(printf '%s\n' "$RULES_RESULT" | jq -r '.created[]')
+  < <(printf '%s\n' "$RULES_RESULT" | jq -r '.created[]' | tr -d '\r')
 if [[ ! -e "$REPO_ROOT/.claude/loop.md" && ! -L "$REPO_ROOT/.claude/loop.md" ]]; then
   cp "${CLAUDE_PLUGIN_ROOT}/templates/_shared/loop.md" "$REPO_ROOT/.claude/loop.md"
   BOOTSTRAP_FILES+=(.claude/loop.md)
@@ -164,15 +164,15 @@ NODE
 ) || exit 2
   printf '%s\n' "$BASELINE_RULES_RESULT"
   while IFS= read -r _file; do BOOTSTRAP_FILES+=("$_file"); done \
-    < <(printf '%s\n' "$BASELINE_RULES_RESULT" | jq -r '.created[]')
+    < <(printf '%s\n' "$BASELINE_RULES_RESULT" | jq -r '.created[]' | tr -d '\r')
 else
-BASELINE_REF=$(echo "$CONFIG" | jq -r '."baseline-ref" // empty')
-BASELINE_PROJECT_ID=$(echo "$CONFIG" | jq -r '."baseline-project-id" // "52"')
+BASELINE_REF=$(echo "$CONFIG" | jq -r '."baseline-ref" // empty' | tr -d '\r')
+BASELINE_PROJECT_ID=$(echo "$CONFIG" | jq -r '."baseline-project-id" // "52"' | tr -d '\r')
 
 # The .mjs fetcher requires a GitLab host (it fails closed with no private default).
 # GITLAB_TOKEN goes to that host, so it comes only from this machine's GITLAB_HOST
 # env var — never from the target repo's committed `gitlab-host` Session Config key.
-GITLAB_HOST_CFG=$(echo "$CONFIG" | jq -r '."gitlab-host" // empty')
+GITLAB_HOST_CFG=$(echo "$CONFIG" | jq -r '."gitlab-host" // empty' | tr -d '\r')
 if [[ -z "${GITLAB_HOST:-}" && -n "$GITLAB_HOST_CFG" ]]; then
   echo "Note: the committed gitlab-host is not used for the token request; set GITLAB_HOST in the environment to fetch from it"
 fi
@@ -342,7 +342,7 @@ NODE
 ) || exit 2
   printf '%s\n' "$POLICY_RESULT"
   while IFS= read -r _file; do BOOTSTRAP_FILES+=("$_file"); done \
-    < <(printf '%s\n' "$POLICY_RESULT" | jq -r '.created[]')
+    < <(printf '%s\n' "$POLICY_RESULT" | jq -r '.created[]' | tr -d '\r')
 elif [[ ! -e "$POLICY_FILE" && ! -L "$POLICY_FILE" ]]; then
   mkdir -p "$REPO_ROOT/.orchestrator/policy"
   # Detect package manager via scripts/lib/package-manager.mjs (falls back to npm defaults)
@@ -425,6 +425,7 @@ The patterns also cover runtime state and per-run artifacts that a `git add -A` 
 | `.orchestrator/welcome-banner-pending` | the zero-byte cold-start marker (`scripts/migrate-cold-start-seed.mjs`, read by `scripts/lib/cold-start-detector.mjs`) |
 | `.orchestrator/debug/` | the `/debug` Phase-1 investigation artifacts |
 | `.orchestrator/eval/` | the eval HTML run reports, rebuildable from `eval.jsonl` (`scripts/lib/eval/report.mjs`) |
+| `.orchestrator/acceptance/*/*.verify.json*`, `.orchestrator/acceptance/*/*.goal.json*` | the result of the last `verify` and the record of the last printed `/goal` line of each acceptance-contract version, with their atomic-write temp files (`scripts/acceptance-contract.mjs`, #2348, #2351); the contracts `vNNN.json` beside them stay versioned |
 | `.orchestrator/metrics/verification-failures/` | the quality-gate auto-fix diagnostics bundles, which can carry secrets from gate output (`scripts/lib/quality-gate.mjs`) |
 | `.orchestrator/metrics/ux-grill/`, `.orchestrator/metrics/test-runs/` | the per-run artifact directories of `/ux-grill` and `/test`, screenshots included — ux-grill takes one after every journey step, including the step after a password fill (`scripts/lib/ux-grill/paths.mjs`, `scripts/lib/test-runner/artifact-paths.mjs`); their `*.jsonl` rollups stay versioned |
 | `.orchestrator/metrics/repo-audit-*.json` | the `/repo-audit` JSON sidecar of each run |
@@ -466,6 +467,7 @@ _GI_PATTERNS=(
   '.orchestrator/welcome-banner-pending'
   '.orchestrator/debug/'
   '.orchestrator/eval/'
+  '.orchestrator/acceptance/*/*.verify.json*' '.orchestrator/acceptance/*/*.goal.json*'
   '.orchestrator/metrics/verification-failures/'
   '.orchestrator/metrics/ux-grill/' '.orchestrator/metrics/test-runs/'
   '.orchestrator/metrics/repo-audit-*.json'

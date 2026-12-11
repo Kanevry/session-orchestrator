@@ -1,126 +1,374 @@
 /**
- * qg-command-drift-banner.mjs — session-start banner probe for *-command drift detection.
+ * qg-command-drift-banner.mjs — session-start banner probe for *-command changes.
  *
- * Detects when CLAUDE.md Session Config `lint-command` / `typecheck-command` /
- * `test-command` values deviate from project defaults. Returns a structured
- * banner object `{severity, message}` (or null for silent no-op), mirroring
- * the contract used by `checkVaultStaleness` and other session-start probes.
+ * A Session Config `test-command` / `lint-command` / `typecheck-command` is code
+ * that runs in the quality gate (`.claude/rules/security.md` § Session Config
+ * Command Trust). This probe warns when such a value CHANGED and may not have
+ * been reviewed yet, never merely because it differs from this plugin's own npm
+ * commands (#2322: that comparison fired on 7 of 8 fleet repos — HR-101).
  *
- * Used by session-start Phase 4 alongside other freshness/drift probes.
+ * Three findings, one line each:
+ *   (a) uncommitted — the working-copy value differs from `HEAD:<config file>`;
+ *   (b) recent      — a change to a `*-command` line reached the first-parent
+ *                     history within {@link RECENT_CHANGE_DAYS};
+ *   (c) foreign PM  — the first package manager called in the command differs
+ *                     from the repo's canonical one (`package.json`
+ *                     `packageManager`, else the lockfile).
  *
- * Config-read path: this module reads Session Config exclusively via
- * `loadCommandsFromSessionConfigDetailed` from `./quality-gate.mjs`. Its
- * `commands` half is a partial object (missing keys are absent — no default
- * substitution), which means absent `*-command` keys cannot trigger spurious
- * drift against `PROJECT_DEFAULTS`. Drift is only reported when a value is
- * explicitly set AND differs from the corresponding `PROJECT_DEFAULTS` entry.
+ * THREE return states (#1031 follow-up), the `ci-status-banner.mjs` contract:
+ *   - `null`                       — read and measured, nothing to report
+ *                                    (including "no Session Config file").
+ *   - `{severity:'warn', message}` — one line per finding.
+ *   - `{severity:'warn', message, degraded}` — something could not be measured
+ *     and there is no other finding: `config-unreadable` (file present but not
+ *     readable), `config-outside-repo` (symlink target outside the repo) or
+ *     `git-unreadable` (no repo, unborn HEAD, timeout, git error). The
+ *     loader reasons (`script-missing`, `spawn-failed`, `parse-error`) come first.
+ *     A failed git read is never reported as "no change"; next to other
+ *     findings it becomes an extra line naming the unchecked part.
  *
- * THREE return states (#1031 follow-up), not two — the same contract
- * `ci-status-banner.mjs` established:
- *   - `null`                       — the config was READ and nothing drifts
- *                                    (including "this repo has no Session
- *                                    Config at all").
- *   - `{severity:'warn', message}` — real drift, one line per deviating key.
- *   - `{severity:'warn', message, degraded}` — the config could NOT be read.
- *     Previously this collapsed onto `null`, i.e. onto "no drift" — an
- *     all-clear derived from a measurement that never happened.
+ * Config values are read from the raw file text with the same section/KV
+ * parser `parseSessionConfig` uses, but WITHOUT its default substitution — an
+ * absent key must not turn into `npm test` and then "change" or "call npm".
  *
- * Cross-references:
- * - .claude/rules/quality-gates-autofix.md § Session Config Command Injection
- * - scripts/lib/quality-gate.mjs `loadCommandsFromSessionConfigDetailed()`
- *
- * @see #525 (Pattern 4 Auto-Fix-Loop residuals)
- * @see #526 (Pattern 4 banner ecosystem coherence)
+ * @see #2322, #525, #526, #1031
  */
 
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, join, posix, relative, sep } from 'node:path';
+
+import { _coerceString } from './config/coercers.mjs';
+import { _extractConfigSection, _parseKV } from './config/section-extractor.mjs';
+import { execFileSync } from './native-command.mjs';
 import { loadCommandsFromSessionConfigDetailed } from './quality-gate.mjs';
 
 /**
- * Default *-command values for the session-orchestrator plugin.
- * Source of truth: CLAUDE.md `## Session Config` block as shipped.
+ * Window for finding (b), in days.
  *
- * Override this constant only when the canonical defaults change in CLAUDE.md.
+ * NAMED CEILING (BV-004): a fixed 7-day window. A change older than that is
+ * assumed to have been seen in a review or a session start. REVISIT TRIGGER:
+ * a reviewed change still warning for days (shorten) or an unreviewed change
+ * found after the window (lengthen or key on the last reviewed SHA).
  */
-export const PROJECT_DEFAULTS = Object.freeze({
-  lint: 'npm run lint',
-  typecheck: 'npm run typecheck',
-  test: 'npm test',
-});
+export const RECENT_CHANGE_DAYS = 7;
 
 /**
- * Build the third return state: the config could not be read.
+ * Per-call git timeout in ms. A healthy call takes ~10 ms; the two sequential
+ * calls are bounded at 2x this value.
  *
- * Distinct from `null` on purpose — `null` in the banner contract reads as
- * "checked, all clear", which a failed read has not established.
+ * NAMED CEILING (BV-004): a hung git can hold the probe for up to 3000 ms.
+ * The probe runner never scores that as `timeout`: a synchronous probe's own
+ * time counts as blocked loop time and is excluded from its `work_ms`. A hung
+ * git shows up as `git-unreadable` instead. REVISIT TRIGGER: `git-unreadable`
+ * in a repo whose git is readable.
+ */
+const GIT_TIMEOUT_MS = 1500;
+
+/** The three keys this banner watches, Session Config spelling. */
+const COMMAND_KEYS = ['test-command', 'lint-command', 'typecheck-command'];
+
+/** Lockfile → package manager, in precedence order. */
+const LOCKFILES = [
+  ['pnpm-lock.yaml', 'pnpm'],
+  ['package-lock.json', 'npm'],
+  ['yarn.lock', 'yarn'],
+  ['bun.lockb', 'bun'],
+  ['bun.lock', 'bun'],
+];
+
+/** First command token → the package manager it calls. */
+const TOKEN_PM = Object.freeze({
+  npm: 'npm',
+  npx: 'npm',
+  pnpm: 'pnpm',
+  pnpx: 'pnpm',
+  yarn: 'yarn',
+  bun: 'bun',
+  bunx: 'bun',
+});
+
+const TRUST_LINE =
+  'Verify the changes are intentional. See .claude/rules/security.md § Session Config Command Trust (Quality-Gate Command Injection) for the trust model.';
+
+/**
+ * Build the degraded return state.
  *
- * @param {string} reason — a `CONFIG_READ_DEGRADED_REASONS` member.
+ * @param {string} reason — a `CONFIG_READ_DEGRADED_REASONS` member from
+ *   `quality-gate.mjs`, or `config-unreadable` | `config-outside-repo` |
+ *   `git-unreadable`.
  * @returns {{severity: 'warn', message: string, degraded: string}}
  */
 function degradedBanner(reason) {
   return {
     severity: 'warn',
-    message: `\u26a0 Session Config command drift could not be checked (${reason})`,
+    message: `⚠ Session Config command drift could not be checked (${reason})`,
     degraded: reason,
   };
 }
 
 /**
- * Check for *-command drift.
+ * Resolve the config file name the way `scripts/parse-config.mjs` does
+ * (`SO_CONFIG_FILE` → `CLAUDE.md` → `AGENTS.md`), at `repoRoot` only.
  *
- * Reads Session Config from CLAUDE.md (or AGENTS.md) in `repoRoot` via
- * `loadCommandsFromSessionConfigDetailed` and compares any resolved `lint`,
- * `typecheck`, and `test` values against PROJECT_DEFAULTS. Returns null
- * when no drift is detected, or when the config-read returns no recognised
- * `*-command` keys at all (graceful no-op).
+ * @param {string} repoRoot
+ * @returns {string|null} file name relative to `repoRoot`, or null.
+ */
+function resolveConfigFileName(repoRoot) {
+  const soConfigFile = (process.env.SO_CONFIG_FILE || '').trim();
+  if (soConfigFile && existsSync(join(repoRoot, soConfigFile))) return soConfigFile;
+  if (existsSync(join(repoRoot, 'CLAUDE.md'))) return 'CLAUDE.md';
+  if (existsSync(join(repoRoot, 'AGENTS.md'))) return 'AGENTS.md';
+  return null;
+}
+
+/**
+ * The repo-relative path git must look at for the config file: the file the
+ * loader reads, with symlinks resolved (e.g. a tracked `CLAUDE.md -> AGENTS.md`,
+ * where `HEAD:CLAUDE.md` is the link text, not the config).
  *
- * Important: missing keys do NOT trigger drift. Only explicit overrides
- * that differ from PROJECT_DEFAULTS produce a banner.
+ * NAMED CEILING (BV-004): relative to `realpath(repoRoot)`, assumed to be the
+ * git toplevel (session-start passes the project root). REVISIT TRIGGER: a
+ * caller passing a sub-directory root.
  *
- * A FAILED read (`degraded`) is reported rather than silently treated as
- * "no drift" — see the module header. A repo that simply carries no Session
- * Config is NOT a failed read and stays silent.
+ * @param {string} repoRoot
+ * @param {string} fileName
+ * @returns {string|null} POSIX-style repo-relative path, or null when the
+ *   target lies outside the repo.
+ */
+function resolveGitPath(repoRoot, fileName) {
+  const rel = relative(realpathSync(repoRoot), realpathSync(join(repoRoot, fileName)));
+  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  return rel.split(sep).join('/');
+}
+
+/**
+ * Read the three `*-command` values from config text, without defaults.
  *
- * Marked `async` for backward compatibility with existing callers that
- * `await` the result; internally the helper is synchronous.
+ * @param {string} text
+ * @returns {Record<string, string|null>}
+ */
+function readCommands(text) {
+  const kv = _parseKV(_extractConfigSection(text));
+  return Object.fromEntries(COMMAND_KEYS.map((k) => [k, _coerceString(kv, k, undefined)]));
+}
+
+/**
+ * The repo's canonical package manager: `package.json` `packageManager`
+ * (name before `@`), else the first lockfile present.
+ *
+ * NAMED CEILING (BV-004): with several lockfiles the first in `LOCKFILES`
+ * order wins. REVISIT TRIGGER: a repo with two lockfiles reporting the wrong
+ * manager.
+ *
+ * @param {string} repoRoot
+ * @returns {{pm: string, source: string}|null} null when not measurable.
+ */
+export function detectPackageManager(repoRoot) {
+  try {
+    const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
+    const field = typeof pkg?.packageManager === 'string' ? pkg.packageManager.trim() : '';
+    const name = field.split('@')[0];
+    if (name) return { pm: name, source: 'package.json packageManager' };
+  } catch {
+    // No or unreadable package.json: fall through to the lockfiles.
+  }
+  for (const [file, pm] of LOCKFILES) {
+    if (existsSync(join(repoRoot, file))) return { pm, source: file };
+  }
+  return null;
+}
+
+/**
+ * Find the first package manager in a command chain, allowing assignments,
+ * `env`, `corepack` and executable paths at the head of each segment.
+ * CEILING (BV-004): static words and &&, ||, ; only. Revisit when a real
+ * gate calls a manager through shell expansion, pipelines or an env option
+ * that consumes a separate argument.
+ *
+ * @param {string} command
+ * @returns {string|null}
+ */
+export function commandPackageManager(command) {
+  const tokens = command.match(/&&|\|\||[;&|]|(?:"(?:\\.|[^"\\])*"|'[^']*'|\\[\s"'&|;]|[^\s"'&|;])+/g) ?? [];
+  const separators = new Set(['&&', '||', ';']);
+  const assignment = /^[A-Za-z_][A-Za-z0-9_]*=/;
+  const basename = (token) => {
+    const word = token.replace(/^(["'])([\s\S]*)\1$/, '$2');
+    const name = posix.basename(word.replaceAll('\\', '/'));
+    const windowsPath = word.includes('\\') || /^[A-Za-z]:\//.test(word);
+    return windowsPath ? name.replace(/\.(?:cmd|exe|bat)$/i, '') : name;
+  };
+
+  for (let i = 0; i < tokens.length;) {
+    let head = i;
+    while (i < tokens.length && !separators.has(tokens[i])) i++;
+    const end = i++;
+    while (head < end && assignment.test(tokens[head])) head++;
+    if (head < end && basename(tokens[head]) === 'env') {
+      head++;
+      while (head < end && (tokens[head].startsWith('-') || assignment.test(tokens[head]))) head++;
+    }
+    if (head < end && basename(tokens[head]) === 'corepack') head++;
+    if (head < end) {
+      const pm = basename(tokens[head]);
+      if (Object.hasOwn(TOKEN_PM, pm)) return TOKEN_PM[pm];
+    }
+  }
+  return null;
+}
+
+/**
+ * Run one git call synchronously; return `{ok, exited, stdout}`, never throw.
+ *
+ * Synchronous on purpose (#2322 review MED-1): with async `execFile` a timer
+ * that fires late — the event loop blocked by a sibling probe — killed a child
+ * that had already exited 0 and resolved with EMPTY stdout as success, so a
+ * clean repo read "HEAD: (not set)" and a real recent commit vanished. A sync
+ * call is not exposed to the loop; each costs ~10 ms next to the loader's own
+ * `spawnSync`. A timeout or kill throws, so it can only ever become
+ * `git-unreadable`, never an empty `ok`.
+ *
+ * @param {string[]} args
+ * @param {string} cwd
+ * @returns {{ok: boolean, exited: boolean, stdout: string}} `exited`: git ran
+ *   to completion and returned a non-zero exit code (false on timeout, kill or
+ *   spawn failure).
+ */
+function git(args, cwd) {
+  try {
+    const stdout = execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: 8 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { ok: true, exited: true, stdout };
+  } catch (err) {
+    return { ok: false, exited: typeof err?.status === 'number' && !err?.signal, stdout: '' };
+  }
+}
+
+/**
+ * Check the Session Config `*-command` keys for unreviewed changes.
+ *
+ * At most two synchronous git calls on the config file the loader reads
+ * (symlinks resolved, path relative to the repo toplevel): `git show
+ * HEAD:<path>` and one `git log --first-parent -m -G` over the last
+ * {@link RECENT_CHANGE_DAYS} days. The window uses first-parent commit dates
+ * and checks merge commits against their first parent. For a `--no-ff` merge,
+ * the merge commit's date marks when the change reached the checked-out history.
+ * NAMED CEILING (BV-004): a fast-forward pull preserves the original commit
+ * date, so an older change outside the window stays invisible. Revisit on the
+ * first reported fast-forward pull that brings in a changed gate command line.
+ * Marked `async` for the probe runner's contract; the body does not yield.
  *
  * @param {object} [opts]
  * @param {string} [opts.repoRoot] — project root (defaults to process.cwd()).
+ * @param {Date} [opts.now] — clock for the (b) window (defaults to `new Date()`).
  * @returns {Promise<null | {severity: 'warn', message: string, degraded?: string}>}
  */
 export async function checkQgCommandDrift(opts = {}) {
   const repoRoot = opts.repoRoot ?? process.cwd();
+  const now = opts.now instanceof Date ? opts.now : new Date();
 
+  const fileName = resolveConfigFileName(repoRoot);
+  if (!fileName) return null; // No Session Config: nothing that could change.
+
+  // A config `parse-config.mjs` rejects makes the gate fall back to its
+  // defaults; report that failed read (#1031) before measuring any change.
   let detailed;
   try {
     detailed = loadCommandsFromSessionConfigDetailed(repoRoot);
   } catch {
-    // The loader is documented never to throw. If it does anyway, that IS a
-    // failed read — say so rather than reporting an all-clear.
     return degradedBanner('parse-error');
   }
   if (!detailed || typeof detailed !== 'object') return degradedBanner('parse-error');
   if (typeof detailed.degraded === 'string' && detailed.degraded) {
     return degradedBanner(detailed.degraded);
   }
-  const cfg = detailed.commands;
-  if (!cfg || typeof cfg !== 'object') return null;
 
-  const drifts = [];
-  for (const [key, defaultVal] of Object.entries(PROJECT_DEFAULTS)) {
-    const currentVal = cfg[key];
-    // Skip the comparison when the key is absent — missing keys cannot drift.
-    if (typeof currentVal !== 'string' || !currentVal.trim()) continue;
-    if (currentVal !== defaultVal) {
-      drifts.push(`  ${key}-command: "${currentVal}" ← deviates from default "${defaultVal}"`);
+  let working;
+  let gitPath;
+  try {
+    working = readCommands(readFileSync(join(repoRoot, fileName), 'utf8'));
+    gitPath = resolveGitPath(repoRoot, fileName);
+  } catch {
+    return degradedBanner('config-unreadable');
+  }
+  // A config linked to outside the repo has no HEAD version to compare with.
+  if (gitPath === null) return degradedBanner('config-outside-repo');
+
+  const since = new Date(now.getTime() - RECENT_CHANGE_DAYS * 86_400_000).toISOString();
+  const show = git(['show', `HEAD:${gitPath}`], repoRoot);
+  const log = git(
+      [
+        'log',
+        '--first-parent',
+        '-m',
+        '-n',
+        '1',
+        `--since=${since}`,
+        '--format=%h%x09%cs',
+        // NAMED CEILING (BV-004): matches the plain `key: value` form only, not
+        // the `- **key:** value` form `_parseKV` also accepts. REVISIT TRIGGER:
+        // a fleet repo writing its commands in the bold-list form.
+        '-G',
+        '^(test|lint|typecheck)-command:',
+        '--',
+        gitPath,
+      ],
+      repoRoot,
+    );
+
+  const lines = [];
+  const unchecked = [];
+
+  // (a) Working copy vs HEAD. `show` exiting non-zero while `log` works means
+  // the file is not in HEAD — every value in it is unreviewed. A `show`
+  // timeout, or both failing (no repo, unborn HEAD), is not measured.
+  if (show.ok || (show.exited && log.ok)) {
+    const head = show.ok ? readCommands(show.stdout) : null;
+    for (const key of COMMAND_KEYS) {
+      const headVal = head ? head[key] : null;
+      if (working[key] === headVal) continue;
+      if (!head && working[key] === null) continue;
+      const fmt = (v) => (v === null ? '(not set)' : `"${v}"`);
+      lines.push(`  ${key}: ${fmt(working[key])} ← uncommitted change (HEAD: ${head ? fmt(headVal) : `${gitPath} not in HEAD`})`);
+    }
+  } else {
+    unchecked.push('uncommitted changes');
+  }
+
+  // (b) A recent commit touched a *-command line. Two git calls cannot name
+  // the key, so this is one line for the file.
+  if (log.ok) {
+    const [sha, date] = log.stdout.trim().split('\t');
+    if (sha) {
+      lines.push(`  *-command line changed in commit ${sha} (${date}), within the last ${RECENT_CHANGE_DAYS} days`);
+    }
+  } else {
+    unchecked.push(`commits of the last ${RECENT_CHANGE_DAYS} days`);
+  }
+
+  // (c) Command calls another package manager than the repo's. Only keys the
+  // file sets explicitly are checked.
+  const canonical = detectPackageManager(repoRoot);
+  if (canonical) {
+    for (const key of COMMAND_KEYS) {
+      if (working[key] === null) continue;
+      const pm = commandPackageManager(working[key]);
+      if (pm && pm !== canonical.pm) {
+        lines.push(`  ${key}: "${working[key]}" ← calls ${pm}, repo package manager is ${canonical.pm} (${canonical.source})`);
+      }
     }
   }
-  if (drifts.length === 0) return null;
 
-  const message = [
-    '⚠ Session Config drift (*-command keys):',
-    ...drifts,
-    'Verify the overrides are intentional. See .claude/rules/quality-gates-autofix.md § Session Config Command Injection for the RCE-equivalent trust-model.',
-  ].join('\n');
+  if (lines.length === 0) return unchecked.length > 0 ? degradedBanner('git-unreadable') : null;
+  if (unchecked.length > 0) lines.push(`  not checked (git unreadable): ${unchecked.join(', ')}`);
 
-  return { severity: 'warn', message };
+  return {
+    severity: 'warn',
+    message: ['⚠ Session Config drift (*-command keys):', ...lines, TRUST_LINE].join('\n'),
+  };
 }

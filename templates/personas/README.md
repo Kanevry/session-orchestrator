@@ -107,7 +107,7 @@ Since #1857 the persona **Mission is the opening instruction** of the prompt (`Y
 - `skills/persona-panel/persona-format.md` — full field spec, frontmatter requirements, output-contract schema, hash canonicalization.
 - `skills/persona-panel/SKILL.md` — execution flow (Phases 0-5), consolidation modes, sidecar structure.
 - `scripts/lib/persona-panel/catalog-loader.mjs` — validation rules (`SAFE_PERSONA_NAME_RE`, model allowlist, `output_contract` pre-checks).
-- `templates/personas/` — starter exemplars: `accounting-compliance.v1.md`, `accounting-tax-advisor.v1.md`, `klima-ai-expert.v1.md`, `klima-physicist.v1.md`, `buyer-p1-cto.v1.md` through `buyer-p6-ld.v1.md`.
+- `templates/personas/` — starter exemplars: `accounting-compliance.v1.md`, `accounting-tax-advisor.v1.md`, `klima-ai-expert.v1.md`, `klima-physicist.v1.md`, `buyer-p1-cto.v1.md` through `buyer-p6-ld.v1.md`, `dedup-retrieval-expert.v1.md` (duplicate detection and retrieval evaluation, #1021).
 
 ## Example: Creating a Custom Reviewer
 

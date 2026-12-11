@@ -25,15 +25,17 @@
  * the sibling manifest describes. See {@link recordManifestRole}.
  */
 
-import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { writeJsonAtomicSync } from './lib/io.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { openNoFollowSync } from './lib/no-follow-open.mjs';
 import { COORDINATOR_RECORD_ID, isCoordinatorRecordId, isPeerRecordId } from './lib/scope-gate.mjs';
 import { SCOPE_MATERIALIZED_EVENT, scopeDigest } from './lib/scope-echo.mjs';
 import {
   MANIFEST_SESSION_KEYS,
   manifestSessionBinding,
+  readProcessLocalSessionIds,
 } from './lib/session-identity/own-session.mjs';
 
 const HELP = `Usage: node scripts/materialize-wave-scope.mjs --state-dir <dir> --wave <positive-int> [--json]
@@ -48,8 +50,8 @@ Required:
 
 Options:
   --session <id>      This session's id (session_id or its semantic twin). Used
-                      ONLY to prove ownership before an orphaned per-agent
-                      declaration of the same wave is removed (#1103). Without
+                      to attribute plan changes and prove ownership before an
+                      orphaned declaration of the same wave is removed. Without
                       it, orphans are reported and RETAINED, never deleted.
   --json              Emit {ok, aggregatePath, perAgentPaths, removedOrphans,
                       retainedOrphans} to stdout.
@@ -453,6 +455,47 @@ export function reconcileOrphans({
   return { removed, retained };
 }
 
+// Snapshot before invalidation. An unreadable or malformed predecessor proves
+// nothing about the previous plan and must never prevent its replacement.
+function changedPlanIds(aggregatePath, records) {
+  let fd;
+  try {
+    fd = openNoFollowSync(aggregatePath);
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return null;
+    const prior = validateScopeRecords(JSON.parse(readFileSync(fd, 'utf8')));
+    const oldIds = new Set(prior.map((r) => r.id));
+    const newIds = new Set(records.map((r) => r.id));
+    const added = [...newIds].filter((id) => !oldIds.has(id)).sort();
+    const removed = [...oldIds].filter((id) => !newIds.has(id)).sort();
+    return added.length || removed.length ? { added, removed, mtimeMs: stat.mtimeMs } : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* the optional snapshot cannot block publication */ }
+    }
+  }
+}
+
+async function emitPlanChanged(stateDir, wave, session, ownerIds, { added, removed, mtimeMs }) {
+  const [nativeId] = readProcessLocalSessionIds();
+  // --session accepts the raw id or its semantic twin from the manifest.
+  const sessionId = session && ownerIds.includes(session) ? ownerIds[0] : session ?? nativeId;
+  if (!sessionId || !/^[\w.:-]+$/.test(sessionId)) return;
+  const repoRoot = dirname(resolve(stateDir));
+  const { resolveOwnLockRootFor } = await import('./lib/own-lock-root.mjs');
+  const { readLock } = await import('./lib/session-lock.mjs');
+  const { root } = resolveOwnLockRootFor({ sessionId, cwd: repoRoot });
+  const lock = readLock({ repoRoot: root });
+  // BV-004: mtime cannot distinguish overlapping sessions in one checkout, and
+  // a fresh started_at on resume can hide a real change. Revisit when either
+  // case needs reliable telemetry and the aggregate can carry its session id.
+  if (lock?.session_id === sessionId && mtimeMs < Date.parse(lock.started_at)) return;
+  const { emitEvent } = await import('./lib/events.mjs');
+  await emitEvent('orchestrator.wave.plan_changed', { session_id: sessionId, wave, added, removed }, { repoRoot });
+}
+
 /**
  * Materialize validated declarations in their required write order.
  *
@@ -487,6 +530,7 @@ export function materializeWaveScope(records, {
   // before this rule be reconciled away like any other orphan.
   const agentRecords = records.filter((r) => !isPeerRecordId(r.id));
   const perAgentPaths = agentRecords.map(({ id }) => resolve(scopeDir, `${id}.json`));
+  const planChange = changedPlanIds(aggregatePath, records);
 
   try {
     unlinkSync(aggregatePath);
@@ -508,6 +552,10 @@ export function materializeWaveScope(records, {
     throw new WriteError(`cannot write aggregate declaration ${aggregatePath}: ${aggregateResult?.error ?? 'unknown write failure'}`);
   }
 
+  const ownerIds = manifestSessionIds(stateDir, readFile);
+  if (planChange) {
+    emitPlanChanged(stateDir, wave, session, ownerIds, planChange).catch(() => {});
+  }
   recordManifestRole(stateDir, wave, writeJson, readFile);
 
   // #1103 — strictly AFTER the aggregate write. The aggregate is this command's
@@ -517,7 +565,7 @@ export function materializeWaveScope(records, {
   const { removed, retained } = reconcileOrphans({
     scopeDir,
     keepIds: agentRecords.map(({ id }) => id),
-    ownerIds: manifestSessionIds(stateDir, readFile),
+    ownerIds,
     sessionId: session,
     readDir,
     removeFile,
@@ -601,7 +649,6 @@ async function emitScopeMaterialized({ stateDir, wave, records }) {
       // own lock the way `wave-scope-binding.mjs` does (#1980/#1981): only within
       // the SAME repository, and still confirmed by `sessionAttribution()`'s
       // process-local-id === lock-raw-id check — so a peer's lock yields `{}`.
-      const { readProcessLocalSessionIds } = await import('./lib/session-identity/own-session.mjs');
       const [sessionId] = readProcessLocalSessionIds();
       if (sessionId) {
         const { resolveOwnLockRootFor } = await import('./lib/own-lock-root.mjs');

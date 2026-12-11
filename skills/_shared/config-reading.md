@@ -58,7 +58,7 @@ fi
 
 Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/parse-config.mjs"` to get the validated config JSON. If it exits with code 1, read stderr for the error and report to the user.
 
-Store the JSON output as `$CONFIG` for use throughout this skill — extract fields with `echo "$CONFIG" | jq -r '.field-name'`.
+Store the JSON output as `$CONFIG` for use throughout this skill — extract fields with `echo "$CONFIG" | jq -r '.field-name' | tr -d '\r'`.
 
 ### Handling `agents-per-wave` Overrides
 
@@ -86,7 +86,7 @@ The **session type picks the override** when the config carries one; `.default` 
 
 ```bash
 # Extract agent-mapping (returns null if not configured)
-AGENT_MAPPING=$(echo "$CONFIG" | jq -r '."agent-mapping" // empty')
+AGENT_MAPPING=$(echo "$CONFIG" | jq -r '."agent-mapping" // empty' | tr -d '\r')
 ```
 
 Example config in the project instruction file:

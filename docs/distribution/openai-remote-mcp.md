@@ -48,6 +48,20 @@ Der Server läuft als Container hinter einem TLS-Proxy. Der Container bindet nur
 5. DNS: einen A-Eintrag für den Host auf den Proxy.
 6. Prüfen: `curl https://<host>/healthz` liefert `{"status":"ok",…}`.
 
+### Origin-Prüfung beim ersten Redeploy
+
+Der Server prüft auf `/mcp` den `Origin`-Kopf (Schutz gegen DNS-Rebinding). Fehlt der Kopf, wie bei Server-zu-Server-Aufrufen, geht die Anfrage durch. Ist er gesetzt, muss er in der Liste stehen: fest eingebaut sind `https://chatgpt.com`, `https://claude.ai` und `https://claude.com`, weitere kommen aus `SO_MCP_ALLOWED_ORIGINS` (kommagetrennt, exakter Vergleich, keine Platzhalter). `SO_MCP_ORIGIN_POLICY` steuert die Folge: `enforce` antwortet auf eine fremde Origin mit 403, `report` lässt sie durch und zählt sie nur. Server und `docker-compose.yml` nehmen ohne Angabe `enforce`, wie es die Spezifikation verlangt.
+
+Gemessen am 2026-11-25: Claude Code 2.1.332 schickte gegen eine lokale Instanz in beiden SDK-Laufzeiten keinen `Origin`-Kopf (8 von 8 Anfragen `absent`). Für ChatGPT gibt es noch keine Messung. Deshalb läuft nur der erste Redeploy im Zählmodus:
+
+1. Für den ERSTEN Redeploy `SO_MCP_ORIGIN_POLICY=report` ausdrücklich in die `.env` des Hosts schreiben, neu bauen und starten.
+2. Nach einigen Tagen echter Nutzung `curl https://<host>/healthz` lesen. Der Block `origin` zählt `absent`, `allowed` und `rejected`, nie den Wert einer Origin.
+3. Steht `rejected` auf 0, die Zeile `SO_MCP_ORIGIN_POLICY=report` aus der `.env` entfernen (zurück zu `enforce`) und `docker compose up -d`. Steht dort mehr, die fehlende Origin klären (etwa über einen Client-Test), in `SO_MCP_ALLOWED_ORIGINS` eintragen und erst dann die Zeile entfernen.
+
+### Protokollversionen
+
+Der Server spricht beide Generationen des Protokolls an derselben Adresse. 2026-07-28 läuft zustandslos: Jede Anfrage nennt ihre Version in `params._meta` und im Kopf `MCP-Protocol-Version`, dazu `Mcp-Method` und bei `tools/call` `Mcp-Name`. Der Server beantwortet `server/discover` und setzt `resultType`, bei `tools/list` und `server/discover` zusätzlich `ttlMs` und `cacheScope`. Weichen Kopf und Inhalt ab, antwortet er mit 400 und `-32020`, eine unbekannte Methode mit 404 und `-32601`. Ältere Clients (2025-11-25 bis 2024-11-05) nutzen wie bisher `initialize` und `ping`, ohne die neuen Köpfe. Ein `initialize` ohne `params._meta` wählt den alten Weg, auch mit `MCP-Protocol-Version: 2026-07-28`, und bekommt eine ältere Version zurück. Eine Version, die der Server nicht kennt, beantwortet er mit 400 und `-32022` samt Liste der unterstützten Versionen.
+
 ## Absicherung
 
 Der Dienst ist öffentlich und ohne Anmeldung. Er wurde vor der Freischaltung von einem unabhängigen Security-Review geprüft (2026-11-23, kein kritischer oder hoher Befund). Was ihn eingrenzt:
@@ -70,7 +84,7 @@ Nach einem Release den Build-Kontext neu kopieren und neu bauen, damit der Wisse
 
 1. Im Portal `platform.openai.com/plugins` einen neuen Entwurf über „With MCP“ anlegen und das ZIP hochladen. An einen bestehenden Skills-only-Entwurf lässt sich kein Server anhängen.
 2. Unter „MCPs“ den Server verbinden: Das Portal zeigt ein Token für den Domain-Nachweis. Es kommt als `SO_MCP_OPENAI_CHALLENGE` in die `.env`; nach `docker compose up -d` liefert der Server es unter `/.well-known/openai-apps-challenge` aus.
-3. Den Werkzeug-Scan abwarten und je Werkzeug die drei Kennzeichen begründen.
+3. Den Werkzeug-Scan abwarten. Die drei Kennzeichen (`readOnlyHint`, `destructiveHint`, `openWorldHint`) müssen je Werkzeug als explizite Booleans gesetzt sein; eine Begründung je Kennzeichen verlangt OpenAI nicht mehr („Annotation justifications are no longer required“, Stand 2026-11-25, Quelle: https://developers.openai.com/plugins/plugin-guidelines).
 4. Die Demo-Aufnahme verlinken und einreichen. Der Absende-Klick braucht die Freigabe des Owners.
 
 ## Grenzen

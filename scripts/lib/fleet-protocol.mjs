@@ -251,6 +251,21 @@ const REPO_NAME_RE = /^[A-Za-z0-9._-]{1,100}(?:\/[A-Za-z0-9._-]{1,100})?$/;
 /** Lease `adresse` shape (a ListAgents peer name): no whitespace, no control bytes. */
 const ADRESSE_RE = /^[A-Za-z0-9._:@-]{1,128}$/;
 
+/** @param {unknown} v */
+function isPeerAdresse(v) {
+  return typeof v === 'string' && ADRESSE_RE.test(v);
+}
+
+/** @param {unknown} v */
+function checkLead(v) {
+  if (v === null) return null;
+  if (!isPlainObject(v)) return 'lead must be an object or null';
+  const { session_id, adresse } = /** @type {Record<string, unknown>} */ (v);
+  if (!isSafeSessionId(session_id)) return 'lead.session_id must be a safe id';
+  if (adresse !== null && !isPeerAdresse(adresse)) return 'lead.adresse must be a peer name or null';
+  return null;
+}
+
 /** Native harness session UUID shape (`CLAUDE_CODE_SESSION_ID`). */
 const NATIVE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -280,6 +295,9 @@ const CHECKIN_FIELD_CHECKS = {
   // Optional (#1839): the process-local native id, the fallback file key when the
   // semantic id is occupied by another repo; the navigator matches on it too.
   session_uuid: (v) => (isNativeUuid(v) ? null : 'session_uuid must be a native UUID'),
+  lead: checkLead,
+  vorgaenger: (v) =>
+    v === null || isSafeSessionId(v) ? null : 'vorgaenger must be a safe id or null',
   plattform: (v) => (PLATTFORMEN.includes(/** @type {string} */ (v)) ? null : `plattform must be one of ${PLATTFORMEN.join('|')}`),
   // A repo NAME (optionally `group/name`), never a filesystem path: the value
   // travels in `orchestrator.fleet.checkin`, which may leave the host over the
@@ -350,7 +368,7 @@ function leaseProblem(lease) {
   // the operator's session-start banner, so control bytes are refused here.
   if (!isSafeSessionId(l.session_id)) return 'lease.session_id missing or not a safe id';
   if (!PLATTFORMEN.includes(/** @type {string} */ (l.plattform))) return `lease.plattform must be one of ${PLATTFORMEN.join('|')}`;
-  if (l.adresse !== undefined && l.adresse !== null && !(typeof l.adresse === 'string' && ADRESSE_RE.test(l.adresse))) {
+  if (l.adresse !== undefined && l.adresse !== null && !isPeerAdresse(l.adresse)) {
     return 'lease.adresse must be null or a peer name [A-Za-z0-9._:@-] (1..128 chars)';
   }
   if (l.uebergabe_an !== undefined && l.uebergabe_an !== null && typeof l.uebergabe_an !== 'string') {

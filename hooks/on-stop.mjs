@@ -778,10 +778,12 @@ async function handleSubagentStop(input, reaperTrigger = null) {
   // key can reach the prototype setter (CWE-1321, semgrep
   // prototype-pollution-object-assign).
   // `wave` / `wave_role` (#2218) — the wave this agent ran in, from THIS
-  // session's own wave-scope manifest; both keys OMITTED when unknown (never
-  // `wave: 0`, HR-105). Set by the producer so the role travels with the wave;
-  // emitEvent's envelope fill only ever adds `wave` without a role.
-  let waveFields = {};
+  // session's own wave-scope manifest. Unknown is `wave: null` with `wave_role`
+  // omitted (never `wave: 0`, HR-105). Set by the producer so the role travels
+  // with the wave; for a `null`, emitEvent's envelope fill still runs (it reads
+  // the project dir, not the agent's cwd) and replaces it with a wave it can
+  // prove, without a role.
+  let waveFields = { wave: null };
   try { waveFields = ownWaveFields(input); } catch { /* telemetry never blocks the hook */ }
 
   try {

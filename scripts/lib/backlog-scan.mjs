@@ -178,10 +178,8 @@ export function summarizeIssues(issues, nowMs = Date.now()) {
 
     for (const name of labelNames) {
       byLabel[name] = (byLabel[name] || 0) + 1;
-      // Scope-tolerant: the canonical spelling is the scoped `priority::<level>`,
-      // but the label-data migration trails the producer migration, so issues
-      // carrying the legacy `priority:<level>` must keep counting.
-      const key = normalizeLabel(name);
+      // Match scoped and unscoped priority labels, including the consumer prio alias.
+      const key = normalizeLabel(name).replace(/^prio:/, 'priority:');
       if (key === 'priority:critical') criticalCount += 1;
       else if (key === 'priority:high') highCount += 1;
     }

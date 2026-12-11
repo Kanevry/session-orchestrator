@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// Exit codes: 0 = scanned, no leakage; 1 = leakage found, a guard disabled, or the scan
+// could not run; 2 = not measured (0 files scanned, no verdict either way, #2289). Exit 2
+// wins over FAIL lines printed before the file count is known (e.g. owner patterns unavailable).
 
 import { readFileSync, readdirSync, statSync, existsSync, realpathSync, lstatSync, openSync, fstatSync, closeSync, readSync, constants } from 'node:fs';
 import { join, extname, relative, basename, sep, resolve, dirname, isAbsolute } from 'node:path';
@@ -36,7 +39,7 @@ if (isMain && packedIndex >= 0 && (!packedInventoryPath || packedInventoryPath.s
   console.error('packed-files requires an inventory path'); process.exit(1);
 }
 if (isMain && !pluginRoot) {
-  console.error('Usage: check-owner-leakage.mjs <plugin-root> [--include-untracked] [--require-owner-patterns] [--require-confidential-names] [--public-export]');
+  console.error('Usage: check-owner-leakage.mjs <plugin-root> [--include-untracked] [--require-owner-patterns] [--require-confidential-names] [--public-export] [--packed-files <inventory.json>]  (exit 0 clean, 1 leak/guard/error, 2 not measured)');
   process.exit(1);
 }
 
@@ -623,10 +626,17 @@ function getTrackedFiles() {
     const args = ['ls-files', '-z', '--cached'];
     if (includeUntracked) args.push('--others', '--exclude-standard');
     const output = execFileSync('git', args, { cwd: pluginRoot, encoding: 'utf8' });
-    return output
+    const files = output
       .split('\0')
       .filter(Boolean)
       .map((f) => join(pluginRoot, f));
+    if (files.length > 0) return files;
+    // An empty listing at the worktree root still defines the Git scan scope.
+    // An untracked subdirectory can be an export and needs its own inventory (#2289).
+    // `--show-prefix` is empty exactly at the root, independent of how the path was
+    // typed (a case variant on case-insensitive APFS defeats a path comparison).
+    const prefix = execFileSync('git', ['rev-parse', '--show-prefix'], { cwd: pluginRoot, encoding: 'utf8' });
+    return prefix.trim() === '' ? files : walkDir(pluginRoot);
   } catch {
     return walkDir(pluginRoot);
   }
@@ -702,6 +712,8 @@ function safeDiagnosticPath(value, confidentialPatterns = []) {
 
 let passed = 0;
 let failed = 0;
+/** Exit code of a run that scanned 0 files (#2289); see the header. */
+const EXIT_NOT_MEASURED = 2;
 
 function pass(msg) {
   console.log(`  PASS: ${msg}`);
@@ -748,6 +760,16 @@ const scanFiles = textFiles.filter((f) => {
   if (!packedInventoryPath && !publicExport && SELF_EXCLUSIONS.has(rel)) return false;
   return true;
 });
+
+// #2289: nothing read is no verdict. Checked before any PASS line can print (the
+// --public-export block below passes on "0 files" too); the Results line is
+// deliberately not the parsed `N passed, N failed (N scanned files)` shape.
+if (scanFiles.length === 0) {
+  console.log(`  NOT MEASURED: 0 files scanned under the target (${allFiles.length} listed, none scannable text); no verdict`);
+  console.log('');
+  console.log(`Results: not measured, ${failed} failed (0 scanned files)`);
+  process.exit(EXIT_NOT_MEASURED);
+}
 
 const cp11 = await getConfidentialNamePatterns({ required: requireConfidentialNames });
 const cp11Patterns = cp11.patterns;

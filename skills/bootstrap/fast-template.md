@@ -216,7 +216,7 @@ NODE
 ) || exit 2
 printf '%s\n' "$RULES_RESULT"
 while IFS= read -r _file; do BOOTSTRAP_FILES+=("$_file"); done \
-  < <(printf '%s\n' "$RULES_RESULT" | jq -r '.created[]')
+  < <(printf '%s\n' "$RULES_RESULT" | jq -r '.created[]' | tr -d '\r')
 if [[ ! -e "$REPO_ROOT/.claude/loop.md" && ! -L "$REPO_ROOT/.claude/loop.md" ]]; then
   cp "${CLAUDE_PLUGIN_ROOT}/templates/_shared/loop.md" "$REPO_ROOT/.claude/loop.md"
   BOOTSTRAP_FILES+=(.claude/loop.md)
@@ -266,7 +266,7 @@ tier: fast
 archetype: null
 timestamp: <current ISO 8601 UTC — e.g., 2026-04-16T09:30:00Z>
 source: <claude-init | plugin-template>
-plugin-version: <session-orchestrator plugin version — read from ${CLAUDE_PLUGIN_ROOT}/package.json .version field>
+plugin-version: <session-orchestrator plugin version — read from ${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json .version field>
 bootstrapped-at: <current ISO 8601 UTC — same value as timestamp; distinct field for age-validation probe>
 LOCK
 mv "$_LOCK_TMP" "$REPO_ROOT/.orchestrator/bootstrap.lock"

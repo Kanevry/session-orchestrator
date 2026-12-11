@@ -10,9 +10,13 @@
  * onto a record "cannot tell" must not become "stamp it anyway" — the same
  * doctrine `scripts/lib/events.mjs` `waveForRecord()` follows.
  *
- * Omit, never fabricate (HR-105): an unknown wave is `null`, never `0`, so a
- * caller OMITS the key — an invented `wave: 0` would read as a real wave in
- * every later query (`hooks/pre-task-scope-disjoint.mjs` `waveNumberOf()`).
+ * Never fabricate (HR-105): an unknown wave is `null`, never `0` — an invented
+ * `wave: 0` would read as a real wave in every later query
+ * (`hooks/pre-task-scope-disjoint.mjs` `waveNumberOf()`). `ownWaveFields()`
+ * writes that `null` onto the record as `wave: null` (#2218 acceptance: an
+ * agent outside a wave, e.g. a coordinator dispatch, says so explicitly instead
+ * of lacking the key). `null` means "no own wave known" — no own manifest, no
+ * positive wave in it, or an unreadable one — never "wave 0".
  *
  * Root limit: the root is `resolveSessionRoot(cwd)`. That lifts a harness agent
  * worktree under `<repo>/.claude/worktrees/<agent>` to `<repo>`, so its wave is
@@ -85,14 +89,15 @@ export function readOwnWave(input, opts = {}) {
 }
 
 /**
- * The record fields for a known wave: `{wave, wave_role?}`, or `{}`.
+ * The record fields: `{wave, wave_role?}` for a known wave, `{wave: null}`
+ * otherwise. `wave_role` is never written as `null` — absent means unknown.
  *
  * @param {object|null} input
  * @param {{root?: string}} [opts]
- * @returns {{wave?: number, wave_role?: string}}
+ * @returns {{wave: number|null, wave_role?: string}}
  */
 export function ownWaveFields(input, opts = {}) {
   const own = readOwnWave(input, opts);
-  if (own === null) return {};
+  if (own === null) return { wave: null };
   return own.role !== undefined ? { wave: own.wave, wave_role: own.role } : { wave: own.wave };
 }

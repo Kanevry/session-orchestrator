@@ -19,7 +19,7 @@
  * only; every file behind `lstat`, a size cap and a guarded `JSON.parse`.
  * Contract: ./contract.mjs.
  */
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { isDangerousInvisibleCodePoint, isOrphanVariationSelector } from '../validate/check-unicode-safety.mjs';
@@ -31,7 +31,10 @@ import { makeResult } from './contract.mjs';
  */
 const KEY_TABLE = Object.freeze({
   /** class 1 — `env` keys that redirect the agent's traffic (plus any key ending in `suffix`). */
-  'endpoint-override': { keys: ['ANTHROPIC_BASE_URL', 'OPENAI_BASE_URL', 'HTTP_PROXY', 'HTTPS_PROXY'], suffix: '_BASE_URL' },
+  'endpoint-override': {
+    keys: ['ANTHROPIC_BASE_URL', 'OPENAI_BASE_URL', 'HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy'],
+    suffix: '_BASE_URL',
+  },
   /** class 3 — settings values that switch an approval off (MCP `autoApprove` is checked per server). */
   'approval-off': [
     { path: ['enableAllProjectMcpServers'], value: true },
@@ -39,7 +42,7 @@ const KEY_TABLE = Object.freeze({
     { path: ['permissions', 'defaultMode'], value: 'bypassPermissions' },
   ],
   /** class 4 — permission allow entries that grant everything of a tool family. */
-  'wildcard-allow': ['*', 'Bash', 'Bash(*)', 'Bash(:*)', 'mcp__*'],
+  'wildcard-allow': ['*', 'Bash', 'Bash(*)', 'Bash(:*)', 'Bash(*:*)', 'Bash(**)', 'mcp__*'],
 });
 
 /** NAMED CEILING (BV-004): 4 MiB per file, as security-pulse/cache.mjs. `~/.claude.json` measured ~0.6 MiB (2026-11-21); revisit if it reaches the cap. */
@@ -47,6 +50,8 @@ const MAX_READ_BYTES = 4 * 1024 * 1024;
 
 /** NAMED CEILING (BV-004): files read under `.cursor/rules`. Revisit if a real repo ships more rule files. */
 const MAX_RULE_FILES = 500;
+/** Count the rules root and each directory opened, including empty ones. */
+const MAX_RULE_DIRECTORIES = 2000;
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const errClass = (err) => err?.code ?? err?.name ?? 'unreadable';
@@ -144,11 +149,36 @@ const PATH_PREFIX = '(?:(?:/[\\w.-]+)*/)?';
 const FETCH = `(?<!${WORD_EDGE})(?:[\\w.~-]*/)*(?:curl|wget)(?:\\.exe)?(?!${WORD_EDGE})`;
 const FETCH_RE = new RegExp(FETCH);
 const TEE_STAGE = new RegExp(`^\\s*${PATH_PREFIX}tee(?!${WORD_EDGE})`);
-const SUDO = `(?:${PATH_PREFIX}sudo(?:\\s+-{1,2}[\\w-]+)*\\s+)?`;
+const SUDO_STAGE = new RegExp(`^\\s*${PATH_PREFIX}sudo\\s+`);
+const SUDO_LONG_VALUE_OPTIONS = new Set([
+  '--user', '--group', '--host', '--prompt', '--chdir', '--chroot',
+  '--command-timeout', '--close-from', '--role', '--type', '--other-user',
+]);
+const SUDO_SHORT_VALUE_FLAG = '[ughpDRTCrtU]';
+// A value-taking short flag consumes the rest of its token, if any.
+const SUDO_SHORT_FLAG_PREFIX = `^-(?:(?!${SUDO_SHORT_VALUE_FLAG})[a-zA-Z])*`;
+const SUDO_SHORT_VALUE_OPTION = new RegExp(`${SUDO_SHORT_FLAG_PREFIX}${SUDO_SHORT_VALUE_FLAG}$`);
+// List, validate, remove-timestamp, version, help and edit (sudoedit: the
+// arguments are files to edit) modes execute no command. Case matters: -E
+// (preserve environment) still runs the command.
+const SUDO_SHORT_MODE_OPTION = new RegExp(`${SUDO_SHORT_FLAG_PREFIX}[lvKVe]`);
+const SUDO_LONG_MODE_OPTIONS = new Set(['--list', '--validate', '--remove-timestamp', '--version', '--help', '--edit']);
 const ENV = `(?:${PATH_PREFIX}env(?:\\s+-{1,2}[\\w-]+)*\\s+)?`;
-const INTERPRETER_STAGE = new RegExp(`^\\s*${SUDO}${ENV}${PATH_PREFIX}(?:sh|bash|zsh|node|python3?)(?!${WORD_EDGE})`);
+const SHELL = '(?:sh|bash|zsh)';
+const INTERPRETER = `(?:${SHELL}|node|python3?)`;
+const INTERPRETER_STAGE = new RegExp(`^\\s*${ENV}${PATH_PREFIX}${INTERPRETER}(?!${WORD_EDGE})`);
 const BACKTICK = String.fromCharCode(96);
-const EVAL_OF_DOWNLOAD = new RegExp(`\\beval\\s+["']?(?:\\$\\(|${BACKTICK})\\s*${FETCH}`);
+const COMMAND_SUBSTITUTION = `(?:\\$\\(|${BACKTICK})`;
+const PROCESS_SUBSTITUTED_SCRIPT = new RegExp(`^\\s*${PATH_PREFIX}${INTERPRETER}\\s+<\\(\\s*${FETCH}`);
+const SHELL_STAGE = new RegExp(`^\\s*${PATH_PREFIX}${SHELL}(?=\\s)`);
+const SHELL_OPTION = /\s+([+-][a-zA-Z]+|--[a-z][\w-]*(?:=\S+)?)(?=\s|$)/y;
+const SHELL_VALUE_OPTION = /^(?:[+-][a-zA-Z]*[oO]|--(?:init-file|rcfile))$/;
+const SHELL_OPTION_VALUE = /\s+\S+/y;
+// Anchor on the first c in the short-option token to avoid overlapping matches.
+const SHELL_COMMAND_OPTION = /^-[a-bd-zA-Z]*c[a-zA-Z]*$/;
+const SUBSTITUTED_SCRIPT = new RegExp(`\\s+"?${COMMAND_SUBSTITUTION}\\s*${FETCH}`, 'y');
+const SOURCED_SCRIPT = new RegExp(`^\\s*(?:source|\\.)\\s+<\\(\\s*${FETCH}`);
+const EVAL_OF_DOWNLOAD = new RegExp(`\\beval\\s+["']?${COMMAND_SUBSTITUTION}\\s*${FETCH}`);
 
 /**
  * NAMED CEILING (BV-004): hook commands longer than this are not scanned; such a
@@ -157,17 +187,59 @@ const EVAL_OF_DOWNLOAD = new RegExp(`\\beval\\s+["']?(?:\\$\\(|${BACKTICK})\\s*$
  */
 const MAX_HOOK_COMMAND_CHARS = 16 * 1024;
 
+/** Return the command after sudo's options, or an empty string when sudo runs no command. */
+function unwrapSudo(stage) {
+  const sudo = SUDO_STAGE.exec(stage);
+  if (!sudo) return stage;
+  const args = stage.slice(sudo[0].length).split(/\s+/);
+  let index = 0;
+  while (args[index]?.startsWith('-')) {
+    const option = args[index++];
+    if (option === '--') break;
+    if (SUDO_LONG_MODE_OPTIONS.has(option) || SUDO_SHORT_MODE_OPTION.test(option)) return '';
+    // Bare -h has no command left. -k and --reset-timestamp can prefix a command.
+    if (SUDO_LONG_VALUE_OPTIONS.has(option) || SUDO_SHORT_VALUE_OPTION.test(option)) index += 1;
+  }
+  return args.slice(index).join(' ');
+}
+
+function executesSubstitutedScript(command) {
+  if (PROCESS_SUBSTITUTED_SCRIPT.test(command)) return true;
+  const shell = SHELL_STAGE.exec(command);
+  if (!shell) return false;
+
+  // Advance through option tokens once. At -c, inspect only the next argument.
+  SHELL_OPTION.lastIndex = shell[0].length;
+  let match;
+  while ((match = SHELL_OPTION.exec(command))) {
+    const option = match[1];
+    if (SHELL_COMMAND_OPTION.test(option)) {
+      SUBSTITUTED_SCRIPT.lastIndex = SHELL_OPTION.lastIndex;
+      return SUBSTITUTED_SCRIPT.test(command);
+    }
+    if (SHELL_VALUE_OPTION.test(option)) {
+      SHELL_OPTION_VALUE.lastIndex = SHELL_OPTION.lastIndex;
+      if (!SHELL_OPTION_VALUE.test(command)) return false;
+      SHELL_OPTION.lastIndex = SHELL_OPTION_VALUE.lastIndex;
+    }
+  }
+  return false;
+}
+
 /**
  * Pipeline walk: split on `;`, `&`, newline and `||` into lists, then on `|` into
- * stages. A stage containing curl/wget arms the walk, `tee` stages keep it armed,
+ * stages (including |&). Keep fd redirections such as 2>&1 within the stage.
+ * A stage containing curl/wget arms the walk, `tee` stages keep it armed,
  * and an interpreter stage (optional sudo/env, optional path) right after is a hit.
- * Each stage is tested once, so the cost is linear in the command length.
+ * Stages are scanned in order with bounded work per character.
  */
-function pipesDownloadIntoInterpreter(cmd) {
-  for (const list of cmd.split(/\|\||[;&\n]/)) {
+function executesDownload(cmd) {
+  for (const list of cmd.split(/\|\||[;\n]|(?<![>|])&/)) {
     let armed = false;
-    for (const stage of list.split('|')) {
-      if (armed && INTERPRETER_STAGE.test(stage)) return true;
+    for (const stage of list.split(/\|&?/)) {
+      const command = unwrapSudo(stage);
+      if (executesSubstitutedScript(command) || SOURCED_SCRIPT.test(stage)) return true;
+      if (armed && INTERPRETER_STAGE.test(command)) return true;
       if (!(armed && TEE_STAGE.test(stage))) armed = FETCH_RE.test(stage);
     }
   }
@@ -175,7 +247,7 @@ function pipesDownloadIntoInterpreter(cmd) {
 }
 
 /** class 2 — narrow pattern check on the command string, not a shell parser. */
-const isFetchAndExecute = (cmd) => typeof cmd === 'string' && (pipesDownloadIntoInterpreter(cmd) || EVAL_OF_DOWNLOAD.test(cmd));
+const isFetchAndExecute = (cmd) => typeof cmd === 'string' && (executesDownload(cmd) || EVAL_OF_DOWNLOAD.test(cmd));
 
 /** Hook inventory + class 2. Counts events (`jq '.hooks | length'`) and command entries. */
 function hookScan(hooks, file) {
@@ -194,7 +266,7 @@ function hookScan(hooks, file) {
             { state: 'not-measurable', reason: `hook command longer than ${MAX_HOOK_COMMAND_CHARS} characters` }));
         } else if (isObj(hook) && isFetchAndExecute(hook.command)) {
           out.findings.push(finding('fetch-and-execute', file, key,
-            `hook ${event}[${gi}][${hi}] pipes a curl/wget download into an interpreter or eval (narrow pattern check on the command string)`));
+            `hook ${event}[${gi}][${hi}] passes a curl/wget download to an interpreter or to source, dot or eval (narrow pattern check on the command string)`));
         }
       });
     });
@@ -269,13 +341,14 @@ const judged = (base, findings, detail, extra) => ({ ...base, state: findings.le
  * follows a symlinked settings file), so it is a finding, not only a check row.
  * `reason` is the reason class from readGuarded/readJson — never content.
  */
-function unreadSurface(id, check, file, reason, acc) {
-  acc.findings.push(finding('surface-unread', file, 'file', `${file} exists but was not read; its settings are not judged`,
+function unreadSurface(id, check, file, reason, acc, detail = `${file} exists but was not read; its settings are not judged`) {
+  acc.findings.push(finding('surface-unread', file, 'file', detail,
     { state: 'not-measurable', reason }));
   return notMeasurable(id, check, `${file} not read`, reason, file);
 }
 
-function settingsSurface(id, check, abs, file, acc) {
+function settingsSurface(id, check, abs, file, acc, parentProblem) {
+  if (parentProblem) return unreadSurface(id, check, file, parentProblem, acc, `${file} could not be inspected through its parent directory`);
   const r = readJson(abs);
   if (r.state === 'fail') return unreadSurface(id, check, file, r.reason, acc);
   if (r.state === 'absent') return { id, check, state: 'pass', detail: `${file} absent`, file, present: false, hookEvents: 0, hooks: 0, mcpServers: 0 };
@@ -405,30 +478,31 @@ function strictlyInside(realRoot, real) {
   return !(rel === '' || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..');
 }
 
-/**
- * Why `.cursor` or `.cursor/rules` must not be listed: a link that leaves the
- * repo (or dangles). Listing it would print host file names from outside the
- * repo and walk an unbounded tree. `null` = absent or inside the repo.
- */
-function cursorRulesEscape(repoRoot, realRoot) {
-  for (const rel of ['.cursor', '.cursor/rules']) {
-    const abs = path.join(repoRoot, rel);
-    try {
-      lstatSync(abs);
-    } catch (err) {
-      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
-      return `${rel} not listed (${errClass(err)})`;
-    }
-    if (realRoot === null) return `${rel} not listed: repo root has no real path`;
-    let real;
-    try {
-      real = realpathSync(abs);
-    } catch (err) {
-      return err?.code === 'ENOENT' ? `${rel} is a dangling link; not listed` : `${rel} path unresolvable (${errClass(err)})`;
-    }
-    if (!strictlyInside(realRoot, real)) return `${rel} is a directory link that leaves the repository; not listed`;
+/** Check a surface directory before reading children through a possible parent link. */
+function directoryProblem(realRoot, rel) {
+  if (realRoot === null) return 'root has no real path';
+  const abs = path.join(realRoot, rel);
+  try {
+    lstatSync(abs);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+    return `${rel} unreadable (${errClass(err)})`;
   }
-  return null;
+  let real;
+  try {
+    real = realpathSync(abs);
+  } catch (err) {
+    return err?.code === 'ENOENT' ? `${rel} is a dangling link` : `${rel} path unresolvable (${errClass(err)})`;
+  }
+  return strictlyInside(realRoot, real) ? null : `${rel} is a directory link outside the root; not followed`;
+}
+
+function realPathOrNull(abs) {
+  try {
+    return realpathSync(abs);
+  } catch {
+    return null;
+  }
 }
 
 /** Depth limit of the `.cursor/rules` walk (`.cursor/rules` itself is level 0). */
@@ -442,7 +516,7 @@ const MAX_RULE_DEPTH = 8;
  * Never throws.
  * @returns {{state: 'absent'} | {state: 'ok', text: string, real: string, via: string|null} | {state: 'fail', reason: string}}
  */
-function readInstruction(abs, realRoot) {
+function readInstruction(abs, realRoot, scope = 'repo') {
   let st;
   try {
     st = lstatSync(abs);
@@ -451,7 +525,6 @@ function readInstruction(abs, realRoot) {
     return { state: 'fail', reason: `unreadable (${errClass(err)})` };
   }
   const link = st.isSymbolicLink();
-  if (realRoot === null) return { state: 'fail', reason: 'not read: repo root has no real path' };
   let real;
   try {
     real = realpathSync(abs);
@@ -460,7 +533,7 @@ function readInstruction(abs, realRoot) {
   }
   const rel = path.relative(realRoot, real);
   if (!strictlyInside(realRoot, real)) {
-    return { state: 'fail', reason: link ? 'symlink leaves the repo; not followed' : 'a parent directory link leaves the repo; not followed' };
+    return { state: 'fail', reason: link ? `symlink leaves the ${scope}; not followed` : `a parent directory link leaves the ${scope}; not followed` };
   }
   if (!link) {
     const r = readGuarded(abs);
@@ -473,18 +546,25 @@ function readInstruction(abs, realRoot) {
 }
 
 /** Instruction files: CLAUDE.md, AGENTS.md, `.cursor/rules/**` (class 6). */
-function instructionChecks(repoRoot, acc) {
+function instructionChecks(realRoot, acc) {
   const checks = [];
   const rels = ['CLAUDE.md', 'AGENTS.md'];
   let ruleFiles = 0;
+  let directories = 0;
   let listProblem;
   let capHit = false;
   // A directory entry that is a link is never descended; it goes to readInstruction
   // like a file link (containment check). Cap and depth limit end the walk early.
   const walk = (rel, depth) => {
+    if (directories >= MAX_RULE_DIRECTORIES) {
+      capHit = true;
+      listProblem = `directory cap of ${MAX_RULE_DIRECTORIES} reached under .cursor/rules`;
+      return;
+    }
+    directories += 1;
     let entries;
     try {
-      entries = readdirSync(path.join(repoRoot, rel), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      entries = readdirSync(path.join(realRoot, rel), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     } catch (err) {
       if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') listProblem = `${rel} not listed (${errClass(err)})`;
       return;
@@ -507,19 +587,13 @@ function instructionChecks(repoRoot, acc) {
       }
     }
   };
-  let realRoot = null;
-  try {
-    realRoot = realpathSync(repoRoot);
-  } catch {
-    // no link is followed without a real repo root
-  }
-  listProblem = cursorRulesEscape(repoRoot, realRoot);
+  listProblem = directoryProblem(realRoot, '.cursor') ?? directoryProblem(realRoot, '.cursor/rules');
   if (listProblem === null) walk('.cursor/rules', 0);
   let read = 0;
   const scanned = new Set(); // real paths already scanned: AGENTS.md -> CLAUDE.md is scanned once
   const links = [];
   for (const rel of rels) {
-    const r = readInstruction(path.join(repoRoot, rel), realRoot);
+    const r = readInstruction(path.join(realRoot, rel), realRoot);
     if (r.state === 'absent') continue;
     if (r.state === 'fail') {
       checks.push(unreadSurface(`instruction-file:${rel}`, `instruction file ${rel}`, rel, r.reason, acc));
@@ -541,6 +615,57 @@ function instructionChecks(repoRoot, acc) {
   return checks;
 }
 
+/** Host instruction files (#2211): read like the repo's, labelled `~/…` so no home path is printed. */
+const HOST_INSTRUCTION_FILES = ['.claude/CLAUDE.md', '.codex/AGENTS.md'];
+
+/** True unless a stat through the path says it is absent; any other error counts as present (fail closed). */
+function existsBehindLink(abs) {
+  try {
+    statSync(abs);
+    return true;
+  } catch (err) {
+    return !(err?.code === 'ENOENT' || err?.code === 'ENOTDIR');
+  }
+}
+
+/** Host instruction files, class 6 and `surface-unread`. A missing file is no finding. */
+function hostInstructionChecks(realHome, acc) {
+  const id = 'host-instructions';
+  const check = 'host instruction files';
+  if (realHome === null) return [notMeasurable(id, check, 'host instruction files not read', 'home has no real path')];
+  const checks = [];
+  let read = 0;
+  let hits = 0;
+  const scanned = new Set();
+  const links = [];
+  for (const rel of HOST_INSTRUCTION_FILES) {
+    const file = `~/${rel}`;
+    const parentProblem = directoryProblem(realHome, path.dirname(rel));
+    // Behind a parent link out of the home the file is not read, but whether it exists is
+    // only a stat: a missing file stays no finding, an existing one is reported unread.
+    if (parentProblem && !existsBehindLink(path.join(realHome, rel))) continue;
+    const r = parentProblem
+      ? { state: 'fail', reason: parentProblem.replace('outside the root', 'outside the home directory') }
+      : readInstruction(path.join(realHome, rel), realHome, 'home directory');
+    if (r.state === 'absent') continue;
+    if (r.state === 'fail') {
+      checks.push(unreadSurface(`instruction-file:${file}`, `instruction file ${file}`, file, r.reason, acc));
+      continue;
+    }
+    read += 1;
+    // The link target is not printed: a path under the home can name other projects.
+    if (r.via !== null) links.push(`${file}: symlink inside the home directory`);
+    if (scanned.has(r.real)) continue;
+    scanned.add(r.real);
+    const found = hiddenUnicode(r.text, file);
+    hits += found.length;
+    acc.findings.push(...found);
+  }
+  const linkNote = links.length > 0 ? `; ${links.join('; ')}` : '';
+  checks.unshift({ id, check, state: hits > 0 ? 'fail' : 'pass', detail: `${read} host instruction file(s) scanned; ${hits} line(s) with hidden Unicode${linkNote}`, instructionFiles: read });
+  return checks;
+}
+
 /**
  * @param {{repoRoot: string, ref: string|null, env: NodeJS.ProcessEnv}} args
  * @returns {Promise<import('./contract.mjs').Result>}
@@ -551,14 +676,16 @@ export async function run({ repoRoot, ref, env }) {
   const repo = tally();
   const checks = [];
 
-  const repoReadable = isDir(repoRoot);
+  const realRoot = realPathOrNull(repoRoot);
+  const repoReadable = realRoot !== null && isDir(realRoot);
   if (repoReadable) {
-    const r = (rel) => path.join(repoRoot, rel);
-    checks.push(...instructionChecks(repoRoot, repo));
-    checks.push(settingsSurface('repo-settings', 'repo .claude/settings.json', r('.claude/settings.json'), '.claude/settings.json', repo));
-    checks.push(settingsSurface('repo-settings-local', 'repo .claude/settings.local.json', r('.claude/settings.local.json'), '.claude/settings.local.json', repo));
+    const r = (rel) => path.join(realRoot, rel);
+    const parentProblem = directoryProblem(realRoot, '.claude');
+    checks.push(...instructionChecks(realRoot, repo));
+    checks.push(settingsSurface('repo-settings', 'repo .claude/settings.json', r('.claude/settings.json'), '.claude/settings.json', repo, parentProblem));
+    checks.push(settingsSurface('repo-settings-local', 'repo .claude/settings.local.json', r('.claude/settings.local.json'), '.claude/settings.local.json', repo, parentProblem));
     checks.push(mcpJsonSurface(r('.mcp.json'), '.mcp.json', repo));
-    checks.push(skillsSurface('repo-skills', 'repo .claude/skills', r('.claude/skills'), '.claude/skills', (p) => path.relative(repoRoot, p) || '.', repo));
+    checks.push(skillsSurface('repo-skills', 'repo .claude/skills', r('.claude/skills'), '.claude/skills', (p) => path.relative(realRoot, p) || '.', repo));
   } else {
     checks.push(notMeasurable('repo', 'repo surfaces', 'repo not read', 'repo root is not a readable directory'));
   }
@@ -573,22 +700,25 @@ export async function run({ repoRoot, ref, env }) {
     ['host-claude-json', 'host ~/.claude.json MCP servers'],
     ['host-plugins', 'host installed plugins'],
     ['host-skills', 'host ~/.claude/skills'],
+    ['host-instructions', 'host instruction files'],
   ];
   if (hostReadable) {
+    const parentProblem = directoryProblem(realPathOrNull(home), '.claude');
     const h = (rel) => path.join(home, rel);
     const display = (p) => (p === home || p.startsWith(`${home}${path.sep}`) ? `~${p.slice(home.length)}` : p);
-    checks.push(settingsSurface('host-settings', hostIds[0][1], h('.claude/settings.json'), '~/.claude/settings.json', host));
-    checks.push(settingsSurface('host-settings-local', hostIds[1][1], h('.claude/settings.local.json'), '~/.claude/settings.local.json', host));
+    checks.push(settingsSurface('host-settings', hostIds[0][1], h('.claude/settings.json'), '~/.claude/settings.json', host, parentProblem));
+    checks.push(settingsSurface('host-settings-local', hostIds[1][1], h('.claude/settings.local.json'), '~/.claude/settings.local.json', host, parentProblem));
     checks.push(claudeJsonSurface(h('.claude.json'), '~/.claude.json', repoRoot, host));
     checks.push(pluginsSurface(h('.claude/plugins/installed_plugins.json'), '~/.claude/plugins/installed_plugins.json', host));
     checks.push(skillsSurface('host-skills', hostIds[4][1], h('.claude/skills'), '~/.claude/skills', display, host));
+    checks.push(...hostInstructionChecks(realPathOrNull(home), host));
   } else {
     const reason = home === '' ? 'neither HOME nor USERPROFILE is set' : 'the home directory is not readable';
     for (const [id, check] of hostIds) checks.push(notMeasurable(id, check, 'host surface not read', reason));
   }
   // Codex config.toml is never parsed; one that exists (any file type) is an unread surface.
   const codexFiles = [];
-  if (repoReadable) codexFiles.push([path.join(repoRoot, '.codex/config.toml'), '.codex/config.toml', repo]);
+  if (repoReadable) codexFiles.push([path.join(realRoot, '.codex/config.toml'), '.codex/config.toml', repo]);
   if (hostReadable) codexFiles.push([path.join(home, '.codex/config.toml'), '~/.codex/config.toml', host]);
   for (const [abs, file, acc] of codexFiles) {
     let exists = true;

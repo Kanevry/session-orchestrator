@@ -29,10 +29,25 @@
  * (e.g. `old_string:"90" new_string:"10"` or deleting a whole threshold line).
  *
  * Decision precedence:
- *   1. shouldRunHook('config-protection') gate — exit 0 when disabled.
- *   2. config-protection.enabled (false → allow silently).
- *   3. allow-config-weakening: true Session Config bypass → allow + ℹ note.
- *   4. heuristic → warn (stderr + event) | strict-block (event + deny envelope).
+ *   1. shouldRunHook('config-protection') gate — exit 0 when disabled. This is
+ *      the only OFF switch, and it is host-local: `SO_DISABLED_HOOKS` /
+ *      `SO_HOOK_PROFILE=minimal|off` in the launch environment (not from the
+ *      project settings file, #2398).
+ *   2. heuristic → warn (stderr + event) | strict-block (event + deny envelope).
+ *      `allow-config-weakening: true` and `config-protection.enabled: false` in
+ *      the Session Config are IGNORED (#2209, same reasoning as
+ *      `allow-destructive-ops` in #2089): the instruction file is
+ *      agent-writable, so it may not disarm this guard. When a key is set and an
+ *      edit loosens a gate, one stderr line says it was ignored; the verdict
+ *      does not change.
+ *   3. mode (#2371): a checked-in `config-protection.mode` can only tighten.
+ *      The effective mode is the stricter of the working copy and the committed
+ *      state (HEAD), so rewriting `strict` to `warn` in the working copy changes
+ *      nothing; an Edit/Write of the instruction file that lowers the mode in
+ *      effect is itself judged as a loosening. Downgrading is host-local only:
+ *      `SO_CONFIG_PROTECTION_MODE=warn` in the launch environment. The same
+ *      value from the `env` of `.claude/settings*.json` is ignored with one
+ *      stderr line (#2398): an agent can write that file.
  *
  * Exit code is ALWAYS 0 (post-#906). A strict-mode block is signalled solely by
  * the nested PreToolUse deny envelope emitDeny() writes to stdout — the docs
@@ -41,7 +56,7 @@
  * like a crash to the operator. Do not reintroduce `exit 2` here.
  */
 
-import { shouldRunHook } from './_lib/profile-gate.mjs';
+import { projectSettingsSource, shouldRunHook, warnProjectSourcedIgnored } from './_lib/profile-gate.mjs';
 import { isMainModule } from '../scripts/lib/is-main-module.mjs';
 
 import { promises as fs } from 'node:fs';
@@ -51,10 +66,29 @@ import { emitAllow, emitDeny } from '../scripts/lib/io.mjs';
 import { emitEvent } from '../scripts/lib/events.mjs';
 import { normalizeMsysPath } from '../scripts/lib/command-blocker.mjs';
 import { getProjectDir } from '../scripts/lib/platform.mjs';
+import { hookProgram } from '../scripts/lib/program-lookup.mjs';
+import { spawnSync } from '../scripts/lib/native-command.mjs';
 import {
   _parseConfigProtection,
   _isConfigWeakeningAllowed,
 } from '../scripts/lib/config/config-protection.mjs';
+
+/** #2209 — the Session Config key that used to disarm the guard and now only warns. */
+const IGNORED_KEY_WARNING =
+  '⚠ config-protection: `allow-config-weakening: true` in the Session Config of the ' +
+  'instruction file (CLAUDE.md / AGENTS.md) is ignored — an agent-writable file may not ' +
+  'disarm this guard, so it keeps judging.\n';
+
+/**
+ * #2209 part 2 — the checked-in master toggle is ignored too. Names the
+ * host-local way: the launch environment, which the guarded agent cannot reach
+ * (owner.yaml cannot switch a safety hook off, see hooks/_lib/profile-gate.mjs).
+ */
+const IGNORED_ENABLED_WARNING =
+  '⚠ config-protection: `config-protection.enabled: false` in the Session Config of the ' +
+  'instruction file (CLAUDE.md / AGENTS.md) is ignored — an agent-writable file may not ' +
+  'switch this guard off. The operator switches it off host-locally with ' +
+  'SO_DISABLED_HOOKS=config-protection in the launch environment.\n';
 
 // ---------------------------------------------------------------------------
 // Protected-file allow-list (matched against protectedConfigName(file_path))
@@ -114,24 +148,226 @@ function isProtectedName(name) {
 }
 
 /**
- * Resolve the protected-config name for a target, or null when it is not one.
- * The lexical name is tried first; an existing file is also judged by its
- * realpath, which names the file actually reached (a symlink, or a case
- * spelling the lexical fold does not cover).
+ * Classify a target: a protected config file (`configName`), one of the
+ * project's instruction files (`instructionFiles`), or neither. For a config
+ * file the lexical name is tried first, then the realpath, which names the
+ * file actually reached (a symlink, or a case spelling the lexical fold does
+ * not cover). A target that reaches an instruction file and no config file is
+ * an instruction file whatever it is called (#2373): a config-named link to
+ * CLAUDE.md is judged for the mode it carries, while CLAUDE.md linked to a
+ * config file keeps the config checks.
  *
  * @param {string} filePath
+ * @param {string} root — getProjectDir()
+ * @returns {Promise<{ configName: string|null, instructionFiles: string[] }>}
+ */
+async function classifyTarget(filePath, root) {
+  const real = await realpathOrNull(filePath);
+  const realName = real === null ? null : protectedConfigName(real);
+  const reachesConfig = realName !== null && isProtectedName(realName);
+  const instructionFiles = reachesConfig ? [] : await resolveInstructionFiles(filePath, root, real);
+  const lexical = protectedConfigName(filePath);
+  if (instructionFiles.length > 0) return { configName: null, instructionFiles };
+  if (isProtectedName(lexical)) return { configName: lexical, instructionFiles };
+  return { configName: reachesConfig ? realName : null, instructionFiles };
+}
+
+// ---------------------------------------------------------------------------
+// Session Config source + effective mode (#2371)
+// ---------------------------------------------------------------------------
+
+/** The instruction files the Session Config is read from, in read order. */
+const INSTRUCTION_FILES = ['CLAUDE.md', 'AGENTS.md'];
+
+/** Launch-environment variable that downgrades the mode host-locally (#2371). */
+const MODE_ENV = 'SO_CONFIG_PROTECTION_MODE';
+
+/**
+ * A path in the form two spellings of one file share: Windows spellings
+ * reduced, case folded where the volume folds it (same rule as protectedConfigName).
+ * @param {string} p
+ * @returns {string}
+ */
+function foldPath(p) {
+  // Normalize the raw spelling first: on win32 path.resolve would turn an MSYS
+  // `/c/repo` into `<current drive>:\c\repo` before the normalizer sees it.
+  const plain = path.resolve(normalizeMsysPath(p, process.platform));
+  return process.platform === 'darwin' || process.platform === 'win32' ? plain.toLowerCase() : plain;
+}
+
+/** CRLF → LF, the form the Edit tool matches slices in. @param {string} s @returns {string} */
+function toLf(s) {
+  return s.replaceAll('\r\n', '\n');
+}
+
+/** @param {string} p @returns {Promise<string|null>} */
+async function realpathOrNull(p) {
+  try { return await fs.realpath(p); } catch { return null; }
+}
+
+/**
+ * A missing leaf can still have a real parent and a chain of file aliases.
+ * Follow the final symlinks relative to their actual directory. Only ENOENT at
+ * the leaf establishes a creation target. Hardlinks have no path to follow
+ * (shell-created, outside this accident guard's scope).
+ * @param {string} p
  * @returns {Promise<string|null>}
  */
-async function resolveProtectedName(filePath) {
-  if (typeof filePath !== 'string' || !filePath) return null;
-  const lexical = protectedConfigName(filePath);
-  if (isProtectedName(lexical)) return lexical;
-  try {
-    const real = protectedConfigName(await fs.realpath(filePath));
-    if (isProtectedName(real)) return real;
-  } catch { /* missing or unreadable target → judged by its lexical name only */ }
+async function missingTargetPath(p) {
+  let current = normalizeMsysPath(p, process.platform);
+  const seen = new Set();
+  while (seen.size <= 40) {
+    const parent = await realpathOrNull(path.dirname(current));
+    if (parent === null) return null;
+    const leaf = path.join(parent, path.basename(current));
+    if (seen.has(leaf)) return null;
+    seen.add(leaf);
+    try {
+      if (!(await fs.lstat(leaf)).isSymbolicLink()) return null;
+    } catch (error) {
+      return error.code === 'ENOENT' ? leaf : null;
+    }
+    try {
+      const link = await fs.readlink(leaf);
+      current = path.isAbsolute(link) ? link : parent + path.sep + link;
+    } catch { return null; }
+  }
   return null;
 }
+
+/**
+ * All root instruction names that would see the proposed content.
+ * A CLAUDE.md or AGENTS.md in a subdirectory counts only when a root
+ * instruction name resolves to it (#2373).
+ * @param {string} filePath
+ * @param {string} root
+ * @param {string|null} real
+ * @returns {Promise<string[]>}
+ */
+async function resolveInstructionFiles(filePath, root, real) {
+  const lexical = foldPath(filePath);
+  const target = real ?? await missingTargetPath(filePath);
+  const matches = [];
+  for (const name of INSTRUCTION_FILES) {
+    const slot = path.join(root, name);
+    if (foldPath(slot) === lexical) {
+      matches.push(name);
+    } else if (target !== null) {
+      const slotTarget = real === null ? await missingTargetPath(slot) : await realpathOrNull(slot);
+      if (slotTarget !== null && foldPath(slotTarget) === foldPath(target)) matches.push(name);
+    }
+  }
+  return matches;
+}
+
+/**
+ * The Session Config text the hook judges: the first non-empty instruction
+ * file, CLAUDE.md before AGENTS.md. Missing files count as empty.
+ * @param {Record<string, string>} texts
+ * @returns {string}
+ */
+function sessionConfigText(texts) {
+  for (const name of INSTRUCTION_FILES) if (texts[name]) return texts[name];
+  return '';
+}
+
+/**
+ * Child env for git: an ambient `GIT_DIR` / `GIT_*` outranks `-C` (same filter
+ * as scripts/lib/ledger-path.mjs).
+ * @returns {Record<string, string>}
+ */
+function gitEnv() {
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!key.startsWith('GIT_')) env[key] = value;
+  }
+  return env;
+}
+
+/**
+ * True when the committed state (HEAD) sets `config-protection.mode: strict`,
+ * read in the hook's own order: the first non-empty instruction file at HEAD
+ * decides. Any git failure (no git, no repo, no commit, timeout) reads as "not
+ * strict", so the working copy alone decides — the pre-#2371 behaviour, never
+ * looser than it. Both files come from ONE `git cat-file --batch
+ * --follow-symlinks` call bounded at 1 s (hook budget 5 s, hooks/hooks.json),
+ * so a committed symlink (e.g. CLAUDE.md → AGENTS.md) is read as the file it
+ * names, not as its link text.
+ * @param {string} root
+ * @returns {boolean}
+ */
+function committedModeIsStrict(root) {
+  const r = spawnSync(
+    hookProgram('git', root),
+    ['-C', root, 'cat-file', '--batch', '--follow-symlinks'],
+    {
+      env: gitEnv(),
+      input: INSTRUCTION_FILES.map((name) => `HEAD:./${name}\n`).join(''),
+      stdio: ['pipe', 'pipe', 'ignore'],
+      timeout: 1000,
+      maxBuffer: 16 * 1024 * 1024,
+    }
+  );
+  if (r.status !== 0 || !Buffer.isBuffer(r.stdout)) return false;
+  for (const text of parseCatFileBatch(r.stdout)) {
+    if (text) return _parseConfigProtection(text).mode === 'strict';
+  }
+  return false;
+}
+
+/**
+ * Split `git cat-file --batch --follow-symlinks` output into one text per
+ * request, in request order: a found blob yields its content; `missing`, a
+ * non-blob object and the symlink outcomes `dangling` / `loop` / `notdir` /
+ * `symlink` (a link leaving the tree) yield ''. Sizes are byte counts, so the
+ * output is sliced as a Buffer.
+ * @param {Buffer} out
+ * @returns {string[]}
+ */
+function parseCatFileBatch(out) {
+  const texts = [];
+  let pos = 0;
+  while (pos < out.length) {
+    const nl = out.indexOf(0x0a, pos);
+    if (nl === -1) break;
+    const header = out.subarray(pos, nl).toString('utf8');
+    pos = nl + 1;
+    if (header.endsWith(' missing')) { texts.push(''); continue; }
+    const found = header.match(/^[0-9a-f]+ (\S+) (\d+)$/);
+    const special = header.match(/^(?:dangling|loop|notdir|symlink) (\d+)$/);
+    const size = Number(found ? found[2] : special ? special[1] : NaN);
+    if (!Number.isSafeInteger(size)) break; // unknown shape — stop reading, fail toward the working copy
+    texts.push(found && found[1] === 'blob' ? out.subarray(pos, pos + size).toString('utf8') : '');
+    pos += size + 1; // payload + trailing LF
+  }
+  return texts;
+}
+
+/**
+ * The mode in effect: `warn` when the launch environment (not the project
+ * settings file, #2398) downgrades it, else the stricter of the working copy
+ * and HEAD. HEAD is read only when the working copy is not already strict.
+ * @param {'warn'|'strict'} workingMode
+ * @param {string} root
+ * @returns {{ mode: 'warn'|'strict', source: 'env'|'working-copy'|'head' }}
+ */
+function effectiveMode(workingMode, root) {
+  if ((process.env[MODE_ENV] || '').trim().toLowerCase() === 'warn') {
+    // A value from an agent-writable settings file is no launch environment (#2398, #2408).
+    const fromProject = projectSettingsSource(MODE_ENV, root);
+    if (!fromProject) return { mode: 'warn', source: 'env' };
+    warnProjectSourcedIgnored(MODE_ENV, fromProject);
+  }
+  if (workingMode === 'strict') return { mode: 'strict', source: 'working-copy' };
+  if (committedModeIsStrict(root)) return { mode: 'strict', source: 'head' };
+  return { mode: 'warn', source: 'working-copy' };
+}
+
+/** Stderr note when HEAD, not the file on disk, made the mode strict (#2371). */
+const HEAD_STRICT_NOTE =
+  '⚠ config-protection: the committed instruction file (HEAD) sets `config-protection.mode: strict`; ' +
+  'a checked-in mode only tightens, so the working copy cannot lower it. The operator downgrades ' +
+  `host-locally with ${MODE_ENV}=warn in the launch environment.\n`;
 
 // ---------------------------------------------------------------------------
 // stdin reading (inline null-on-failure — never throw; mirrors the
@@ -420,6 +656,19 @@ function detectLoosening(basename, oldContent, newContent) {
   return reasons;
 }
 
+/**
+ * #2371 — the loosening reason of an instruction-file edit: the mode this hook
+ * reads drops from `strict` (a lowered line, a removed line or block, or a
+ * shadowing file) to `warn`. Tightening and neutral edits yield none.
+ *
+ * @param {'warn'|'strict'} before — mode read from the working copy before the edit
+ * @param {'warn'|'strict'} after — mode read with the edit applied
+ * @returns {string[]}
+ */
+function detectModeLowering(before, after) {
+  return before === 'strict' && after !== 'strict' ? [`config-protection.mode strict→${after}`] : [];
+}
+
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
@@ -438,9 +687,11 @@ async function main() {
   const filePath = toolInput?.file_path;
   if (typeof filePath !== 'string' || !filePath) return emitAllow();
 
-  // Only scan protected quality-gate config files — everything else allows.
-  const configName = await resolveProtectedName(filePath);
-  if (configName === null) return emitAllow();
+  // Only scan protected quality-gate config files and the project's own
+  // instruction files (#2371: they carry the mode) — everything else allows.
+  const root = getProjectDir();
+  const { configName, instructionFiles } = await classifyTarget(filePath, root);
+  if (configName === null && instructionFiles.length === 0) return emitAllow();
   const basename = path.basename(filePath);
 
   // Resolve old vs new content.
@@ -459,18 +710,27 @@ async function main() {
     try {
       oldContent = await fs.readFile(filePath, 'utf8');
     } catch {
-      // ENOENT (or unreadable) → FIRST-TIME CREATION. Nothing to loosen.
-      return emitAllow();
+      // ENOENT (or unreadable) → FIRST-TIME CREATION. Nothing to loosen in a
+      // config file; a first instruction file can still shadow the one the
+      // mode is read from today, so it is judged against an empty old file.
+      if (instructionFiles.length === 0) return emitAllow();
+      oldContent = '';
     }
   } else {
     // Edit / MultiEdit: reconstruct whole-file old vs new from the on-disk file.
+    // The Edit tool reads a file with CRLF as LF, matches the slices against
+    // that text and writes the line endings back (#2373, measured on Claude
+    // Code 2.1.334), so the simulation compares LF text with LF slices too.
     let fullOld;
     try {
-      fullOld = await fs.readFile(filePath, 'utf8');
+      fullOld = toLf(await fs.readFile(filePath, 'utf8'));
     } catch {
-      // File does not exist yet → not a real edit target (Edit/MultiEdit
-      // against a missing file is a no-op for our purposes). Nothing to loosen.
-      return emitAllow();
+      // File does not exist yet → for a config file not a real edit target
+      // (nothing to loosen). An instruction file can be CREATED by an Edit with
+      // an empty old_string, and a new one can shadow the file the mode is read
+      // from, so it is judged against an empty old file (as for Write).
+      if (instructionFiles.length === 0) return emitAllow();
+      fullOld = '';
     }
     // Collect the sequential edits: Edit = one (old_string,new_string,replace_all)
     // entry; MultiEdit = an ordered edits[] array of the same shape.
@@ -485,11 +745,19 @@ async function main() {
 
     let fullNew = fullOld;
     for (const e of edits) {
-      const os = typeof e?.old_string === 'string' ? e.old_string : '';
-      const ns = typeof e?.new_string === 'string' ? e.new_string : '';
-      if (os === '') continue; // empty old_string has no defined anchor — skip.
+      const os = typeof e?.old_string === 'string' ? toLf(e.old_string) : '';
+      const ns = typeof e?.new_string === 'string' ? toLf(e.new_string) : '';
+      if (os === '') {
+        // An empty old_string fills an empty or missing file with new_string;
+        // anywhere else it has no defined anchor — skip. Only the instruction
+        // file needs the fill (#2371): it can shadow the mode source.
+        if (instructionFiles.length > 0 && fullNew === '') fullNew = ns;
+        continue;
+      }
       const at = fullNew.indexOf(os);
-      if (at === -1) continue; // slice not present (already applied / stale) — skip.
+      // A stale slice is no evidence of loosening. Extend matching only for
+      // a normalization confirmed in the Edit tool, as with CRLF above.
+      if (at === -1) continue;
       // Literal replacement only: os may hold regex metacharacters and ns `$`
       // patterns, so neither goes through RegExp or String.replace.
       if (e.replace_all === true) {
@@ -502,30 +770,47 @@ async function main() {
     newContent = fullNew;
   }
 
-  // Read Session Config (enabled gate + bypass) from CLAUDE.md / AGENTS.md.
-  // Default-on; any read failure resolves to the parser defaults (enabled:true).
-  let cfgContent = '';
-  for (const file of ['CLAUDE.md', 'AGENTS.md']) {
+  // Read Session Config (mode + ignored-key checks) from CLAUDE.md / AGENTS.md.
+  // Any read failure resolves to the parser defaults (enabled:true, mode:warn).
+  /** @type {Record<string, string>} */
+  const instructionTexts = {};
+  for (const file of INSTRUCTION_FILES) {
     try {
-      cfgContent = await fs.readFile(path.join(getProjectDir(), file), 'utf8');
-      if (cfgContent) break;
-    } catch { /* try next candidate */ }
+      instructionTexts[file] = await fs.readFile(path.join(root, file), 'utf8');
+    } catch {
+      instructionTexts[file] = '';
+    }
   }
+  const cfgContent = sessionConfigText(instructionTexts);
+  const { enabled, mode: workingMode } = _parseConfigProtection(cfgContent);
 
-  const { enabled, mode } = _parseConfigProtection(cfgContent);
-  if (!enabled) return emitAllow();
-
-  // Per-session bypass (mirrors allow-destructive-ops) — allow + ℹ note, no event.
-  if (_isConfigWeakeningAllowed(cfgContent)) {
-    process.stderr.write('ℹ config-protection bypassed (allow-config-weakening: true)\n');
-    return emitAllow();
-  }
-
-  // Heuristic.
-  const reasons = detectLoosening(configName, oldContent, newContent);
+  // Heuristic. An instruction file is judged only for the mode it carries — the
+  // config-file heuristics would read its prose ("error", "off", "lines: 80").
+  // The mode after the edit is read the way this hook reads it, so emptying
+  // CLAUDE.md in favour of a laxer AGENTS.md (or the reverse shadowing) counts.
+  for (const name of instructionFiles) instructionTexts[name] = newContent;
+  const reasons = instructionFiles.length === 0
+    ? detectLoosening(configName, oldContent, newContent)
+    : detectModeLowering(workingMode, _parseConfigProtection(sessionConfigText(instructionTexts)).mode);
   if (reasons.length === 0) return emitAllow(); // tightening / neutral
 
-  const blocked = mode === 'strict';
+  // #2209 — neither `allow-config-weakening: true` (part 1) nor
+  // `config-protection.enabled: false` (part 2) disarms the guard any more. The
+  // instruction file is agent-writable, so each was an off switch the guarded
+  // agent could flip itself (the #2089 reasoning for `allow-destructive-ops`).
+  // Switching the guard off is host-local only: shouldRunHook() in the entry
+  // guard at the bottom of this file reads the launch environment. The keys stay parsed only to TELL the operator they are
+  // ignored, and only when it would have mattered (a loosening edit); they never
+  // change the verdict.
+  if (_isConfigWeakeningAllowed(cfgContent)) {
+    process.stderr.write(IGNORED_KEY_WARNING);
+  }
+  if (!enabled) process.stderr.write(IGNORED_ENABLED_WARNING);
+
+  // #2371 — HEAD is read only here: a protected target AND a loosening found.
+  const effective = effectiveMode(workingMode, root);
+  if (effective.source === 'head') process.stderr.write(HEAD_STRICT_NOTE);
+  const blocked = effective.mode === 'strict';
 
   // Emit the event BEFORE any deny-exit (best-effort, try/catch).
   try {
@@ -548,7 +833,7 @@ async function main() {
     // (never exit 2 — see the module docblock). Event already emitted above.
     return emitDeny(
       summary,
-      'Tighten the gate, or set `allow-config-weakening: true` in Session Config to bypass.'
+      'Keep the gate as it is or tighten it.'
     );
   }
 

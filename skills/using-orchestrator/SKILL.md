@@ -55,7 +55,7 @@ default. Zero behavior change for all existing call sites.
      < 0.15: disambiguate via `AskUserQuestion` (see "AUQ Disambiguation" below) before
      dispatching. Never silently pick one — see Anti-Patterns.
 
-4. **Dispatch** is a single `Skill` tool invocation to the target skill's `SKILL.md`. Pass
+4. **Dispatch** is a single `Skill` tool invocation to the target skill's `SKILL.md` (on a harness without a Skill tool, read `skills/<target>/SKILL.md` and follow it). Pass
    the original user message as context. Do not re-interpret or rewrite the message.
 
 ### AUQ Disambiguation

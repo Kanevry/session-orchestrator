@@ -53,7 +53,7 @@ This read is informational — session-start uses it to populate the resume bann
 
 **Cold-start banner (PRD #500):** If `bootstrap.lock` exists with timestamp older than `cold-start.nudge-after-hours` (default 1h) and `sessions.jsonl` is empty, the SessionStart hook emits a one-time first-session nudge. Auto-silenced once `sessions.jsonl` has ≥ `cold-start.silence-after-sessions` entries (default 1).
 
-**Invoke `session-orchestrator:session-start` via the `Skill` tool.** Follow its instructions precisely. Do NOT skip any phase. Do NOT make assumptions — verify everything in code and on the VCS platform.
+**Invoke `session-orchestrator:session-start` via the `Skill` tool** (`skills/session-start/SKILL.md`; on a harness without a Skill tool, read that file and follow it). Follow its instructions precisely. Do NOT skip any phase. Do NOT make assumptions — verify everything in code and on the VCS platform.
 
 ## Headless (`claude -p`)
 

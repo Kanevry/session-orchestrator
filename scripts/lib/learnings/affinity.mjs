@@ -269,7 +269,9 @@ function _resolveOpts(opts) {
  * so equal inputs always produce an equal array).
  *
  * @param {unknown} text
- * @param {{minTokenLength?: number}} [opts]
+ * @param {{minTokenLength?: number, germanOrthography?: boolean}} [opts]
+ *   Candidate scoring opts into Unicode word boundaries and a common spelling
+ *   for German umlauts and ß. Affinity keeps its original ASCII boundaries.
  * @returns {string[]}
  */
 export function tokenize(text, opts) {
@@ -279,7 +281,12 @@ export function tokenize(text, opts) {
 
   const walk = (value, depth) => {
     if (typeof value === 'string') {
-      for (const raw of value.toLowerCase().split(/[^a-z0-9]+/)) {
+      const lower = value.toLowerCase();
+      const words = opts?.germanOrthography
+        ? lower.normalize('NFC').replaceAll('ä', 'ae').replaceAll('ö', 'oe')
+          .replaceAll('ü', 'ue').replaceAll('ß', 'ss').split(/[^\p{L}\p{M}\p{N}]+/u)
+        : lower.split(/[^a-z0-9]+/);
+      for (const raw of words) {
         if (raw.length < minTokenLength || seen.has(raw)) continue;
         seen.add(raw);
         out.push(raw);

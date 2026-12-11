@@ -38,7 +38,7 @@ FLAGS
   --repo <path|group/name>  Checkout directory or GitLab project path (default: current checkout).
   --host <host>             GitLab host for a group/name target (default: host of the current checkout).
   --closed-days <n>         Window for recently closed issues, positive integer (default 30).
-  --max-mr-lookups <n>      Max related-MR lookups for status:review issues (default 50).
+  --max-mr-lookups <n>      Max related-MR lookups for status:review and status:in-review issues (default 50).
   --json                    Print the report object as JSON.
   --markdown                Print the report as Markdown (default).
   --out <file>              Write the output to <file> instead of stdout.
@@ -209,7 +209,9 @@ export async function main(argv, deps = {}) {
       : { ...(await loadPure()), ...stripUndefined(deps) };
 
   const at = now();
-  const backlog = fetchIssues({ target, closedDays: opts.closedDays, now: at });
+  /** @param {string} message */
+  const onRecovered = (message) => stderr.write(`backlog-refine: ${message}\n`);
+  const backlog = fetchIssues({ target, closedDays: opts.closedDays, now: at, onRecovered });
   if (!backlog.ok) return fail(2, `tracker unreadable: ${backlog.reason}`);
   if (backlog.paginationUnmeasured?.length > 0) {
     stderr.write(
@@ -218,7 +220,7 @@ export async function main(argv, deps = {}) {
   }
 
   const lookups = pure.selectMrLookups({ open: backlog.open, max: opts.maxMrLookups });
-  const relatedMrs = lookups.iids.length > 0 ? fetchMrs({ target, iids: lookups.iids }) : new Map();
+  const relatedMrs = lookups.iids.length > 0 ? fetchMrs({ target, iids: lookups.iids, onRecovered }) : new Map();
   const evaluation = pure.evaluateBacklog({
     open: backlog.open,
     closed: backlog.closed,

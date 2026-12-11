@@ -116,11 +116,13 @@ Sidecar: .orchestrator/persona-panel/2026-05-20T14-30-00Z-a1b2c3d4.json
     { "name": "klima-ai-expert",  "version": "1", "model": "opus", ... }
   ],
   "consolidation": {
-    "mode": "voting-quorum",
-    "final_verdict": "pass",
-    "pass_count": 2,
-    "fail_count": 0,
-    "dissenting_personas": []
+    "mode_used": "voting-quorum",
+    "final_verdict": "PROCEED",
+    "votes": { "pass": 2, "fail": 0, "warn": 0, "error": 0, "total": 2 },
+    "threshold": "2-of-2",
+    "threshold_met": true,
+    "dissenting_personas": [],
+    "tie_break_applied": false
   }
 }
 ```
@@ -327,8 +329,9 @@ Three modes are available via `--mode`:
 **`voting` (default):** Counts PASS verdicts against `--threshold`. Suitable for panels where
 a majority or supermajority is sufficient.
 
-**`hard-gate`:** All N personas must return PASS. Any single FAIL (or WARN) produces FAIL.
-Exit code 1 on FAIL — suitable for CI gates and wave-executor integration.
+**`hard-gate`:** All N personas returning PASS produces PASS. Any single FAIL (or an invalid
+persona output) produces FAIL with exit code 1 — suitable for CI gates and wave-executor
+integration. WARN votes without any FAIL produce WARN (`PROCEED_WITH_FOLLOWUPS`, exit 0).
 
 **`summary`:** Coordinator LLM aggregates heterogeneous outputs into a narrative. Emits a
 warning before dispatch: `summary mode adds one additional LLM call`. Use voting or hard-gate
@@ -391,6 +394,55 @@ active set exceeds 20, the run is truncated alphabetically and a warning is emit
 
 ---
 
+## Verdict Vocabulary Translation (Issue #2365)
+
+Four review tools of the fleet judge with their own words. This table lets a reader move
+between them without guessing. It translates words; it does not convert scores.
+
+Sources, each read at the commit named (read-only, measured 2026-11-30):
+
+| Column | Tool | Source file | Commit |
+|--------|------|-------------|--------|
+| Design tool | design-critique CLI (`designer critique`) | `src/shared/critique.ts` (`critiqueVerdicts`, `critiqueSeverities`) | `ffe22cc` |
+| Growth tool | weekly content run | `content/WOCHENLAUF.md` (Teil B rubric, lines 123-124, 136-137, 186-193) | `55a0fc0a` |
+| persona-panel | this repo | `agents/schemas/persona-panel-sidecar.schema.json`, `scripts/lib/persona-panel/consolidator.mjs` | `63935308` |
+| ux-grill | this repo | `skills/ux-grill/rubric-v2.md`, `scripts/lib/ux-grill/schema.mjs` (`SEVERITIES`) | `63935308` |
+
+### Verdict on one artifact (one text, image or page)
+
+| Level | Design tool | Growth tool | persona-panel (exists) | ux-grill |
+|-------|-------------|-------------|------------------------|----------|
+| Passes as is | `ship` | `ok` | persona `pass`; panel `PROCEED` | kein Äquivalent (no pass state; Stufe 1 emits findings only) |
+| Passes with notes | `ship` with notes (only `medium`/`low` findings) | `SOLL` ("besser machen, wenn Zeit ist") | persona `warn`; panel `PROCEED_WITH_FOLLOWUPS` | kein Äquivalent (`medium`/`low` mark single findings, not the page) |
+| Must be fixed before release | `fix` (at least one `high` finding) | `MUSS` ("so nicht freigeben") | persona `fail`; panel `BLOCKED` | kein Äquivalent (a `high` finding is per finding, not a verdict) |
+| Must be rebuilt | `rebuild` (a `high` finding names a core term) | kein Äquivalent (`MUSS` has one level) | kein Äquivalent | kein Äquivalent |
+| Not assessable | `recapture` (image not judgeable; no findings then) | kein Äquivalent as a word; a post without the cold-reader line counts as "nicht bestätigt", i.e. fail-closed like `MUSS` | no word of its own; an invalid persona output counts as `fail` and is tallied as `error` in `votes`; `coordinator-summary` returns `REQUIRES_COORDINATOR` (no verdict computed) | kein Äquivalent |
+
+### Severity of one finding
+
+| Level | Design tool | Growth tool | persona-panel (exists) | ux-grill |
+|-------|-------------|-------------|------------------------|----------|
+| Serious | `high` | `MUSS` | kein Äquivalent (verdicts per persona, no findings) | `high` |
+| Medium | `medium` | kein Äquivalent | kein Äquivalent | `medium` |
+| Minor | `low` | `SOLL` | kein Äquivalent | `low` |
+
+### Planned, not existing
+
+Finding states of the planned `--findings` mode (PRD "Kritik-Raum", feature F1, epic #2360) are
+not implemented at the commits above and may change or be dropped if the E4 measurement does not
+meet rule F1: `CONFIRMED` / `REFUTED` (refuter result), `PLAUSIBLE` (refuter answer invalid; never
+counted as confirmed), plus a severity field per finding. They have no counterpart in the other
+three columns.
+
+### What this table does not claim
+
+The scales differ (verdict per artifact, verdict per persona, severity per finding; measured vs.
+model-judged) and none has been calibrated against another. Same-looking words (`high`, `fail`
+vs. `MUSS`) do not mean the same threshold, and no row is a 1:1 conversion rule. A column
+is valid only for its commit; re-read the source file before relying on it after a change.
+
+---
+
 ## Trend Tracking (Future — Issue #459)
 
 Issue #459 will add a `--trend` sub-command that compares sidecar records across runs and flags
@@ -430,9 +482,9 @@ or commit them if you want an auditable history.
   mechanics, consolidation logic, sidecar schema
 - `skills/persona-panel/persona-format.md` — persona file format specification: frontmatter
   fields, body sections, verdict contract, security rationale for criteria delimiters
-- `templates/personas/*.v1.md` — 6 catalog templates: `klima-physicist`, `klima-ai-expert`,
-  `accounting-tax-advisor`, `accounting-compliance`, `buyer-p1-cto`,
-  `buyer-p2-kanzlei`
+- `templates/personas/*.v1.md` — 11 catalog templates: `klima-physicist`, `klima-ai-expert`,
+  `accounting-tax-advisor`, `accounting-compliance`, `buyer-p1-cto` to `buyer-p6-ld`, and
+  `dedup-retrieval-expert` (duplicate detection and retrieval evaluation, #1021)
 - `agents/schemas/persona-panel-sidecar.schema.json` — sidecar JSON Schema (Draft 2020-12)
 - Issue #457 (foundation), #458 (wave-hook integration), #459 (trend tracking), #460 (catalog
   templates)

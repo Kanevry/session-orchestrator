@@ -12,9 +12,9 @@
  *   because the threshold is inclusive (pass-count ≥ M). 0 pass votes → BLOCKED.
  *
  * hard-gate-threshold:
- *   ALL configured personas must vote `pass`. Anything less (even a single
- *   warn/fail/error) → BLOCKED. Threshold is effectively N-of-N (or M-of-N
- *   when the operator opts into strict mode and threshold.kind=='m-of-n').
+ *   Unanimous `pass` → PROCEED. Any fail or error → BLOCKED. Warnings without
+ *   failures or errors → PROCEED_WITH_FOLLOWUPS. Only unanimous pass meets the
+ *   threshold.
  *
  * coordinator-summary:
  *   Aggregator hint only. No verdict is computed in this function. Returns
@@ -126,6 +126,27 @@ function tally(out, votes) {
   }
 }
 
+/** Panels smaller than this agree by accident too often to say anything about it. */
+const MIN_PERSONAS_FOR_UNIFORM_NOTE = 3;
+
+/**
+ * Note for a panel whose personas all returned the same verdict (#1868).
+ * Such a verdict can still be right (a unanimous fail often is), but the number
+ * of votes behind it adds nothing. Advisory: never changes `final_verdict`.
+ *
+ * @param {{pass:number, fail:number, warn:number, error:number, total:number}} votes
+ * @returns {string|null}
+ */
+function uniformVerdictNote(votes) {
+  if (votes.error > 0 || votes.total < MIN_PERSONAS_FOR_UNIFORM_NOTE) return null;
+  const verdict = ['pass', 'warn', 'fail'].find((v) => votes[v] === votes.total);
+  if (verdict === undefined) return null;
+  return (
+    `uniform verdict: all ${votes.total} personas returned "${verdict}" — ` +
+    'agreement of personas on one model is not independent evidence; read the rationales'
+  );
+}
+
 /**
  * Determine which personas voted differently from the dominant outcome.
  * For `voting-quorum`: dominant = `pass` if threshold met else `fail`.
@@ -196,6 +217,7 @@ export function consolidate(outputs, mode, config) {
   if (mode === 'coordinator-summary') {
     const votes = emptyVotes();
     for (const o of outputs) tally(o, votes);
+    const summaryNote = uniformVerdictNote(votes);
     return {
       final_verdict: 'REQUIRES_COORDINATOR',
       mode_used: mode,
@@ -203,7 +225,7 @@ export function consolidate(outputs, mode, config) {
       threshold_met: false,
       dissenting_personas: [],
       tie_break_applied: false,
-      notes: ['coordinator-summary: defer panel verdict to caller'],
+      notes: ['coordinator-summary: defer panel verdict to caller', ...(summaryNote ? [summaryNote] : [])],
     };
   }
 
@@ -226,6 +248,9 @@ export function consolidate(outputs, mode, config) {
   if (errorCount > 0) {
     notes.push(`${errorCount} persona output(s) failed schema/parse validation — counted as FAIL`);
   }
+
+  const uniformNote = uniformVerdictNote(votes);
+  if (uniformNote) notes.push(uniformNote);
 
   const met = thresholdMet(config.threshold, { pass: votes.pass, total: votes.total });
 
@@ -260,20 +285,25 @@ export function consolidate(outputs, mode, config) {
   }
 
   // mode === 'hard-gate-threshold'
-  // Strict: every persona must vote pass. Any non-pass → BLOCKED.
+  // #2265: follow the verdict rules in skills/persona-panel/SKILL.md.
   const allPass = votes.pass === votes.total && votes.total > 0;
-  const final = allPass ? 'PROCEED' : 'BLOCKED';
+  let final;
+  if (allPass) {
+    final = 'PROCEED';
+  } else if (votes.fail > 0 || votes.error > 0) {
+    final = 'BLOCKED';
+  } else {
+    final = 'PROCEED_WITH_FOLLOWUPS';
+  }
 
-  // For hard-gate, the threshold-met indicator follows the configured parser
-  // (typically `all` or `n-of-n`). If a coordinator wired in `m-of-n` with M<N
-  // under hard-gate mode the gate still requires unanimity — record the
-  // discrepancy in notes for the audit trail.
+  // Only unanimous pass sets threshold_met. Record a supplied m-of-n with
+  // m<n so the discrepancy is visible in the audit trail.
   if (
     config.threshold.kind === 'm-of-n' &&
     config.threshold.m < config.threshold.n
   ) {
     notes.push(
-      `hard-gate-threshold enforces unanimity; threshold m-of-n with m<n was supplied (${config.threshold.m}-of-${config.threshold.n}) — using unanimity gate.`,
+      `hard-gate-threshold requires unanimous pass for threshold_met; threshold m-of-n with m<n was supplied (${config.threshold.m}-of-${config.threshold.n}).`,
     );
   }
 

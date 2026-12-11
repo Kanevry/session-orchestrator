@@ -264,6 +264,14 @@ const DOCUMENTED_ASYMMETRIES = {
         // and Cursor writes no Claude-shaped transcript — a silent no-op, not a limit.
         'post-tool-context-threshold.mjs',
       ],
+      PostToolUseFailure: [
+        // loop-guard failure path (#2434): NOT ported. It counts the
+        // normalised `error` text of a failed call. normalizeCursorHookPayload()
+        // in cursor-hook-bridge.mjs passes no `error` field, so every failure
+        // would arrive signature-less and be skipped — a dead entry. Revisit
+        // when the bridge forwards Cursor's failure text.
+        'loop-guard.mjs',
+      ],
     },
   },
 };

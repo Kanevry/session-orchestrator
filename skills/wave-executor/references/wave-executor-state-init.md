@@ -45,6 +45,8 @@ Wave 0 — Initializing
 
 **Outcome slot (#1824).** When the plan's `### Execution Config` carries an `Outcome:` line other than `none`, the same init write adds the three optional keys `outcome-statement`, `outcome-observable`, `outcome-source` — through `setOutcome(contents, { statement, observable, source })` from `${CLAUDE_PLUGIN_ROOT}/scripts/lib/state-md.mjs`, never typed as prose frontmatter (it validates `source` against the closed set and refuses blank values). `Outcome: none` or no line → write nothing; absence is the contract. session-end reads the keys back with `readOutcome` for the summary and `scripts/emit-session.mjs` for the record.
 
+**Predictions slot (#2291).** When the plan carries a `### Predictions` section, write its `P<n>:` lines verbatim as ONE `## Predictions` body section after `## Deviations`, replacing any section already there. No section in the plan → no section in STATE.md. The lines are never edited after this write; session-end Phase 6 reads them from here.
+
 **`started_at` and `session-id` are SOURCED, not typed (#1368).** Read both from the live session-lock before writing — never from the clock, and never from memory:
 
 ```bash

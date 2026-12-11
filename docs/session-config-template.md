@@ -175,7 +175,9 @@ max-turns: auto                        # per session shape (scripts/lib/session-
 auto-commit-per-wave: false            # opt-in: commit after each wave's Quality-Lite PASS (default false; V3.6 plumbing)
 ```
 
-Read by: `skills/session-start/SKILL.md`, `skills/session-end/SKILL.md`, `hooks/pre-edit-scope.mjs`, `hooks/pre-bash-destructive-guard.mjs`, `hooks/pre-bash-enforce-commands.mjs`, `hooks/post-edit-validate.mjs`, `hooks/post-bash-write-verify.mjs`.
+`skills/session-start/SKILL.md` and `skills/session-end/SKILL.md` read Session Config through `scripts/parse-config.mjs`. `hooks/pre-bash-destructive-guard.mjs` reads the config file to warn about `allow-destructive-ops: true`, and `hooks/post-edit-validate.mjs` reads it for `typecheck-command`.
+
+`hooks/enforce-scope.mjs`, `hooks/enforce-commands.mjs`, and `hooks/post-bash-write-verify.mjs` get `enforcement` and the relevant `enforcement-gates` settings from `wave-scope.json`.
 
 > **The `bash-write-guard` gate is the single inverted default in this block.** `hooks/enforce-commands.mjs` runs it only when `gates['bash-write-guard'] === true` is set literally; a missing key means the gate is OFF, unlike `path-guard`/`command-guard`/`post-edit-validate`/`bash-write-verify`, where a missing key means ON. Assuming otherwise is exactly the gap #915 was filed for — `hooks/enforce-scope.mjs` gates only `Edit`/`Write`/`MultiEdit`, so with `bash-write-guard` off nothing pre-checks the path of a `echo x > out-of-scope.mjs`. Full rationale (including the measured false-positive rate that justifies keeping it opt-in) in `docs/session-config-reference.md` § enforcement-gates.
 
@@ -705,15 +707,10 @@ Read by: `hooks/_lib/profile-gate.mjs`. See [docs/session-config-reference.md §
 Explicit role-to-agent binding. Without this block, session-plan auto-matches tasks to agents based on description content.
 
 ```yaml
-agent-mapping:
-  impl: code-implementer
-  test: test-writer
-  ui: ui-developer
-  db: db-specialist
-  security: security-reviewer
-  docs: docs-writer
-  perf: code-implementer
+agent-mapping: { impl: code-implementer, test: test-writer, ui: ui-developer, db: db-specialist, security: security-reviewer, docs: docs-writer, perf: code-implementer }
 ```
+
+Only the inline form above is read; a multi-line YAML block under `agent-mapping:` is ignored (#2422). A value may carry a channel prefix: `session-orchestrator:<plugin-agent>`, `cursor:<model>`, `agy:<model>` or `ssh:<alias>` (see [docs/session-config-reference.md § `agent-mapping` values](./session-config-reference.md)).
 
 Read by: `skills/session-plan/SKILL.md`, `skills/wave-executor/wave-loop.md`.
 
@@ -1093,9 +1090,9 @@ instruction-budget:
 
 # Config-protection guard (ecc-analysis / #622)
 config-protection:
-  enabled: true            # PreToolUse: warn on gate-weakening Edit/Write
-  mode: warn               # warn | strict (strict blocks loosening, exit 2)
-allow-config-weakening: false   # per-session bypass
+  enabled: true            # ignored since #2209 (agent-writable file may not switch the guard off); off only via SO_DISABLED_HOOKS
+  mode: warn               # warn | strict (strict blocks loosening via deny envelope, exit 0); checked in it only tightens, downgrade host-locally via SO_CONFIG_PROTECTION_MODE=warn
+allow-config-weakening: false   # ignored since #2209 (agent-writable file may not disarm the guard)
 
 # Orphan-process watchdog (#1425 / #1432) — DEFAULT OFF; arm only after measuring its firing rate (HR-101)
 reaper:
@@ -1113,14 +1110,7 @@ gate:
   timeout-path-b-ms: 900000      # 15 min; same cap as GATE_TIMEOUT_MS on path A
 
 # Agent mapping
-agent-mapping:
-  impl: code-implementer
-  test: test-writer
-  ui: ui-developer
-  db: db-specialist
-  security: security-reviewer
-  docs: docs-writer
-  perf: code-implementer
+agent-mapping: { impl: code-implementer, test: test-writer, ui: ui-developer, db: db-specialist, security: security-reviewer, docs: docs-writer, perf: code-implementer }
 ```
 
 ## Validation & Bootstrap

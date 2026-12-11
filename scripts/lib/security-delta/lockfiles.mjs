@@ -445,7 +445,7 @@ const MAX_INCLUDE_DEPTH = 8;
 const MAX_CONTEXT_FILES = 256;
 
 /** git modes of a regular blob; anything else (symlink 120000, submodule 160000, absent) is opaque. */
-const isRegularMode = (mode) => mode === '100644' || mode === '100755';
+export const isRegularMode = (mode) => mode === '100644' || mode === '100755';
 
 /**
  * `git ls-tree --full-tree -r -z <ref>` → Map(path → mode), root-relative even
@@ -454,7 +454,7 @@ const isRegularMode = (mode) => mode === '100644' || mode === '100755';
  * calls of this module are root-relative already. Read once per ref; a git
  * failure rethrows (the file then counts unparsed).
  */
-async function treeModes(git, ref) {
+export async function treeModes(git, ref) {
   const out = await git(['ls-tree', '--full-tree', '-r', '-z', ref]);
   const modes = new Map();
   for (const entry of String(out ?? '').split('\0')) {
@@ -862,17 +862,14 @@ async function applyRequirementsSources(git, head, file, parsed, hostPip, contex
 /** One changed lockfile → its introduced packages, new unpinned lines and new invalid entries. */
 async function deltaForFile(git, base, head, file, pip) {
   const kind = lockfileKind(file);
-  const [baseText, headText] = await Promise.all([showAt(git, base, file), showAt(git, head, file)]);
-  const before = parseLockfile(kind, baseText);
-  let after = parseLockfile(kind, headText);
-  // A changed requirements file that is not a regular blob at head (symlink
-  // 120000, submodule 160000) parsed as its link text: its real pins are
-  // unknown, so it counts unparsed. An entry missing from the full tree while
-  // `show` read the file cannot occur with real git (`--full-tree`); it is parsed.
-  if (kind === 'requirements' && headText !== null) {
+  // Git stores the link target as text, which can itself be valid lockfile syntax.
+  if (kind === 'requirements' || kind === 'package-lock' || kind === 'pnpm') {
     const mode = await pip.modeOf(file);
     if (mode !== undefined && !isRegularMode(mode)) return { packages: [], unpinned: 0, invalid: 1 };
   }
+  const [baseText, headText] = await Promise.all([showAt(git, base, file), showAt(git, head, file)]);
+  const before = parseLockfile(kind, baseText);
+  let after = parseLockfile(kind, headText);
   if (kind === 'requirements') {
     after = await applyRequirementsSources(git, head, file, after, pip.hostPip, pip.contextSource, pip.configFilesDisabled);
   }
@@ -906,7 +903,7 @@ async function deltaForFile(git, base, head, file, pip) {
  * @param {string} [opts.homeDir]  home for the pip.conf locations (default os.homedir())
  * @param {(file: string) => string|null} [opts.readConfigFile]  pip.conf reader; null = absent
  * @param {string} [opts.platform]  host platform for pip's `os.devnull` (default process.platform)
- * @returns {Promise<{packages: {ecosystem:'npm'|'PyPI', name:string, version:string, file:string, resolved:string|null}[], unpinned:number, unparsed:number, files:string[]}>}
+ * @returns {Promise<{packages: {ecosystem:'npm'|'PyPI', name:string, version:string, file:string, resolved:string|null}[], unpinned:number, unparsed:number, gapsByFile:Map<string,{invalid:number,unpinned:number}>, files:string[]}>}
  *   `packages` = only pairs added or version-changed in head; `unpinned` = new
  *   non-`==` requirement lines in head; `unparsed` = lockfiles that could not
  *   be read or parsed plus new entries without a usable version (each costs
@@ -950,6 +947,7 @@ export async function readLockfileDelta({ repoRoot, base, head, runGit, env, hom
     packages: perFile.flatMap((r) => r.packages),
     unpinned: perFile.reduce((n, r) => n + r.unpinned, 0),
     unparsed: perFile.reduce((n, r) => n + r.invalid, 0),
+    gapsByFile: new Map(perFile.map(({ invalid, unpinned }, i) => [files[i], { invalid, unpinned }])),
     files,
   };
 }

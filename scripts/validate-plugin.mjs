@@ -18,8 +18,24 @@
 
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { die, requireJq } from './lib/common.mjs';
-import { spawnSync } from './lib/native-command.mjs';
+import { spawnSync as rawSpawnSync } from './lib/native-command.mjs';
+
+// #2385: under CI the vitest globalSetup ran this validator past its 120 s
+// budget (ETIMEDOUT at ~95 %). With CI=true (or SO_VALIDATE_TIMINGS=1) every
+// child prints its wall time to stderr as soon as it ends, so even a killed
+// run shows which checks were slow. Measurement only — no budget changes here.
+const TIMINGS = process.env.CI === 'true' || process.env.SO_VALIDATE_TIMINGS === '1';
+function spawnSync(command, args, options) {
+  const started = performance.now();
+  const result = rawSpawnSync(command, args, options);
+  if (TIMINGS) {
+    const label = path.basename(args.find((a) => /\.mjs$/.test(a)) ?? command);
+    process.stderr.write(`validate-plugin timing: ${label} ${Math.round(performance.now() - started)} ms\n`);
+  }
+  return result;
+}
 
 // ---------------------------------------------------------------------------
 // Bootstrap
@@ -410,7 +426,16 @@ process.stdout.write('\n');
 if (runCheck('check-plugin-schema.mjs') !== 0) checkFailed = 1;
 
 process.stdout.write('\n');
-if (runCheck('check-owner-leakage.mjs') !== 0) checkFailed = 1;
+// #2385: the CI jobs test, coverage-shard and registry-integration run this
+// validator once per shard inside a 120 s vitest globalSetup, and the GitLab
+// job `owner-leakage` runs this same scanner with the same argument in every
+// one of those pipelines (pipeline-gate needs it). There it was the slowest
+// child (5.8–10.7 s of 19.7–33.1 s, six shards of pipelines 63918/63919).
+// Those three jobs set SO_OWNER_LEAKAGE_OWN_JOB=1; everywhere else (local,
+// pre-commit, the GitHub mirror) the scanner still runs here.
+if (process.env.SO_OWNER_LEAKAGE_OWN_JOB === '1') {
+  process.stdout.write('  SKIP: check-owner-leakage.mjs (runs in the owner-leakage CI job, #2385)\n');
+} else if (runCheck('check-owner-leakage.mjs') !== 0) checkFailed = 1;
 
 process.stdout.write('\n');
 if (runCheck('check-rules.mjs') !== 0) checkFailed = 1;
@@ -595,6 +620,9 @@ if (runCheck('check-validator-registration.mjs') !== 0) checkFailed = 1;
 // Summary
 // ---------------------------------------------------------------------------
 
+if (TIMINGS) {
+  process.stderr.write(`validate-plugin timing: total ${Math.round(performance.now())} ms\n`);
+}
 process.stdout.write('\n');
 process.stdout.write('===========================================\n');
 process.stdout.write(`  Results: ${totalPass} passed, ${totalFail} failed\n`);

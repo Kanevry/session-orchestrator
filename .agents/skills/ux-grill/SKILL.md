@@ -5,7 +5,6 @@ metadata:
   user-invocable: "true"
   argument-hint: "[url | manifest-path]"
   model: inherit
-  color: magenta
 ---
 
 # ux-grill

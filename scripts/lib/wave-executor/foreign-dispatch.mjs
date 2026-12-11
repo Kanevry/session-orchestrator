@@ -1,7 +1,20 @@
 /**
  * foreign-dispatch.mjs — dispatch a wave subagent to a FOREIGN model over the
- * Cursor channel (`cursor-agent`), in a detached git worktree, and measure the
- * result at the filesystem rather than from the model's own prose (#1150).
+ * Cursor channel (`cursor-agent`, #1150) or the Antigravity channel (`agy`,
+ * #2420), in a detached git worktree, and measure the result at the filesystem
+ * rather than from the model's own prose.
+ *
+ * Both channels pass through the same gates in the same order: `never_foreign`
+ * role lock, detached worktree, allowlisted child env, hooks fingerprint,
+ * wall-clock timeout, filesystem measurement, one completion event. Only the
+ * binary, its argv, its env allowlist and its stream parser differ — see
+ * {@link FOREIGN_CHANNELS}.
+ *
+ * The `agy` channel calls Google's official Antigravity CLI directly
+ * (`agy -p`), never the local model gateway: routing Antigravity accounts
+ * through a gateway breaks Google's terms (#2420; recorded in the operator's routing decision). The
+ * env allowlist below carries no proxy, base-URL or endpoint variable, so the
+ * child cannot be pointed at one from the coordinator's environment.
  *
  * BV-004 (#1154 P4): the wave coordinator invokes this adapter from
  * wave-loop-dispatch.md § Third branch. The unwired-census advisory is
@@ -144,6 +157,138 @@ export const FOREIGN_ENV_ALLOWLIST = Object.freeze([
   'CURSOR_CONFIG_DIR',
 ]);
 
+/**
+ * argv flags for every `agy` dispatch, placed after `-p <prompt> --model <id>`.
+ *
+ * Measured 2026-12-08 against agy 1.5.22 (`agy --help` plus three probe runs
+ * under the allowlisted env, #2420):
+ *   - `--mode accept-edits` lets the agent write files. Shell commands are
+ *     auto-DENIED in print mode (`result.denied_actions: [{action:"command"}]`,
+ *     exit 0, status SUCCESS). `--dangerously-skip-permissions` would lift that
+ *     and is deliberately absent: a foreign model without shell access cannot
+ *     write a git hook through a shell, which is the containment gap the module
+ *     header describes.
+ *   - `--sandbox` is a boolean here ("terminal restrictions enabled"), unlike
+ *     cursor-agent's `--sandbox enabled`.
+ *   - `--disable-slash-commands` keeps a prompt line starting with `/` from
+ *     expanding into an Antigravity skill or slash command.
+ * The model ID carries the reasoning tier (`gemini-4-neon-high`, per
+ * `agy models`), so no `--effort` flag is passed.
+ *
+ * Named ceiling (BV-004): the init event reported `permission_mode:
+ * "request-review"` despite `--mode accept-edits`, and the tool list includes
+ * browser, `send_message` and `schedule` tools. Their reach outside the
+ * worktree is not measured. Revisit trigger: a dispatch whose stream shows a
+ * browser or messaging tool call, or a `denied_actions` entry other than
+ * `command`.
+ * @type {readonly string[]}
+ */
+export const AGY_AGENT_BASE_ARGS = Object.freeze([
+  '--mode',
+  'accept-edits',
+  '--sandbox',
+  '--disable-slash-commands',
+]);
+
+/**
+ * Shell commands an `agy` run may execute when the caller names none.
+ *
+ * In print mode agy auto-denies every shell command without an allow rule and
+ * the run then ends early with exit 0 (measured 2026-12-08: our probe 2 and the
+ * operator's pilot, #2420). The model searches through the shell (`grep`), so
+ * a run without these rules mostly measures the first denial. The default
+ * starts no other program: no `find` (`-exec`, `-delete`), no `rg` (`--pre`
+ * and `--hostname-bin` run a COMMAND, and accept-edits lets the model write
+ * that command into the worktree first), no `git`, no network, no installs.
+ * Roles that must run tests or a typecheck pass their own list (e.g. add
+ * `node_modules/.bin/vitest`).
+ *
+ * Named ceiling (BV-004): agy matches a rule by command word (claimed by the
+ * agy error text, `command(<target>)`); whether it checks the arguments, every
+ * segment of a chain (`cd x && …`), and whether `--sandbox` blocks a redirect
+ * write outside the worktree is not measured here. A caller-supplied list may
+ * name an interpreter (`bash`, `sh`, `node`, `env`, `xargs`), which is as wide
+ * as `*`; the validator below cannot know every such program and does not
+ * try. The hooks fingerprint stays the backstop. Revisit trigger: a stream
+ * whose `run_command` `CommandLine` writes outside the worktree.
+ * @type {readonly string[]}
+ */
+export const AGY_DEFAULT_ALLOW_COMMANDS = Object.freeze([
+  'cd',
+  'ls',
+  'cat',
+  'grep',
+  'head',
+  'tail',
+  'wc',
+  'pwd',
+]);
+
+/** An allow-rule target: a command word or a relative binary path. No `*`
+ * (that is `--dangerously-skip-permissions` in another form), no parentheses
+ * or quotes that could close the `command(…)` rule early. */
+const SAFE_ALLOW_COMMAND = /^[A-Za-z0-9._/-]+$/;
+
+/**
+ * @param {unknown} list
+ * @returns {boolean} true when every entry is a safe allow-rule target.
+ */
+export function isSafeAllowCommandList(list) {
+  return (
+    Array.isArray(list) &&
+    list.every((c) => typeof c === 'string' && SAFE_ALLOW_COMMAND.test(c) && !c.startsWith('-'))
+  );
+}
+
+/**
+ * The `--settings` JSON for one agy run. Session-only: agy does not persist
+ * settings passed this way.
+ * @param {readonly string[]} allowCommands
+ * @returns {string}
+ */
+export function agySettingsJson(allowCommands) {
+  return JSON.stringify({ permissions: { allow: allowCommands.map((c) => `command(${c})`) } });
+}
+
+/**
+ * Env allowlist for the `agy` child: the platform minimum only. The Cursor
+ * channel's credentials must not travel to a different vendor's binary, and
+ * `agy` reads its login from its own config under `HOME` (measured: three
+ * probe runs authenticated with exactly this list).
+ * @type {readonly string[]}
+ */
+export const AGY_ENV_ALLOWLIST = Object.freeze([
+  'PATH',
+  'HOME',
+  'TMPDIR',
+  'SHELL',
+  'LANG',
+  'LC_ALL',
+  'TERM',
+  'USER',
+  'LOGNAME',
+]);
+
+/**
+ * Seconds `agy --print-timeout` ends BEFORE the wall-clock timer. agy then
+ * returns its partial result itself (measured: exit 3, `result.status:
+ * "ERROR"`, `finished_reason: "print_timeout"`), so the stream log keeps the
+ * final event and the hard kill stays a backstop that rarely fires.
+ */
+export const AGY_PRINT_TIMEOUT_MARGIN_SEC = 30;
+
+/**
+ * The `--print-timeout` agy receives for a wall-clock budget of `timeoutSec`.
+ * @param {number} timeoutSec
+ * @returns {number} whole seconds, at least 1, always below `timeoutSec` when
+ *   `timeoutSec` is above 1.
+ */
+export function agyPrintTimeoutSec(timeoutSec) {
+  const budget = Math.floor(Number(timeoutSec) || 0);
+  if (budget > 2 * AGY_PRINT_TIMEOUT_MARGIN_SEC) return budget - AGY_PRINT_TIMEOUT_MARGIN_SEC;
+  return Math.max(1, Math.floor(budget / 2));
+}
+
 /** Prefix every foreign worktree parent directory carries under the tmp root.
  * {@link removeForeignWorktree} refuses to `--force`-remove anything outside a
  * directory named this way. */
@@ -152,13 +297,14 @@ export const FOREIGN_TMP_PREFIX = 'so-foreign';
 /**
  * Build the allowlisted child environment.
  * @param {Record<string, string|undefined>} [source]
+ * @param {readonly string[]} [allowlist] — the channel's list (default Cursor).
  * @returns {Record<string, string>}
  */
-function buildForeignEnv(source) {
+function buildForeignEnv(source, allowlist = FOREIGN_ENV_ALLOWLIST) {
   const src = source || process.env;
   /** @type {Record<string, string>} */
   const env = {};
-  for (const key of FOREIGN_ENV_ALLOWLIST) {
+  for (const key of allowlist) {
     const value = src[key];
     if (typeof value === 'string') env[key] = value;
   }
@@ -270,6 +416,165 @@ export function parseCursorStream(raw) {
   return { toolCounts, toolCallTotal, resultText, parsedLines, skippedLines };
 }
 
+/** Usage counters copied from an agy `result.usage`, numbers only. */
+const AGY_USAGE_KEYS = Object.freeze([
+  'input_tokens',
+  'output_tokens',
+  'thinking_tokens',
+  'cache_read_tokens',
+  'total_tokens',
+]);
+
+/**
+ * Tolerant parse of an `agy -p --output-format stream-json` capture.
+ *
+ * Event shape measured 2026-12-08 on agy 1.5.22 (and on 2026-11-20 in the
+ * operator's bench harness): one `{"event":"init"}`, then
+ * `{"event":"step_update","step_update":{step_type, state, tool_name, …}}`
+ * lines, then one `{"event":"result","result":{status, response, usage,
+ * finished_reason?, denied_actions?, error?}}`. A tool call is counted once, on
+ * its `ACTIVE` step, by `tool_name`. Non-JSON lines and NUL bytes are skipped
+ * as in {@link parseCursorStream}.
+ *
+ * @param {string} raw — the merged capture.
+ * @returns {{toolCounts: Record<string, number>, toolCallTotal: number,
+ *   resultText: string, parsedLines: number, skippedLines: number,
+ *   status: string|null, finishedReason: string|null,
+ *   deniedActions: string[], usage: Record<string, number>|null}}
+ *   `status` is null when no result event arrived.
+ */
+export function parseAgyStream(raw) {
+  /** @type {Record<string, number>} */
+  const toolCounts = {};
+  let resultText = '';
+  let parsedLines = 0;
+  let skippedLines = 0;
+  /** @type {string|null} */
+  let status = null;
+  /** @type {string|null} */
+  let finishedReason = null;
+  /** @type {string[]} */
+  let deniedActions = [];
+  /** @type {Record<string, number>|null} */
+  let usage = null;
+
+  const cleaned = String(raw ?? '').split(NUL_BYTE).join('');
+
+  for (const line of cleaned.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed === '') continue;
+    let obj;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      skippedLines += 1;
+      continue;
+    }
+    if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) {
+      skippedLines += 1;
+      continue;
+    }
+    parsedLines += 1;
+    if (obj.event === 'step_update' && obj.step_update && typeof obj.step_update === 'object') {
+      const step = obj.step_update;
+      if (step.step_type === 'tool' && step.state === 'ACTIVE') {
+        const name = typeof step.tool_name === 'string' && step.tool_name ? step.tool_name : 'unknown';
+        toolCounts[name] = (toolCounts[name] || 0) + 1;
+      }
+    } else if (obj.event === 'result' && obj.result && typeof obj.result === 'object') {
+      const res = obj.result;
+      status = typeof res.status === 'string' ? res.status : null;
+      finishedReason = typeof res.finished_reason === 'string' ? res.finished_reason : null;
+      if (typeof res.response === 'string') resultText = res.response;
+      // Every entry counts, whatever its shape: a changed entry format must
+      // not turn a cut-short run into a clean one. The name is for display.
+      deniedActions = Array.isArray(res.denied_actions)
+        ? res.denied_actions.map((d) =>
+            d && typeof d === 'object' && typeof d.action === 'string' && d.action ? d.action : 'unknown'
+          )
+        : [];
+      if (res.usage && typeof res.usage === 'object') {
+        usage = {};
+        for (const key of AGY_USAGE_KEYS) {
+          if (Number.isFinite(res.usage[key])) usage[key] = res.usage[key];
+        }
+      }
+    }
+  }
+
+  const toolCallTotal = Object.values(toolCounts).reduce((a, b) => a + b, 0);
+  return {
+    toolCounts,
+    toolCallTotal,
+    resultText,
+    parsedLines,
+    skippedLines,
+    status,
+    finishedReason,
+    deniedActions,
+    usage,
+  };
+}
+
+/**
+ * The dispatch channels this adapter routes, keyed by the `agent-mapping`
+ * prefix (`cursor:<model>`, `agy:<model>`). `scripts/lib/config.mjs` keeps its
+ * own literal list of known channels (a hook-reachable parser must not import
+ * this module); `tests/lib/config-agent-mapping.test.mjs` pins that every key
+ * here parses there.
+ *
+ * - `bin`, `buildArgs`: the binary and its argv.
+ * - `envAllowlist`: the only env keys the child receives.
+ * - `parse`: the stream parser.
+ * - `requireResultSuccess`: exit 0 alone is not success; the parsed stream must
+ *   carry `status: "SUCCESS"` (agy exits 0 with an empty response when every
+ *   action was denied).
+ * - `printTimedOut`: true when the parsed stream says the CLI's own time limit
+ *   ended the run, so that ending reads as `timeout`, not `exit-nonzero`.
+ * - `stdio`: agy gets no stdin (`ignore`, the vault runbook's `< /dev/null`),
+ *   so it can never wait on an open pipe; the Cursor channel keeps the spawn
+ *   default it was measured with.
+ */
+export const FOREIGN_CHANNELS = Object.freeze({
+  cursor: Object.freeze({
+    bin: 'cursor-agent',
+    buildArgs: ({ model, prompt }) => [
+      ...FOREIGN_AGENT_BASE_ARGS,
+      '--model',
+      String(model),
+      '--output-format',
+      'stream-json',
+      String(prompt),
+    ],
+    envAllowlist: FOREIGN_ENV_ALLOWLIST,
+    parse: parseCursorStream,
+    requireResultSuccess: false,
+    printTimedOut: () => false,
+    stdio: undefined,
+  }),
+  agy: Object.freeze({
+    bin: 'agy',
+    buildArgs: ({ model, prompt, timeoutSec, allowCommands }) => [
+      '-p',
+      String(prompt),
+      '--model',
+      String(model),
+      ...AGY_AGENT_BASE_ARGS,
+      '--settings',
+      agySettingsJson(allowCommands),
+      '--output-format',
+      'stream-json',
+      '--print-timeout',
+      `${agyPrintTimeoutSec(timeoutSec)}s`,
+    ],
+    envAllowlist: AGY_ENV_ALLOWLIST,
+    parse: parseAgyStream,
+    requireResultSuccess: true,
+    printTimedOut: (parsed) => parsed.finishedReason === 'print_timeout',
+    stdio: Object.freeze(['ignore', 'pipe', 'pipe']),
+  }),
+});
+
 /**
  * Paths kept out of the measurement: an `npm install` inside the worktree must
  * not drown the model's actual edits.
@@ -359,13 +664,20 @@ function hooksFingerprint(repoRoot, execFn) {
 }
 
 /**
- * Dispatch one wave subagent to a foreign model over the Cursor channel.
+ * Dispatch one wave subagent to a foreign model over the Cursor or the agy
+ * channel.
  *
  * The worktree is deliberately NOT removed on the way out — a failed run stays
  * inspectable. Cleanup is the caller's, via {@link removeForeignWorktree}.
  *
  * @param {object} args
- * @param {string} args.model — e.g. `composer-2.5`, `cursor-grok-4.6-high`.
+ * @param {string} [args.channel] — a key of {@link FOREIGN_CHANNELS}
+ *   (default `cursor`); the `agent-mapping` prefix of the value.
+ * @param {string} args.model — e.g. `composer-2.5`, `cursor-grok-4.6-high`,
+ *   `gemini-4-neon-high`.
+ * @param {readonly string[]} [args.allowCommands] — agy only: the shell
+ *   commands the run may execute (default {@link AGY_DEFAULT_ALLOW_COMMANDS});
+ *   an unsafe entry refuses the dispatch. Ignored on the Cursor channel.
  * @param {string} args.prompt — the full agent prompt (positional argument).
  * @param {string} args.repoRoot — the repo the worktree is created from.
  * @param {string} args.role — routing role; checked against NEVER_FOREIGN_ROLES.
@@ -383,10 +695,21 @@ function hooksFingerprint(repoRoot, execFn) {
  * @param {Record<string, string|undefined>} [deps.envSource] — environment the
  *   allowlist is drawn from (default `process.env`).
  * @returns {Promise<object>} result envelope; `ok` is false unless the child
- *   exited 0, did not time out, AND left a non-empty diff.
+ *   exited 0, did not time out, reported success where the channel requires it
+ *   (agy: `result.status === "SUCCESS"`), AND left a non-empty diff.
  */
 export async function dispatchForeign(
-  { model, prompt, repoRoot, role, timeoutSec = DEFAULT_TIMEOUT_SEC, runId, worktreeRoot },
+  {
+    channel = 'cursor',
+    model,
+    prompt,
+    repoRoot,
+    role,
+    timeoutSec = DEFAULT_TIMEOUT_SEC,
+    runId,
+    worktreeRoot,
+    allowCommands = AGY_DEFAULT_ALLOW_COMMANDS,
+  },
   {
     spawnFn = nodeSpawn,
     now = Date.now,
@@ -401,12 +724,25 @@ export async function dispatchForeign(
    * must leave a ledger record rather than a silence — and it carries
    * `exit_code: null` + `changed_files: 0` PRESENT so "refused" stays
    * distinguishable from "attempted and measured". */
+  // `channel` is a string from a parsed config value. Anything else (an array,
+  // a String object, an object with toString) is refused rather than coerced,
+  // so the checks below always see the value the table was keyed with. An
+  // own-property lookup keeps `__proto__`/`constructor` from resolving.
+  const spec =
+    typeof channel === 'string' && Object.prototype.hasOwnProperty.call(FOREIGN_CHANNELS, channel)
+      ? FOREIGN_CHANNELS[channel]
+      : null;
+  // What the ledger records: the channel string, or a marker for a value that
+  // was never a string (it must not read as the channel it coerces to).
+  const channelLabel = typeof channel === 'string' ? channel : '<non-string>';
+
   const refuse = async (reason) => {
     try {
       await emitFn(
         'orchestrator.foreign_dispatch.completed',
         {
           ...sessionAttribution(repoRoot),
+          channel: channelLabel,
           model,
           role,
           ok: false,
@@ -424,6 +760,7 @@ export async function dispatchForeign(
     return {
       ok: false,
       reason,
+      channel: channelLabel,
       role,
       model,
       exitCode: null,
@@ -436,6 +773,8 @@ export async function dispatchForeign(
       modifiedFiles: [],
       newFiles: [],
       resultText: '',
+      deniedActions: [],
+      usage: null,
       worktreePath: null,
       logPath: null,
       killSignals: [],
@@ -446,6 +785,18 @@ export async function dispatchForeign(
   // Hard role lock FIRST — before any worktree, any spawn, any side effect.
   // dispatch-cursor.sh does not enforce this; this adapter is the only gate.
   if (isNeverForeignRole(role)) return refuse('never-foreign-role');
+
+  // A channel this adapter cannot route is refused before any side effect —
+  // never silently sent down the Cursor path.
+  if (!spec) return refuse('unknown-channel');
+
+  // A `*` rule is --dangerously-skip-permissions in another spelling, and a
+  // `)` or quote could close the `command(…)` rule early.
+  // Keyed on the resolved spec, not the raw value, so no spelling of the
+  // channel reaches agy without this check.
+  if (spec === FOREIGN_CHANNELS.agy && !isSafeAllowCommandList(allowCommands)) {
+    return refuse('unsafe-allow-rule');
+  }
 
   // runId names a directory and a log file, so it is a path segment before it
   // is an identifier: `../../x` would place the worktree — and the `--force`
@@ -484,18 +835,15 @@ export async function dispatchForeign(
   execFn('git', ['-C', repoRoot, 'worktree', 'add', '--detach', wt, 'HEAD'], { encoding: 'utf8' });
 
   const { capture, exitCode, signal, timerFired, killSignals, errorCode } = await runChild(
-    'cursor-agent',
-    [
-      ...FOREIGN_AGENT_BASE_ARGS,
-      '--model',
-      String(model),
-      '--output-format',
-      'stream-json',
-      String(prompt),
-    ],
+    spec.bin,
+    spec.buildArgs({ model, prompt, timeoutSec, allowCommands }),
     // NOT `{ ...process.env }`: an inherited environment hands every credential
     // the coordinator holds to a foreign model with shell access.
-    { cwd: wt, env: buildForeignEnv(envSource) },
+    {
+      cwd: wt,
+      env: buildForeignEnv(envSource, spec.envAllowlist),
+      ...(spec.stdio ? { stdio: [...spec.stdio] } : {}),
+    },
     { spawnFn, timeoutMs: timeoutSec * 1000, killGraceMs }
   );
 
@@ -525,6 +873,7 @@ export async function dispatchForeign(
         'orchestrator.foreign_dispatch.completed',
         {
           ...sessionAttribution(repoRoot),
+          channel: channelLabel,
           model,
           role,
           ok: false,
@@ -542,6 +891,7 @@ export async function dispatchForeign(
     return {
       ok: false,
       reason: 'channel-unavailable',
+      channel: channelLabel,
       role,
       model,
       exitCode: null,
@@ -554,6 +904,8 @@ export async function dispatchForeign(
       modifiedFiles: [],
       newFiles: [],
       resultText: '',
+      deniedActions: [],
+      usage: null,
       worktreePath: null,
       logPath,
       ...(logError ? { logError } : {}),
@@ -562,8 +914,15 @@ export async function dispatchForeign(
     };
   }
 
-  const { toolCounts, resultText } = parseCursorStream(capture);
-  const timedOut = timerFired || signal === 'SIGTERM' || signal === 'SIGKILL' || exitCode === 143;
+  const parsed = spec.parse(capture);
+  const { toolCounts, resultText } = parsed;
+  const deniedActions = Array.isArray(parsed.deniedActions) ? parsed.deniedActions : [];
+  const timedOut =
+    timerFired ||
+    signal === 'SIGTERM' ||
+    signal === 'SIGKILL' ||
+    exitCode === 143 ||
+    spec.printTimedOut(parsed);
 
   // Measure at the filesystem, never from the model's prose.
   //
@@ -595,6 +954,17 @@ export async function dispatchForeign(
   let reason;
   if (timedOut) reason = 'timeout';
   else if (exitCode !== 0) reason = 'exit-nonzero';
+  // A denied action ends an agy run early with exit 0 and status SUCCESS, so
+  // whatever diff exists is the work done BEFORE the denial — an incomplete
+  // run, not a finished one. The diff stays on the envelope for review.
+  else if (deniedActions.length > 0) reason = 'actions-denied';
+  // agy can also exit 0 without a SUCCESS result (no result event at all).
+  // Exit 0 is then not a verdict; the stream's own status is.
+  else if (spec.requireResultSuccess && parsed.status !== 'SUCCESS') reason = 'result-not-success';
+  // A SUCCESS with an empty response is how agy ended its denied runs in every
+  // probe; lead condition for #2420 (08.12.): it never counts as success, even
+  // when the denial list itself is missing.
+  else if (spec.requireResultSuccess && String(resultText).trim() === '') reason = 'empty-response';
   else if (changedFiles.length === 0) reason = 'empty-diff';
   const ok = reason === undefined;
 
@@ -612,6 +982,7 @@ export async function dispatchForeign(
       'orchestrator.foreign_dispatch.completed',
       {
         ...sessionAttribution(repoRoot),
+        channel: channelLabel,
         model,
         role,
         ok,
@@ -623,6 +994,14 @@ export async function dispatchForeign(
         timed_out: timedOut,
         duration_s: durationSec,
         changed_files: changedFiles.length,
+        // A COUNT, present only when the CLI denied something (agy denies
+        // every shell command in print mode) — the trial's signal for how
+        // often a task needed a tool the channel withholds.
+        ...(deniedActions.length > 0 ? { denied_actions: deniedActions.length } : {}),
+        // Token counters of the run (agy's result.usage, numbers only), so the
+        // ledger attributes subscription usage to a session and role — the
+        // daily totals of the quota tools cannot (#2420).
+        ...(parsed.usage ? { usage: parsed.usage } : {}),
         ...(hookTampering === true ? { hook_tampering: true } : {}),
       },
       { repoRoot }
@@ -634,6 +1013,7 @@ export async function dispatchForeign(
   return {
     ok,
     ...(reason ? { reason } : {}),
+    channel: channelLabel,
     role,
     model,
     exitCode,
@@ -646,6 +1026,10 @@ export async function dispatchForeign(
     modifiedFiles,
     newFiles,
     resultText,
+    // agy only: the actions the CLI refused (e.g. `command`) and the token
+    // counters of its result event; `[]` / `null` on the Cursor channel.
+    deniedActions,
+    usage: parsed.usage ?? null,
     worktreePath: wt,
     logPath,
     ...(logError ? { logError } : {}),

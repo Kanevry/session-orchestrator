@@ -85,7 +85,7 @@ Set the user's selection as `profile`. The test-runner skill will resolve the ta
 
 ## Invoke Test-Runner Skill
 
-**Invoke the test-runner skill.** Follow its instructions precisely.
+**Invoke the test-runner skill** (`skills/test-runner/SKILL.md`; on a harness without a Skill tool, read that file and follow it). Follow its instructions precisely.
 
 Read `skills/test-runner/SKILL.md` and execute all phases in order. Do NOT skip Phase 0 (bootstrap gate). Do NOT inline driver artifact content into the coordinator context — all artifacts go to disk under the run directory.
 

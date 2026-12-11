@@ -61,7 +61,7 @@ Exit 0 (non-fatal skip) on non-darwin or macOS < 15.0 (Sequoia). Exit 2 (fatal) 
 
 ```bash
 PERMS_JSON="$(peekaboo permissions status --json)"
-MISSING="$(echo "$PERMS_JSON" | jq -r '.data.permissions[] | select(.isRequired == true and .isGranted == false) | .name')"
+MISSING="$(echo "$PERMS_JSON" | jq -r '.data.permissions[] | select(.isRequired == true and .isGranted == false) | .name' | tr -d '\r')"
 [ -n "$MISSING" ] && echo "peekaboo-driver: missing required permissions: ${MISSING}" >&2
 ```
 
@@ -86,6 +86,8 @@ Required: **Screen Recording** (hard), **Accessibility** (hard). Optional: **Eve
 ## Phase 3: Permission Remediation
 
 Surface missing required permissions via AskUserQuestion (per `ask-via-tool.md` AUQ-003). Do not auto-grant — macOS requires manual user action in System Settings.
+
+The wave-executor's design review (step 5b in `skills/wave-executor/references/wave-loop-review.md`) never dispatches this driver, so this question never interrupts a wave (#2065 point 5).
 
 If `$MISSING` from Phase 2 contains more than one permission, present **one AUQ per missing permission** in the order they appear. The user can grant or skip each independently; the driver re-checks after each grant (one full Phase 2 sweep per round).
 
@@ -160,7 +162,7 @@ HAS_GLASS_V2="false"   # preconditions unmet (no PROFILE / no file / no jq) = fe
 if [ -n "${PROFILE:-}" ] && [ -f "$PROFILES_FILE" ] && command -v jq >/dev/null 2>&1; then
   # Fallback is `unknown`, NOT `false`: false is jq's legitimate "feature off" answer,
   # so a jq crash on a malformed profiles file would read as a deliberate opt-out.
-  HAS_GLASS_V2=$(jq -r --arg p "$PROFILE" '(.[$p].rubric_features // []) | contains(["glass-v2"])' "$PROFILES_FILE" 2>/dev/null || echo unknown)
+  HAS_GLASS_V2=$({ jq -r --arg p "$PROFILE" '(.[$p].rubric_features // []) | contains(["glass-v2"])' "$PROFILES_FILE" 2>/dev/null || echo unknown; } | tr -d '\r')
 fi
 if [ "$HAS_GLASS_V2" = "unknown" ]; then
   echo "WARN: glass-v2 probe failed (jq could not read $PROFILES_FILE) — no conformance artifact emitted" >&2

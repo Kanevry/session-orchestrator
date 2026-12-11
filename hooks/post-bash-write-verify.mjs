@@ -1131,11 +1131,12 @@ async function verifyBashWrites(input, emit) {
   {
     const { verdict, manifestIds } = classifyManifestSession(scope ?? {}, ownIds);
     if (verdict === 'foreign') {
-      // Observability only — one event per stand-down decision, awaited so the
-      // append cannot be lost to the process exiting.
+      // Observability only — one event per (hook, manifest state, own session),
+      // not per call (#2441), awaited so the append cannot be lost to the
+      // process exiting.
       try {
-        const { emitEvent } = await import('../scripts/lib/events.mjs');
-        await emitEvent(
+        const { emitEventOnce } = await import('../scripts/lib/events.mjs');
+        await emitEventOnce(
           'orchestrator.scope.foreign_session_ignored',
           {
             hook: 'post-bash-write-verify',
@@ -1144,7 +1145,11 @@ async function verifyBashWrites(input, emit) {
             own_session: [...ownIds],
             wave: scope?.wave,
           },
-          { repoRoot: context.manifestRoot },
+          {
+            repoRoot: context.manifestRoot,
+            onceKey: `post-bash-write-verify|${scopePath}|${JSON.stringify([...ownIds].sort())}`,
+            onceFile: scopePath,
+          },
         );
       } catch { /* observability is best-effort — never blocks the decision */ }
 

@@ -61,7 +61,7 @@
  *
  * ## Why `emitRewrite` is NOT wired here
  *
- * `emitRewrite` (scripts/lib/io.mjs) can replace the tool input outright, which
+ * `emitRewrite` (scripts/lib/io-rewrite.mjs) can replace the tool input outright, which
  * would let this hook repair instead of refuse. It is deliberately unused,
  * because every repair the two hurdles admit costs meaning that the operator
  * cannot see going missing:

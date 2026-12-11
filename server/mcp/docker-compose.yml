@@ -28,6 +28,11 @@ services:
       SO_MCP_OPERATOR_IMPRINT_URL: ${SO_MCP_OPERATOR_IMPRINT_URL:-}
       SO_MCP_HOSTING_PROCESSOR: ${SO_MCP_HOSTING_PROCESSOR:-}
       SO_MCP_HOSTING_REGION: ${SO_MCP_HOSTING_REGION:-}
+      # Origin check on /mcp: enforce (default, spec MUST) answers 403 for an unlisted Origin;
+      # report lets it pass and only counts it in /healthz. Set report in .env for the first redeploy only.
+      SO_MCP_ORIGIN_POLICY: ${SO_MCP_ORIGIN_POLICY:-enforce}
+      # Browser origins allowed beside the built-in client origins, comma-separated, exact match.
+      SO_MCP_ALLOWED_ORIGINS: ${SO_MCP_ALLOWED_ORIGINS:-}
     read_only: true
     cap_drop:
       - ALL

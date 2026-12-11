@@ -77,6 +77,32 @@ export function buildCommandPayload(result) {
   return payload;
 }
 
+/** Bound for the `git rev-parse` probe; the emitter must never stall the skill's pipe. */
+const GIT_TIMEOUT_MS = 5000;
+
+/** Inherited from a calling git hook, these would re-point rev-parse at another repository. */
+const FOREIGN_GIT_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_INDEX_FILE'];
+
+/**
+ * `git rev-parse --show-toplevel` of `dir` (argv, no shell), or '' when git fails or is absent.
+ * stderr is discarded so git's `fatal:` line never reaches the skill's output.
+ * @param {string} dir
+ * @returns {Promise<string>}
+ */
+async function gitToplevel(dir) {
+  try {
+    const { execFileSync } = await import('./lib/native-command.mjs');
+    const env = { ...process.env };
+    for (const name of FOREIGN_GIT_ENV) delete env[name];
+    const top = execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_TIMEOUT_MS, env,
+    }).trim();
+    return top ? resolve(top) : '';
+  } catch {
+    return '';
+  }
+}
+
 function diag(message) {
   process.stderr.write(`security-emit: ${message}\n`);
 }
@@ -150,9 +176,12 @@ async function main() {
     // Lazy import: events.mjs pulls in platform resolution at module load.
     const { emitEvent } = await import('./lib/events.mjs');
     const { dotGitAncestor } = await import('./lib/platform.mjs');
-    // BV-004 ceiling: discover the checkout by its .git entry; emitEvent maps linked worktrees.
-    // Revisit-Trigger: a checkout with no discoverable .git entry needs a shared ledger.
-    await emitEvent(SECURITY_COMMAND_EVENT, buildCommandPayload(result), { repoRoot: dotGitAncestor(repoRoot) || repoRoot });
+    // git decides the checkout (#2278 item 5): a `.git` entry git does not accept, such as an
+    // empty `.git` folder below the real root, no longer becomes the root. emitEvent maps
+    // linked worktrees. BV-004 ceiling: without a usable git the nearest `.git` entry is the
+    // fallback. Revisit-Trigger: a checkout with no discoverable .git entry needs a shared ledger.
+    const checkout = await gitToplevel(repoRoot) || dotGitAncestor(repoRoot) || repoRoot;
+    await emitEvent(SECURITY_COMMAND_EVENT, buildCommandPayload(result), { repoRoot: checkout });
   } catch (err) {
     diag(`event write failed (output unaffected): ${err?.message ?? err}`);
   }

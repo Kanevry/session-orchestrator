@@ -327,11 +327,12 @@ Propose the **ordered default scope** below in the Phase 8 Q&A. Every step is AU
 1. **Drift-check as a work-list** — `checker.mjs --mode warn` (procedure below); its `errors[]`/`warnings[]` become candidate scope.
 2. **Expired-learnings sweep** — the same sweep session-end 3.6.4 applies mechanically (`runTailPhases` / `runExpiredSweep`), run here when the `sweep` signal is due.
 3. **Expired-generated-rules sweep** — `node "${CLAUDE_PLUGIN_ROOT}/scripts/sweep-expired-rules.mjs" --horizon-days 7` (`--dry-run` first, then `--apply`). The 7-day horizon also removes content that would expire before the next sweep, because Claude Code's native loader ignores `expires-at` and keeps loading an expired rule until this sweep runs (#1779). AUQ-gated: it rewrites and can DELETE tracked `.claude/rules/*.md` files. Runs directly after step 2 because its evidence comes from step 2's corpus — an entry's date is recoverable only via its `learning-id` → `learnings.jsonl` `expires_at`. <!-- path-check: example -->
-4. **`/evolve analyze`** — extract this period's session patterns into learnings.
-5. **`/reconcile`** — turn high-confidence learnings into operator-approved `.claude/rules/` proposals.
+4. **`/evolve analyze`** (`skills/evolve/SKILL.md`) — extract this period's session patterns into learnings.
+5. **`/reconcile`** (`skills/reconcile/SKILL.md`) — turn high-confidence learnings into operator-approved `.claude/rules/` proposals.
 6. **`/evolve dialectic`** — dry-run first, review `.orchestrator/dialectic-pending.md`, then apply. This step dispatches the read-only `dialectic-deriver` agent, so **"coordinator-direct" means no wave-executor, not zero subagents**. <!-- path-check: example -->
-7. **`/memory-cleanup`** — `--dry-run` writes the MEMORY.md proposal to `.orchestrator/pending-dream.md`; `--apply-pending` applies it. <!-- path-check: example -->
-8. **`/backlog`** — backlog refinement: run the read-only checker for this repo, apply the mechanical label batch after approval, offer the judgment pass (split / epic / close proposals) as an option. Run after the learning and memory steps; skipped on non-GitLab repos.
+7. **`/memory-cleanup`** (`skills/memory-cleanup/SKILL.md`) — `--dry-run` writes the MEMORY.md proposal to `.orchestrator/pending-dream.md`; `--apply-pending` applies it. <!-- path-check: example -->
+8. **`/backlog`** (`skills/backlog/SKILL.md`) — backlog refinement: run the read-only checker for this repo, apply the mechanical label batch after approval, offer the judgment pass (split / epic / close proposals) as an option. Run after the learning and memory steps; skipped on non-GitLab repos.
+9. **Quality sweep** — only when the `quality-sweep` signal is due: `/security deps`, discovery probes, `/repo-audit` and the quality pulse, findings deduped by fingerprint, then summary, issues or safe fixes by the host-local `quality.autonomy` (`report` / `propose` default / `act`), recorded by `scripts/quality-sweep-emit.mjs`. Procedure: [`references/quality-sweep.md`](references/quality-sweep.md).
 
 Operator-selected issues (from Phase 6) are appended AFTER this loop, not interleaved with it — the loop's outputs (new learnings, new rules) are inputs the issue work should already see.
 
@@ -402,7 +403,7 @@ When all conditions are met, the CLI emits the banner on stderr:
 ```
 Express path activated — <N> tasks, coordinator-direct, no inter-wave checks.
 ```
-Carry that banner into Phase 9 and hand off to session-plan as usual — session-plan short-circuits to a 1-wave `coordinator-direct` plan, which is the artifact `/go` detects. That 1-wave plan is not a special case: it EQUALS the housekeeping shape `scripts/session-shape.mjs` resolves (`totalWaves: 1`, `coordinatorDirect: true`, one `Housekeeping` wave with `agentCap: 0`), so the express path and the ordinary housekeeping path emit the same shape and differ only in scope size. Tasks are then executed coordinator-direct (bypassing wave-executor, subagent dispatch and inter-wave checkpoints) and a Deviations entry is logged in STATE.md. Silent no-op when any condition fails — proceeds normally to Phase 9.
+Carry that banner into Phase 9 and hand off to session-plan (`skills/session-plan/SKILL.md`) as usual — session-plan short-circuits to a 1-wave `coordinator-direct` plan, which is the artifact `/go` detects. That 1-wave plan is not a special case: it EQUALS the housekeeping shape `scripts/session-shape.mjs` resolves (`totalWaves: 1`, `coordinatorDirect: true`, one `Housekeeping` wave with `agentCap: 0`), so the express path and the ordinary housekeeping path emit the same shape and differ only in scope size. Tasks are then executed coordinator-direct (bypassing wave-executor, subagent dispatch and inter-wave checkpoints) and a Deviations entry is logged in STATE.md. Silent no-op when any condition fails — proceeds normally to Phase 9.
 
 **See `phase-8-5-express-path.md` for full details.**
 
@@ -411,7 +412,7 @@ Carry that banner into Phase 9 and hand off to session-plan as usual — session
 > **Record the wave shape ONCE, here, at plan time.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/session-shape.mjs" --repo-root "$PWD" --session-type <housekeeping|feature|deep> [--profile ultradeep] [--known-scope true|false] --task-count <N>` — the CLI wraps `resolveAndRecordSessionShape` / `resolveSessionShape` from `scripts/lib/session-shape.mjs`, prints ONE JSON line (`totalWaves`, `discovery`, `coordinatorDirect`, `waves[]`, `notes[]`) and records the event `orchestrator.session.shape_resolved`. session-plan CONSUMES that JSON instead of re-deriving the wave count; never hand-write a wave count that the shape already answers. Add `--no-event` only for a planning dry-run.
 
 After user alignment:
-1. Invoke the **session-plan** skill with the agreed scope — including the chosen option's outcome `{ statement, observable, source }` when it named one (#1824); session-plan carries it into the plan's `### Execution Config`, and the wave-executor writes it to STATE.md at Pre-Wave 1b with `setOutcome`
+1. Invoke the **session-plan** skill (`skills/session-plan/SKILL.md`; on a harness without a Skill tool, read that file and follow it) with the agreed scope — including the chosen option's outcome `{ statement, observable, source }` when it named one (#1824); session-plan carries it into the plan's `### Execution Config`, and the wave-executor writes it to STATE.md at Pre-Wave 1b with `setOutcome`
 2. The session-plan skill will decompose tasks into waves and present the execution plan
 
 ## Anti-Patterns
@@ -434,26 +435,4 @@ After user alignment:
 
 ## Sub-File Reference
 
-| File | Purpose |
-|------|---------|
-| `soul.md` | Identity and communication principles |
-| `references/operations-contract.md` | Explicit time-bounded operations route: preflight, authorization, native execution, evidence and close-out |
-| (inline) Phase 1.05 | Skill-Invocation Self-Report (#1199) — mirrors session-end Phase 0.6 |
-| `references/phase-1-1-dispatcher-autonomy-capture.md` | Phase 1.1 full procedural body — one-time-per-repo dispatcher-autonomy capture; committed-block presence guard (`isDispatcherAutonomyBlockPresent`), the AUQ definition from `scripts/lib/config/dispatcher-autonomy-capture.mjs`, and the `writeDispatcherAutonomyBlock` write |
-| `references/phase-1-2-session-lock.md` | Phases 1.2 + 1.2.1 full procedural bodies — Session Lock Acquire: `acquire()` call, active/stale/cross-host AUQ flows, `forceAcquire()` on user consent, deviation note wiring; plus Phase 1.2.1 Peer-Guard (`findPeers` STATE.md surface, Worktree-Promotion AUQ, SOFT-GATE + fail-open) |
-| `references/phase-1-5-session-continuity.md` | Phase 1.5 full procedural body — STATE.md branch-staleness check, the `active`/`paused`/`completed` status branches, Recommendations Banner (Epic #271 Phase A), Idle Reset (preserves `## What Not To Retry`), Snapshot Recovery (#196), Current-Task Banner (#184); every surfaced record wrapped in the #621 HISTORICAL guard |
-| `references/phase-1-7-vault-status-board.md` | Phase 1.7 full procedural body — Vault Live-Status Board (#674/#716): `sweepBoard()` from `scripts/lib/vault-status/board-writer.mjs`; gated on `vault-integration.enabled: true`; marks this repo `in-progress` + host-wide staleness sweep via `enumerateCandidates()` (`scripts/lib/dispatcher/enumerate.mjs`), so a crashed session in ANY repo renders `force-closed` from any repo's session-start; generator-marked + idempotent; never touches `_overview.md`; non-blocking (falls back to single-repo `mirrorBoard()` on enumeration failure) |
-| `presentation-format.md` | Phase 8 output templates and AskUserQuestion examples |
-| `phase-2-5-docs-planning.md` | Phase 2.5 full procedural body — docs-orchestrator config, audience detection, AUQ confirmation, result block emission, non-overlap rules |
-| (inline) Phase 2.6 | Steering docs gate + load — reads `.orchestrator/steering/{product,tech,structure}.md`; silent no-op when directory absent |
-| `references/phase-2-7-portfolio-snapshot.md` | Phase 2.7 full procedural body — GitLab Portfolio Snapshot: dry-run aggregation banner; gated on `gitlab-portfolio.enabled: true` + `vault-integration.enabled: true`; dispatches `scripts/lib/gitlab-portfolio/cli.mjs --dry-run`; 8s timeout; never blocks session-start |
-| `references/phase-4-ssot-environment-check.md` | Phase 4 full procedural body — SSOT freshness, Baseline quality-command resolution + `command -v` availability check, Pencil status, plugin/`bootstrap.lock` freshness, and the 22-probe banner family (module path, return contract and exact wording per probe) |
-| `phase-4-5-resource-health.md` | Phase 4.5 full procedural body — resource probe, adaptive thresholds table, AUQ presentation, session-plan cap handoff |
-| `references/phase-6-5-forced-reads.md` | Phases 6.5.1 + 6.5.2 full procedural bodies — the two forced-read STATE.md continuity slots: `## What Not To Retry` (`readWhatNotToRetry`, #623) and `## Open Questions` (`readOpenQuestions`, #772), both rendered unconditionally and wrapped via `wrapHistorical` from `scripts/lib/historical-guard.mjs` |
-| `references/phase-6-6-project-intelligence.md` | Phase 6.6 full procedural body — active-learnings surface from `.orchestrator/metrics/learnings.jsonl`, cap+rank via `learnings-surface-top-n`, grouping by type, and the Surface health block |
-| `references/phase-6-6-1-vault-pointers.md` | Phase 6.6.1 full procedural body — Vault Pointers (#2169): topic from the invocation or the top candidate issues, one `scripts/print-vault-pointers.mjs` run (≤5 pointers, ≤600 chars, 5 s limit, silent on any failure), the candidates-only usage rules, and the `orchestrator.vault.pointers_shown` event; gated on `vault-integration.briefing-search: true` |
-| `references/phase-6-7-memory-banner-telemetry-consent.md` | Phase 6.7 full procedural body — Memory Banner: `renderMemoryBanner` from `scripts/lib/memory-banner.mjs` (#505); silent no-op when `memory.banner.enabled: false` or `persistence: false` |
-| `references/phase-6-7-memory-banner-telemetry-consent.md` § Phase 6.8 | Phase 6.8 full procedural body — Telemetry Consent (one-time, #845): `resolveConsent()` from `scripts/lib/telemetry/consent.mjs` decides `prompt`; when true, ONE consent-neutral `AskUserQuestion` (no `(Recommended)` on either option) → `grantConsent()`/`denyConsent()`; silent no-op when `persistence: false`, headless/CI, already-decided, fleet-enabled (`owner.yaml telemetry.enabled`), or env-overridden (`SO_TELEMETRY_DISABLED=1`/`DO_NOT_TRACK`); host-local one-time guarantee via `~/.config/session-orchestrator/telemetry.json` |
-| `phase-7-1-premise-check.md` | Phase 7.1 full procedural body — claim extraction, one-grep-per-claim verification, verdict table, emission block format |
-| `phase-7-5-mode-selector.md` | Phase 7.5 full procedural body — buildLiveSignals, selectMode invocation, banner rendering, AUQ ordering protocol, graceful no-op rules, accuracy learning write |
-| `phase-8-5-express-path.md` | Phase 8.5 full procedural body — activation conditions, banner, coordinator-direct execution, STATE.md logging, condition examples table |
+The table of every sub-file and its purpose is in `skills/session-start/references/sub-file-reference.md` (moved out to keep this file under Pi's 51,200-byte read limit, #2402). Each file in it is also named inline at its phase above.

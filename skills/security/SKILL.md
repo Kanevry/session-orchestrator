@@ -47,6 +47,8 @@ The pipe hides the CLI's exit code (0 ok or findings, 1 degraded, 2 usage error)
 
 Answers: which security mechanisms run in this repo — CI audit job, CI signature check, secret scan, close-time security delta, hallucinated-package check, advisory pulse, mirror-protection audit, update automation.
 
+For a wrapper script, the CI check also recognises exact GitLab job keys and GitHub Actions job IDs or display names. The dependency audit names are `security-audit`, `dependency-audit`, `npm-audit`, `pnpm-audit`, `yarn-audit` and `bun-audit`. The signature check recognises `npm-audit-signatures`. The secret scan recognises `secret-scan` and `secrets-scan`. A match by name gives the job name and CI file as evidence. The wrapper contents are outside this check.
+
 Each check has one state:
 
 | State | Meaning |
@@ -68,14 +70,16 @@ Each finding has a `class`:
 |-------|---------|
 | `fix-now` | a malicious package (always), or severity at or above the audit threshold and not dev-only |
 | `can-wait` | below the threshold |
-| `not-reachable` | dev-only in the lockfile, or a direct dependency with no static import found |
+| `not-reachable` | dev-only in the lockfile, or a direct dependency below critical severity with no static import found |
 | `severity-not-measurable` | severity could not be read; no rank and no fix, listed and never dropped |
 
 `not-reachable` is granted only for `package-lock.json`, where the dev flag is measured. Other lockfile formats rank by severity and say "reachability not measurable for this lockfile format". A malicious package is always `fix-now`, its fix is "remove the package (malicious)", and no exception is offered.
 
 Every ranked finding carries its basis (`detail`) and a `fix`: `bump to <version>` (direct dependency), `override to <version>` (transitive) or `replace (no patched release)`. `can-wait` and `not-reachable` add `or exception with date`.
 
-A lockfile that exists but could not be checked makes the whole result `degraded` (all lockfiles) or adds a `lockfile-unchecked` finding (some). A lockfile holding only private-scope packages is `skipped`, because nothing is sent. `degraded` exits 1 and is never "no advisories".
+A tree without a supported lockfile returns `skipped` (exit 0), including when it contains only `yarn.lock`. A lockfile whose versioned packages are all private is also `skipped`. Its reason gives the count of any entries missing a usable version or pin, and those entries are reported as a `lockfile-partial` finding. An unreadable lockfile makes the result `degraded` (exit 1) if no lockfile was measured, or adds a `lockfile-unchecked` finding alongside measured lockfiles.
+
+A `lockfile-partial` finding counts unchecked entries alongside measured packages, or in a lockfile of private packages. A `manifest-unchecked` finding identifies a `package.json` outside the coverage of npm and pnpm lockfiles. Each lockfile covers its directory and declared workspace members. A settings-only pnpm workspace covers its root. Uncovered manifests count when they declare `dependencies` or `optionalDependencies`, except for template names containing `{{…}}`. Uncovered symlinks and unreadable or invalid manifests carry their own reason. Both finding classes contribute to `notChecked`.
 
 Next step: for each `fix-now` entry, propose the fix as text (the `package.json` change or override line). Never edit a lockfile or `package.json` unasked, and never open an update MR from this skill.
 
@@ -85,26 +89,28 @@ Answers: are the install and publish settings safe for this repo's package manag
 
 States: `pass`, `fail`, `skipped` (with the reason), `not-measurable`. Mirror protection runs only with a GitHub remote and an authenticated `gh`, otherwise it is `skipped`; the output shows the audit's finding ids, never token scopes. The baseline comparison is `skipped` without a configured baseline, or when the repo has no cooldown at all.
 
-For pnpm, an `allowBuilds` object in `pnpm-workspace.yaml` or under `pnpm` in `package.json` passes the script-execution check. An `onlyBuiltDependencies` array in either location counts as an allowlist when `packageManager` pins pnpm below 12 or the version is unknown. With pnpm 12+ the check passes with a migration hint. pnpm 12.21.0 ignored the legacy list and blocked unapproved builds.
+For pnpm, an `allowBuilds` object in `pnpm-workspace.yaml` passes the script-execution check; below pnpm 11 or with the version unknown, one under `pnpm` in `package.json` does as well. An `onlyBuiltDependencies` array counts as an allowlist when `packageManager` pins pnpm below 11 or the version is unknown; pnpm removed it in v11, so with pnpm 11+ the check passes with a migration hint. With pnpm 11+ pinned and no `allowBuilds` key, the check passes as well: pnpm blocks unlisted dependency builds by default. pnpm 11+ reads only auth and registry settings from `.npmrc`, so there `ignore-scripts` and `dangerously-allow-all-builds` count for nothing; `dangerouslyAllowAllBuilds: true` in `pnpm-workspace.yaml` (below 11 or unpinned also `dangerously-allow-all-builds=true` in `.npmrc` or `pnpm.dangerouslyAllowAllBuilds` in `package.json`) always fails, also beside an allowlist. pnpm 11+ no longer reads the `pnpm` field of `package.json`, so with pnpm 11+ pinned the check ignores it too and only names its build keys with a hint to move them to `pnpm-workspace.yaml` (#2306). An unreadable `pnpm-workspace.yaml` is not measurable, never a pass. For the release-age cooldown, pnpm 11+ counts only `minimumReleaseAge` in `pnpm-workspace.yaml`, never `minimum-release-age` in `.npmrc`; unset is a fail, because pnpm 12.15.0 installed a 19 h old package with only the `.npmrc` key set (#1822).
 
-Fix forms printed: `set ignore-scripts=true in .npmrc` (or add a pnpm build allowlist), `set <key> (<unit>)` or `raise <key> to at least <n>`, `pin a concrete tag or a sha256 digest`, `bump to <version>`, `add a Renovate or Dependabot config`, `see docs/github-mirror-protection.md`. The cooldown key differs: npm `min-release-age` is in days; pnpm `minimum-release-age` or `minimumReleaseAge` is in minutes.
+Fix forms printed: `set ignore-scripts=true in .npmrc` (or add a pnpm build allowlist), `migrate onlyBuiltDependencies to allowBuilds in pnpm-workspace.yaml`, `move pnpm.allowBuilds from package.json to pnpm-workspace.yaml`, `migrate pnpm.onlyBuiltDependencies from package.json to allowBuilds in pnpm-workspace.yaml`, `migrate pnpm.neverBuiltDependencies from package.json to false entries in allowBuilds in pnpm-workspace.yaml`, `migrate pnpm.ignoredBuiltDependencies from package.json to false entries in allowBuilds in pnpm-workspace.yaml`, `migrate the list referenced by pnpm.onlyBuiltDependenciesFile to allowBuilds in pnpm-workspace.yaml` or `remove pnpm.dangerouslyAllowAllBuilds from package.json`, `set <key> (<unit>)` or `raise <key> to at least <n>`, `pin a concrete tag or a sha256 digest`, `bump to <version>`, `add a Renovate or Dependabot config`, `see docs/github-mirror-protection.md`. The cooldown key differs: npm `min-release-age` is in days; pnpm `minimum-release-age` (below 11 or unpinned) or `minimumReleaseAge` is in minutes.
 
 Next step: for each `fail`, show its `fix` line. Mirror protection is read live from GitHub, not at the judged commit; say so when it fails.
 
 ## agent-setup
 
-Answers: what steers the agent here — repo instruction files, `.claude/settings*.json`, `.mcp.json`, repo skills, and on the host (under HOME, or USERPROFILE) the Claude Code user settings, installed plugins and skills, and the MCP servers of `~/.claude.json` — and whether it falls into six finding classes. It always reads the working tree, never `--ref`. From the user-level MCP config it reads only the top-level servers and this repo's own project entry.
+Answers: what steers the agent here — repo instruction files, `.claude/settings*.json`, `.mcp.json`, repo skills, and on the host (under HOME, or USERPROFILE) the instruction files `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (hidden Unicode, as in the repo), the Claude Code user settings, installed plugins and skills, and the MCP servers of `~/.claude.json` — and whether it falls into six finding classes. It always reads the working tree, never `--ref`. From the user-level MCP config it reads only the top-level servers and this repo's own project entry.
 
 | Class | Meaning |
 |-------|---------|
-| `endpoint-override` | a settings env key such as `ANTHROPIC_BASE_URL`, a `*_BASE_URL` key or `HTTPS_PROXY` points to a non-loopback host |
-| `fetch-and-execute` | a hook pipes `curl`/`wget` output into a shell or interpreter, or into `eval` |
+| `endpoint-override` | a settings env key ending in `_BASE_URL`, or one of `HTTP_PROXY`, `http_proxy`, `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY` and `all_proxy`, specifies a non-loopback endpoint or an unrecognisable URL |
+| `fetch-and-execute` | a hook feeds `curl` or `wget` output to an interpreter through a pipe (including stderr redirection and combined stdout/stderr), uses it as a script via process substitution (interpreter, `source` or `.`), or passes it via command substitution to a shell’s `-c` argument (also in combined short options) or to `eval`. Interpreter calls may be wrapped in `sudo`, including combined short options |
 | `approval-off` | a setting switches an approval prompt off, or an MCP server auto-approves tools |
-| `wildcard-allow` | a permission allow entry such as `*`, `Bash`, `Bash(*)` or `mcp__*` |
+| `wildcard-allow` | a permission allow entry equals `*`, `Bash`, `Bash(*)`, `Bash(:*)`, `Bash(*:*)`, `Bash(**)` or `mcp__*` |
 | `token-in-allowlist` | an allow entry contains a token shape (SEC-025) |
 | `hidden-unicode` | an instruction file contains a hidden Unicode character |
 
 A seventh kind, `surface-unread`, marks a settings, MCP, instruction or Codex config file that exists and could not be read (symlink out of the repo, over the size cap, unparsable). Its settings are not judged. Codex `config.toml` is reported this way in this build.
+
+The scan resolves the repository root before checking repo files. A linked `.claude` parent may supply settings from inside the corresponding repo or home. A dangling parent or one pointing outside that root produces `surface-unread` for both settings paths. The `.cursor/rules` walk reports the same class when it exceeds 500 files, 2,000 directories (including the rules root) or eight levels of nesting. The hook check looks for a direct connection between download and execution. It does not track files between separate commands.
 
 Output carries file, key name and class, never a value. Changing the user's own settings is the operator's decision: report and propose, do not edit.
 

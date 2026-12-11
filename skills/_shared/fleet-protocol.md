@@ -69,7 +69,8 @@ als Ausnahme im Check-in genannt (`vorab_geschrieben`). (`CLAUDE.md` heißt auf 
 
 Der Check-in liegt **vor der ersten schreibenden Aktion** (Phase 7.6, oder der Peer-Preflight der
 Operations-Route). `node "${CLAUDE_PLUGIN_ROOT}/scripts/fleet-checkin.mjs" --repo-root "<project-root>"` liest das JSON von stdin, setzt
-`zeit` (überschreibt immer), validiert (`validateCheckin()`), schreibt atomar mit Modus 0600 und
+`zeit`, `lead` und `vorgaenger` (überschreibt Eingabewerte), validiert den Datensatz nach dem Überschreiben (`validateCheckin()`),
+schreibt atomar mit Modus 0600 und
 emittiert `orchestrator.fleet.checkin` (Payload `session`, `repo`, `modus`, `kandidaten`,
 `navigator_state` — keine Pfade, keine Quota, kein `auftrag_ref`). `<project-root>` ist der absolute
 Pfad zur Arbeitskopie der Session, wörtlich im Befehl (keine Shell-Variable aus einem früheren Aufruf, kein `$(git rev-parse --show-toplevel)`, #2139). Die CLI nutzt ihn für das Event-Ledger und zur Suche nach dem
@@ -78,7 +79,7 @@ eigenen Claude-Transkript. stdout: eine JSON-Zeile
 die vom Lease-Validator akzeptierte `adresse` einer aktiven Lease, sonst `null` (keine aktive
 Lease, kein Eintrag oder ein abgelehnter Wert — nie ein ungeprüfter String). `fallback_due_at` ist
 der Zeitpunkt, ab dem die Standard-Auflagen (unten) gelten, in der Form von `zeit` (Code:
-`fallbackDueAt()`); er steht nur auf stdout, die Check-in-Datei behält ihr Schema. Exit 0
+`fallbackDueAt()`); er steht nur auf stdout. Exit 0
 geschrieben, 2 ungültige Eingabe (Fehlerliste auf stderr, keine Datei) oder semantische Session-ID
 verweigert und nichts geschrieben (eine Zeile auf stderr mit JSON-escaped Repo-Namen, fremde Datei
 unverändert, tmp entfernt), 1 Schreibfehler.
@@ -109,11 +110,13 @@ gelten für diese Prüfung als unlesbar (fail-open zum `rename`).
 |---|---|
 | `session` | Registry-ID aus `.orchestrator/current-session.json`, pfadsicher (Pflicht) |
 | `session_uuid` | optional: native Harness-UUID (prozesslokal, `readProcessLocalSessionIds()`); Ausweich-Dateischlüssel bei belegter semantischer ID |
+| `lead` | optional in älteren Dateien, von der CLI gesetzt: `{ session_id, adresse }` aus der validierten aktiven Navigator-Lease, mit pfadsicherer `session_id` und validierter `adresse` oder `adresse: null`. Ohne aktive Lease `null` |
 | `plattform` | `claude` / `codex` / `kopflos` (Pflicht) |
 | `repo` | Repo-Name `name` oder `gruppe/name`, nie ein Pfad (Pflicht) |
 | `repo_id`, `worktree` | String oder `null`; Worktree `true`/`false` |
 | `modus` | `housekeeping` / `feature` / `deep` / `operations` (Pflicht) |
 | `auftrag_ref` | Pfad der Auftragsdatei oder „Owner-Chat <zeit>" mit Wortlaut in einem Satz (Pflicht) |
+| `vorgaenger` | optional in älteren Dateien, von der CLI gesetzt: pfadsicherer Session-Name aus dem Dateinamen von `auftrag_ref` nur bei `uebergabe-<name>-an-<Nachfolger>.md`, sonst `null` (in `uebergabe-<name>.md` oder `uebergabe-<name>-nachtrag.md` ist das Namensende nicht erkennbar). Das erste `-an-` trennt die beiden pfadsicheren Namen |
 | `konto_slot`, `quota` | Zahl, String oder `null`; Quota als String, sonst `nicht messbar` |
 | `stand` | Objekt: main-, origin/main-, Prod-SHA (sonst `nicht messbar`), offene MRs |
 | `kandidaten` | höchstens 64 Issue-Nummern (`42` oder `"#42"`) (Pflicht) |
@@ -181,11 +184,14 @@ unter Übergabe Punkt 3): `Bereit zum Schließen.`, wenn die Übergabe unten gil
 `Ich warte auf den nächsten Auftrag.` Eine Meldung oder Statuszeile allein (etwa
 `/go: kein Plan vorhanden – nichts ausgeführt`) erkennt er nicht.
 
-**Flotten-Ordner und Session-Name.** Beide stehen im eigenen Eintrag der Claude-Session-Registry
-`~/.claude/sessions/<pid>.json`, dem mit `sessionId` gleich `$CLAUDE_CODE_SESSION_ID`:
+**Flotten-Ordner und Session-Name.** Beide stehen im eigenen Eintrag `<pid>.json` der
+Claude-Session-Registry mit `sessionId` gleich `$CLAUDE_CODE_SESSION_ID`. Ist `CLAUDE_CONFIG_DIR`
+nach dem Entfernen von führendem und abschließendem Leerraum ein absoluter Pfad, liegt die
+Registry unter `<CLAUDE_CONFIG_DIR>/sessions/`, sonst unter `~/.claude/sessions/`.
+Das entspricht [`resolveClaudeConfigDir`](../../scripts/lib/claude-config-dir.mjs).
 
 ```bash
-jq -c --arg id "$CLAUDE_CODE_SESSION_ID" 'select(.sessionId == $id) | {name, cwd, startedAt}' ~/.claude/sessions/*.json
+d="${CLAUDE_CONFIG_DIR:-}"; d="${d#"${d%%[![:space:]]*}"}"; d="${d%"${d##*[![:space:]]}"}"; case "$d" in /*) ;; *) d="$HOME/.claude" ;; esac; jq -c --arg id "$CLAUDE_CODE_SESSION_ID" 'select(.sessionId == $id) | {name, cwd, startedAt}' "$d"/sessions/*.json
 ```
 
 `<name>` ist das Feld `name` (der Peer-Name, z. B. `session-orchestrator-cf`; fehlt es, die ersten

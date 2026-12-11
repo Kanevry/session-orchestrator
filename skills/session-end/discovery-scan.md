@@ -18,7 +18,7 @@ effectiveDiscoveryOnClose = config.discoveryOnClose ?? true
 
 If `effectiveDiscoveryOnClose` is `false`, skip this section.
 
-When enabled, invoke the discovery skill in **embedded mode** by dispatching an Explore agent:
+When enabled, invoke the discovery skill (`skills/discovery/SKILL.md`) in **embedded mode** by dispatching an Explore agent:
 ```
 Agent({
   description: "Discovery embedded scan",

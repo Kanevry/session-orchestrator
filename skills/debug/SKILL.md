@@ -3,9 +3,8 @@ name: debug
 description: >-
   Use when encountering any bug, test failure, build break, or unexpected behavior — runs a 4-phase
   systematic debugging process before proposing any fix. Iron Law: NO FIXES WITHOUT ROOT CAUSE
-  INVESTIGATION FIRST. Produces a `.orchestrator/debug/` artifact the fixer agent must reference.
+  INVESTIGATION FIRST. Produces a `.orchestrator/debug/` artifact the fix must reference.
 model: inherit
-color: red
 user-invocable: true
 argument-hint: "[bug-description-or-issue-ref]"
 ---
@@ -33,7 +32,7 @@ The four phases (Root Cause → Pattern → Impact → Solution) run in order, a
 
 ## When NOT to use
 
-- Feature implementation (use `/plan` or wave-executor)
+- Feature implementation (in Session Orchestrator: `/plan` or wave-executor)
 - Pure refactoring with no broken behavior
 - Style/lint fixes with no behavioral impact
 
@@ -110,7 +109,7 @@ After the Phase 1 artifact is written:
 
 Record findings in the artifact's Phase 2 section.
 
-**Optional operator-side companion:** `/tmux-layout --layout debug` renders a 4-pane layout (scratch shell + `npm test --watch` + `tail -F .orchestrator/debug/*.md` + `watch -n 2 'git diff --stat'`) so you can observe hypothesis tests, debug artifacts, and diff progression peripherally. Pure observability — the `/debug` skill works identically with or without the layout (per ADR-0007 + GitLab #562).
+**Optional operator-side companion (Session Orchestrator only):** `/tmux-layout --layout debug` renders a 4-pane layout (scratch shell + `npm test --watch` + `tail -F .orchestrator/debug/*.md` + `watch -n 2 'git diff --stat'`) so you can observe hypothesis tests, debug artifacts, and diff progression peripherally. Pure observability — the `/debug` skill works identically with or without the layout (ADR-0007).
 
 ## Phase 3: Impact Analysis
 

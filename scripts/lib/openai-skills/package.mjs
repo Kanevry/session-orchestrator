@@ -25,6 +25,7 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import { isAlias, isMap, parseDocument, visit } from 'yaml';
 
@@ -80,6 +81,23 @@ const MCP_CONFIG = {
 };
 /** The exact bytes of the package's mcp.json; the check compares against them. */
 export const MCP_CONFIG_TEXT = `${JSON.stringify(MCP_CONFIG, null, 2)}\n`;
+// The vendor-neutral Agent Plugins 1.0.0 package (#2421): plugin.json without any
+// vendor extension, mcp.json, the allowlisted skills; no icon (1.0.0 has no field for one).
+export const AGENT_PLUGIN_OUT_DIR = join('.orchestrator', 'tmp', 'agent-plugin');
+// Antigravity's own MCP file for the same remote server. agy 1.5.22 (measured
+// 2026-12-08) reads mcp.json only while its `enable-agent-plugins-spec` flag is on
+// and otherwise needs `<plugin-root>/mcp_config.json`; a remote Streamable HTTP
+// server is `{ "mcpServers": { <name>: { "serverUrl": <url> } } }`
+// (https://antigravity.google/docs/mcp, read 2026-12-08).
+// Deliberate deviation from Agent Plugins 1.0.0 § 8 ("Client-specific files MUST
+// be represented under a top-level directory named for that namespace"): agy reads
+// this file only at the plugin root, so the package is Agent Plugins 1.0.0 plus one
+// root-level Antigravity file. Spec-strict clients may report it.
+// BV-004 ceiling: this one vendor file at the root of a vendor-neutral package.
+// Revisit trigger: agy turns `enable-agent-plugins-spec` on by default; then delete this file.
+export const AGY_MCP_CONFIG_PATH = 'mcp_config.json';
+/** The exact bytes of the agent-plugin package's mcp_config.json; the check compares against them. */
+export const AGY_MCP_CONFIG_TEXT = `${JSON.stringify({ mcpServers: { [REMOTE_MCP_SERVER]: { serverUrl: REMOTE_MCP_URL } } }, null, 2)}\n`;
 // Names every allowlisted skill as "<name>:", like MANIFEST_DESCRIPTION.
 const MCP_MANIFEST_DESCRIPTION =
   'Working methods for coding agents from session-orchestrator, plus a read-only documentation server. grill: stress-test a plan or design one question at a time against the real code. eli5: explain a result in plain words without dropping a fact. deepen: make a task deeper, not bigger, with an outside judge for the result. debug: find the root cause of a bug in four phases before any fix. The server searches the Session Orchestrator docs, checks a Session Config block, lists skills and returns release notes. No hooks.';
@@ -166,6 +184,128 @@ const MCP_REVIEW = {
 };
 const MCP_RELEASE_NOTES =
   'First release with a documentation server: search and read the Session Orchestrator documentation, check a Session Config block, list skills and read release notes. Skills: grill, eli5, deepen, debug.';
+// The Claude directory edition (#2285, docs/distribution/claude-directory-edition.md):
+// a Claude Code plugin root with the same skills and the same remote server, and
+// nothing the directory refuses from an organization that is not Verified (hooks,
+// scripts, bin/, package.json with a lockfile, a local MCP server). Rules read
+// 2026-11-25 on claude.com/docs/plugins/pre-submission-checklist and
+// code.claude.com/docs/en/plugins-reference.
+export const TARGETS = ['openai', 'claude', 'claude-full', 'agent-plugin'];
+export const CLAUDE_MANIFEST_PATH = '.claude-plugin/plugin.json';
+export const CLAUDE_MCP_PATH = '.mcp.json';
+const CLAUDE_MANIFEST_SCHEMA = 'https://json.schemastore.org/claude-code-plugin-manifest.json';
+// Recognises an earlier export before a rebuild replaces it; `metadata` is free-form.
+const CLAUDE_EDITION_MARKER = { generator: 'session-orchestrator/export-openai-skills', edition: 'claude-directory' };
+const CLAUDE_TOP_LEVEL = ['.claude-plugin', '.mcp.json', 'LICENSE', 'README.md', 'assets', 'skills'];
+const CLAUDE_MANIFEST_KEYS = new Set([
+  '$schema', 'name', 'displayName', 'version', 'description', 'author', 'homepage', 'repository', 'license', 'keywords',
+  'icon', 'documentationUrl', 'supportUrl', 'privacyPolicyUrl', 'termsOfServiceUrl', 'metadata',
+]);
+const CLAUDE_URL_KEYS = ['homepage', 'documentationUrl', 'supportUrl', 'privacyPolicyUrl', 'termsOfServiceUrl'];
+/** The exact bytes of the edition's .mcp.json: the remote server, declared once, `type: "http"`. */
+export const CLAUDE_MCP_TEXT = `${JSON.stringify({ mcpServers: { [REMOTE_MCP_SERVER]: { type: 'http', url: REMOTE_MCP_URL } } }, null, 2)}\n`;
+// Directory scan limits (checklist § Files in the plugin folder): 512 files, 256 KiB per non-image file.
+const MAX_FILES = 512;
+const MAX_TEXT_BYTES = 256 * 1024;
+const MIN_README_WORDS = 40;
+// A credential read from the user's environment (scan code MCP_FORWARDS_CREDENTIAL_ENV).
+// Ceiling: names shaped like a credential; a plain `$HOME` or `$PWD` passes.
+export const CREDENTIAL_ENV = /\$\{?[A-Za-z_][A-Za-z0-9_]*(TOKEN|API_?KEY|SECRET|PASSWORD|CREDENTIALS?)\b/i;
+// Checklist § Manifest and plugin name: kebab-case, at most 64, no reserved name.
+const CLAUDE_NAME = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const RESERVED_NAME = /^(?:(?:claude|anthropics?|cc-plugin)-.*|claude|anthropics?|claude-code|claude-mods|official|plugin|mcp|test)$/;
+// The edition as the content of its own GitHub repository (--repo):
+// a marketplace manifest beside plugin.json, so `/plugin marketplace add <owner>/<repo>` works.
+export const CLAUDE_MARKETPLACE_PATH = '.claude-plugin/marketplace.json';
+const CLAUDE_MARKETPLACE_SCHEMA = 'https://json.schemastore.org/claude-code-marketplace.json';
+// GitHub limits: owner at most 39, repository at most 100 characters.
+const GITHUB_REPO = /^([A-Za-z0-9._-]{1,39})\/([A-Za-z0-9._-]{1,100})$/;
+const MAX_DISPLAY_NAME = 64;
+// Listing sentences for the README skill list. A skill without one is listed
+// with its SKILL.md description, so a newly allowlisted skill never goes missing.
+// The key order is the README order; other skills follow by name.
+const SKILL_SUMMARIES = {
+  grill: 'stress-tests a plan or design one question at a time against the real code.',
+  eli5: 'restates a result in plain words without dropping a fact.',
+  deepen: 'makes a task deeper, not bigger, and has an outside judge check the result.',
+  debug: 'finds the root cause of a bug in four phases before any fix.',
+};
+const SKILL_ORDER = Object.keys(SKILL_SUMMARIES);
+const COUNT_WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
+
+/**
+ * README of the Claude edition. The skill list comes from the shipped skills,
+ * never from fixed text; `--check` compares the whole file.
+ *
+ * @param {{ skills: Array<{ name: string, description: string }>, displayName: string, name: string, repo?: string }} opts
+ * @returns {string}
+ */
+function claudeReadme({ skills, displayName, name, repo }) {
+  const rank = (s) => (SKILL_ORDER.includes(s) ? SKILL_ORDER.indexOf(s) : SKILL_ORDER.length);
+  const ordered = [...skills].sort((a, b) => rank(a.name) - rank(b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const list = ordered.map((s) => (SKILL_ORDER.includes(s.name) ? `- **${s.name}** ${SKILL_SUMMARIES[s.name]}` : `- **${s.name}**: ${s.description}`)).join('\n');
+  const count = COUNT_WORDS[skills.length] ?? String(skills.length);
+  const install = repo
+    ? `## Install
+
+In Claude Code 2.1.275 or later:
+
+\`\`\`
+/plugin install ${name} --marketplace ${repo}
+\`\`\`
+
+In earlier versions, add the marketplace first:
+
+\`\`\`
+/plugin marketplace add ${repo}
+/plugin install ${name}@${marketplaceNameOf(repo)}
+\`\`\`
+
+`
+    : '';
+  return `# ${displayName}
+
+${count} working method${skills.length === 1 ? '' : 's'} for coding agents, taken from the open-source Session Orchestrator plugin, plus a read-only documentation server.
+
+## Skills
+
+${list}
+
+${install}${CLAUDE_README_TAIL}`;
+}
+
+/** @returns {Array<{name: string, description: string}>} the README's skill list, read from the packaged files */
+function readmeSkillsOf(files, skills) {
+  return skills.map((skill) => {
+    const fm = parseSkillFrontmatter(files.get(`skills/${skill}/SKILL.md`)?.toString('utf8') ?? '');
+    return { name: skill, description: fm.ok ? String(fm.data.get('description') ?? '').trim() : '' };
+  });
+}
+
+/** @returns {string} the shown name of the packaged manifest, '' when it is unreadable (reported on its own) */
+function shownNameOf(files) {
+  try {
+    return String(JSON.parse(files.get(CLAUDE_MANIFEST_PATH)?.toString('utf8') ?? '')?.displayName ?? '');
+  } catch {
+    return '';
+  }
+}
+
+const CLAUDE_README_TAIL = `## Documentation server
+
+The plugin declares one remote MCP server, ${REMOTE_MCP_URL}, with no sign-in. Its tools search and read the Session Orchestrator documentation, list the skills of the full plugin, return release notes and check a Session Config block for keys that have no effect. Every tool only reads.
+
+What the server receives: the arguments of each tool call, that is search terms, a section id, a skill filter, a version, and the Session Config block you hand to the config check. It does not store or log them and keeps no database. For rate limiting it counts requests per address in memory for at most 60 seconds. Privacy policy: ${new URL('/privacy', REMOTE_MCP_URL).href}
+
+## What this plugin does not contain
+
+No hooks, no scripts, no executables, no local MCP server and no package install. Nothing runs on your machine except the skills' instructions to Claude. The session workflow of the full plugin (planning, waves, quality gates, close-out) is not part of it; the full plugin is a separate install from its repository, https://github.com/Kanevry/session-orchestrator.
+
+## License
+
+MIT, see LICENSE.
+`;
+
 // An SVG can carry script; the icon is the one non-Markdown file in the package.
 // Ceiling: a blocklist for the plain forms only (a namespaced <svg:script> or an
 // entity-coded "javascript:" passes). Enough while the icon is this repo's own
@@ -202,6 +342,12 @@ const LISTING_REQUIRED = ['displayName', 'shortDescription', 'longDescription', 
 const HOOKS_SEGMENT = /^hooks(\.json)?$/i;
 const MCP_SEGMENT = /^\.?mcp([_-]?servers)?\.json$/i;
 const FORBIDDEN_KEY = /^(hooks|mcpservers|mcp_servers)$/i;
+// SKILL.md frontmatter keys the Claude directory accepts only from Verified
+// organisations: the portal validation of 2026-11-26 refused `color` in
+// skills/debug/SKILL.md. Ceiling: a blocklist of the one key measured, since
+// the directory's allowlist is not published; revisit when the portal refuses
+// another key or documents the list.
+const VERIFIED_ONLY_SKILL_KEYS = new Set(['color']);
 /** C0 controls and DEL; a NUL truncates the name in C-based extractors. */
 const hasControlChar = (name) => [...name].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
 
@@ -361,10 +507,11 @@ function repositoryUrl(repo) {
  * version/homepage/license/repository from `package.json`, author from
  * `.claude-plugin/plugin.json` (package.json carries none).
  *
- * @param {{ repoRoot?: string, mcp?: boolean }} [opts] `mcp`: the variant with the remote documentation server
+ * @param {{ repoRoot?: string, mcp?: boolean, target?: string }} [opts] `mcp`: the variant with the remote
+ *   documentation server; `target: 'agent-plugin'`: the same manifest without `extensions`
  * @returns {Record<string, unknown>}
  */
-export function buildManifest({ repoRoot = DEFAULT_REPO_ROOT, mcp = false } = {}) {
+export function buildManifest({ repoRoot = DEFAULT_REPO_ROOT, mcp = false, target = 'openai' } = {}) {
   const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
   const claudePlugin = JSON.parse(readFileSync(join(repoRoot, '.claude-plugin', 'plugin.json'), 'utf8'));
   /** @type {Record<string, unknown>} */
@@ -384,6 +531,8 @@ export function buildManifest({ repoRoot = DEFAULT_REPO_ROOT, mcp = false } = {}
   const repository = repositoryUrl(pkg.repository);
   if (repository) manifest.repository = repository;
   if (typeof pkg.license === 'string') manifest.license = pkg.license;
+  // Vendor-neutral: no OpenAI listing, review cases or release notes.
+  if (target === 'agent-plugin') return manifest;
   // The four listing URLs have one source: the Codex manifest of the full plugin.
   const codex = JSON.parse(readFileSync(join(repoRoot, '.codex-plugin', 'plugin.json'), 'utf8')).interface ?? {};
   manifest.extensions = {
@@ -404,16 +553,174 @@ export function buildManifest({ repoRoot = DEFAULT_REPO_ROOT, mcp = false } = {}
 }
 
 /**
+ * Why `name` cannot be the plugin name of the Claude edition, or null when it can.
+ * Checked before the name becomes a directory name.
+ *
+ * @param {unknown} name
+ * @returns {string|null}
+ */
+export function claudeNameProblem(name) {
+  if (typeof name !== 'string' || !CLAUDE_NAME.test(name)) {
+    return `plugin name ${JSON.stringify(name)} must be lowercase letters, digits and hyphens, at most 64, starting and ending with a letter or digit`;
+  }
+  if (RESERVED_NAME.test(name)) return `plugin name "${name}" is reserved by the Claude plugin directory`;
+  return null;
+}
+
+/**
+ * Why `repo` cannot be the edition's GitHub repository, or null when it can.
+ * The marketplace name derived from it must be usable as well.
+ *
+ * @param {unknown} repo
+ * @returns {string|null}
+ */
+export function claudeRepoProblem(repo) {
+  const m = typeof repo === 'string' ? GITHUB_REPO.exec(repo) : null;
+  if (!m || m.slice(1).some((seg) => /^[.-]/.test(seg)) || /\.git$/i.test(repo)) {
+    return `repo ${JSON.stringify(repo)} must be <owner>/<name> with letters, digits, ".", "_" and "-", without a leading "." or "-" and without ".git"`;
+  }
+  const problem = claudeNameProblem(marketplaceNameOf(repo));
+  return problem ? `repo "${repo}" gives no usable marketplace name: ${problem}` : null;
+}
+
+/**
+ * Why `displayName` cannot be shown as the edition's name, or null when it can.
+ *
+ * @param {unknown} displayName
+ * @returns {string|null}
+ */
+export function displayNameProblem(displayName) {
+  if (typeof displayName !== 'string' || displayName.trim() !== displayName || displayName === '' || displayName.length > MAX_DISPLAY_NAME || /[\p{C}\p{Zl}\p{Zp}]/u.test(displayName)) {
+    return `display name ${JSON.stringify(displayName)} must be 1 to ${MAX_DISPLAY_NAME} characters without control characters or surrounding spaces`;
+  }
+  return null;
+}
+
+/**
+ * Marketplace name of the edition's repository: the repository name in kebab-case.
+ *
+ * @param {string} repo `<owner>/<name>`
+ * @returns {string}
+ */
+export function marketplaceNameOf(repo) {
+  return repo.split('/')[1].toLowerCase().replace(/[._-]+/g, '-').replace(/^-|-$/g, '');
+}
+
+/**
+ * The exact text of the edition's `.claude-plugin/marketplace.json`, derived from
+ * the plugin manifest alone, so a check can compare bytes: one plugin, the
+ * repository root, and no component keys that could add hooks or servers.
+ *
+ * @param {Record<string, any>} m the edition's plugin manifest
+ * @param {string} repo `<owner>/<name>`
+ * @returns {string}
+ */
+export function claudeMarketplaceText(m, repo) {
+  const entry = { name: m.name, source: './', description: m.description, author: m.author, homepage: m.homepage, repository: m.repository, license: m.license, keywords: m.keywords, category: 'productivity' };
+  // An owner name is required by the marketplace schema; fall back to the GitHub owner.
+  const owner = m.author ?? { name: repo.split('/')[0] };
+  return `${JSON.stringify({ $schema: CLAUDE_MARKETPLACE_SCHEMA, name: marketplaceNameOf(repo), owner, metadata: { description: m.description, version: m.version }, plugins: [entry] }, null, 2)}\n`;
+}
+
+/** @returns {string} the browsable URL of the edition's repository */
+export const githubUrl = (repo) => `https://github.com/${repo}`;
+
+/**
+ * `.claude-plugin/plugin.json` of the Claude directory edition. Same metadata
+ * sources as {@link buildManifest}; the listing URLs of the server variant.
+ * `repo` points `repository` and `supportUrl` at the edition's own repository.
+ *
+ * @param {{ repoRoot?: string, name?: string, repo?: string, displayName?: string }} [opts]
+ * @returns {Record<string, unknown>}
+ */
+export function buildClaudeManifest({ repoRoot = DEFAULT_REPO_ROOT, name = PLUGIN_NAME, repo, displayName } = {}) {
+  const problem = (repo === undefined ? null : claudeRepoProblem(repo)) ?? (displayName === undefined ? null : displayNameProblem(displayName));
+  if (problem) throw new ExportRefusedError(problem);
+  const base = buildManifest({ repoRoot, mcp: true });
+  const codex = JSON.parse(readFileSync(join(repoRoot, '.codex-plugin', 'plugin.json'), 'utf8')).interface ?? {};
+  const listing = base.extensions['com.openai'].interface;
+  return {
+    $schema: CLAUDE_MANIFEST_SCHEMA,
+    name,
+    displayName: displayName ?? listing.displayName,
+    version: base.version,
+    description: base.description,
+    ...(base.author ? { author: base.author } : {}),
+    ...(base.homepage ? { homepage: base.homepage } : {}),
+    ...(repo ? { repository: githubUrl(repo) } : base.repository ? { repository: base.repository } : {}),
+    ...(base.license ? { license: base.license } : {}),
+    keywords: ['skills', 'planning', 'debugging', 'documentation', 'mcp'],
+    icon: `./${ICON_PATH}`,
+    ...(typeof codex.websiteURL === 'string' ? { documentationUrl: codex.websiteURL } : {}),
+    ...(repo ? { supportUrl: `${githubUrl(repo)}/issues` } : typeof codex.supportURL === 'string' ? { supportUrl: codex.supportURL } : {}),
+    privacyPolicyUrl: listing.privacyPolicyURL,
+    termsOfServiceUrl: listing.termsOfServiceURL,
+    metadata: CLAUDE_EDITION_MARKER,
+  };
+}
+
+/**
+ * Problems of a Claude edition manifest: unknown keys, missing metadata, URLs
+ * that are not https.
+ *
+ * @param {Record<string, unknown>} m
+ * @param {{ name: string, repo?: string, displayName?: string }} expected
+ * @returns {Array<{code: string, message: string}>}
+ */
+function claudeManifestProblems(m, { name, repo, displayName }) {
+  const out = [];
+  const expected = { ...(repo ? { repository: githubUrl(repo), supportUrl: `${githubUrl(repo)}/issues` } : {}), ...(displayName ? { displayName } : {}) };
+  for (const [k, want] of Object.entries(expected)) {
+    if (m[k] !== want) out.push({ code: 'manifest-schema', message: `${k} ${JSON.stringify(m[k])} differs from the expected "${want}"` });
+  }
+  const shownProblem = displayNameProblem(m.displayName);
+  if (shownProblem) out.push({ code: 'manifest-schema', message: shownProblem });
+  for (const k of Object.keys(m)) if (!CLAUDE_MANIFEST_KEYS.has(k)) out.push({ code: 'manifest-schema', message: `unexpected key "${k}"` });
+  if (m.name !== name) out.push({ code: 'manifest-schema', message: `name ${JSON.stringify(m.name)} differs from the expected "${name}"` });
+  const nameProblem = claudeNameProblem(m.name);
+  if (nameProblem) out.push({ code: 'manifest-schema', message: nameProblem });
+  const missing = ['version', 'description', 'license', 'displayName'].filter((k) => typeof m[k] !== 'string' || m[k].trim() === '');
+  if (typeof m.author?.name !== 'string' || m.author.name.trim() === '') missing.push('author.name');
+  if (missing.length > 0) out.push({ code: 'listing-incomplete', message: `manifest lacks ${missing.join(', ')}` });
+  const noUrl = CLAUDE_URL_KEYS.filter((k) => !/^https:\/\/[^\s@]+$/.test(typeof m[k] === 'string' ? m[k] : ''));
+  if (noUrl.length > 0) out.push({ code: 'listing-incomplete', message: `manifest lacks an HTTPS URL for ${noUrl.join(', ')}` });
+  return out;
+}
+
+/**
+ * Report differing JSON keys in manifest order, treating arrays as single values.
+ * @param {unknown} actual
+ * @param {unknown} expected
+ * @param {string} [path]
+ * @returns {string[]}
+ */
+function manifestDifferencePaths(actual, expected, path = '') {
+  if (isDeepStrictEqual(actual, expected)) return [];
+  if (!actual || typeof actual !== 'object' || Array.isArray(actual)
+    || !expected || typeof expected !== 'object' || Array.isArray(expected)) return [path];
+
+  const prefix = path ? `${path}.` : '';
+  const keys = new Set([...Object.keys(expected), ...Object.keys(actual).sort()]);
+  return [...keys].flatMap((key) => {
+    const keyPath = /^[\w$]+$/.test(key) ? `${prefix}${key}` : `${path}[${JSON.stringify(key)}]`;
+    if (!Object.hasOwn(actual, key) || !Object.hasOwn(expected, key)) return [keyPath];
+    return manifestDifferencePaths(actual[key], expected[key], keyPath);
+  });
+}
+
+/**
  * All files below `dir`, as POSIX paths relative to `dir`, sorted. Symlinks
  * are reported, never followed.
  *
  * @param {string} dir
+ * @param {{ skipTopLevel?: string[] }} [opts] entry names left out directly below `dir`
  * @returns {Array<{path: string, abs: string, isSymlink: boolean}>}
  */
-function listTree(dir) {
+function listTree(dir, { skipTopLevel = [] } = {}) {
   const out = [];
   const walk = (abs) => {
     for (const name of readdirSync(abs).sort()) {
+      if (abs === dir && skipTopLevel.includes(name)) continue;
       const child = join(abs, name);
       const st = lstatSync(child);
       const rel = relative(dir, child).split(sep).join('/');
@@ -429,18 +736,42 @@ function listTree(dir) {
 /**
  * The package as a flat file list (POSIX paths relative to the plugin root).
  *
- * @param {{ repoRoot?: string, skills?: string[], includes?: Record<string, Include[]>, mcp?: boolean }} [opts]
+ * @param {{ repoRoot?: string, skills?: string[], includes?: Record<string, Include[]>, mcp?: boolean, target?: string, name?: string, repo?: string, displayName?: string }} [opts]
+ *   `target: 'claude'`: the Claude directory edition (always with the remote server);
+ *   `repo` adds its marketplace.json, `displayName` replaces the shown name
  * @returns {Array<{path: string, data: Buffer}>}
  */
-export function collectPackageFiles({ repoRoot = DEFAULT_REPO_ROOT, skills = selectSkills(), includes = selectIncludes(), mcp = false } = {}) {
-  const files = [
-    { path: 'plugin.json', data: Buffer.from(`${JSON.stringify(buildManifest({ repoRoot, mcp }), null, 2)}\n`) },
-  ];
-  if (mcp) files.push({ path: 'mcp.json', data: Buffer.from(MCP_CONFIG_TEXT) });
-  const icon = join(repoRoot, ICON_PATH);
-  // realpath, not lstat: a symlinked assets/ directory reaches a foreign file as well.
-  if (realpathSync(icon) !== join(realpathSync(repoRoot), ICON_PATH)) throw new Error(`${ICON_PATH}: symlink in source, refusing to package`);
-  files.push({ path: ICON_PATH, data: readFileSync(icon) });
+export function collectPackageFiles({ repoRoot = DEFAULT_REPO_ROOT, skills = selectSkills(), includes = selectIncludes(), mcp = false, target = 'openai', name = PLUGIN_NAME, repo, displayName } = {}) {
+  const json = (obj) => Buffer.from(`${JSON.stringify(obj, null, 2)}\n`);
+  const files = [];
+  /** @type {Record<string, any>|undefined} */
+  let claudeManifest;
+  if (target === 'claude') {
+    claudeManifest = buildClaudeManifest({ repoRoot, name, repo, displayName });
+    const license = join(repoRoot, 'LICENSE');
+    if (lstatSync(license).isSymbolicLink()) throw new Error('LICENSE: symlink in source, refusing to package');
+    files.push(
+      { path: CLAUDE_MANIFEST_PATH, data: json(claudeManifest) },
+      { path: CLAUDE_MCP_PATH, data: Buffer.from(CLAUDE_MCP_TEXT) },
+      { path: 'LICENSE', data: readFileSync(license) },
+    );
+    if (repo) files.push({ path: CLAUDE_MARKETPLACE_PATH, data: Buffer.from(claudeMarketplaceText(claudeManifest, repo)) });
+  } else if (target === 'agent-plugin') {
+    files.push(
+      { path: 'plugin.json', data: json(buildManifest({ repoRoot, mcp: true, target })) },
+      { path: 'mcp.json', data: Buffer.from(MCP_CONFIG_TEXT) },
+      { path: AGY_MCP_CONFIG_PATH, data: Buffer.from(AGY_MCP_CONFIG_TEXT) },
+    );
+  } else {
+    files.push({ path: 'plugin.json', data: json(buildManifest({ repoRoot, mcp })) });
+    if (mcp) files.push({ path: 'mcp.json', data: Buffer.from(MCP_CONFIG_TEXT) });
+  }
+  if (target !== 'agent-plugin') {
+    const icon = join(repoRoot, ICON_PATH);
+    // realpath, not lstat: a symlinked assets/ directory reaches a foreign file as well.
+    if (realpathSync(icon) !== join(realpathSync(repoRoot), ICON_PATH)) throw new Error(`${ICON_PATH}: symlink in source, refusing to package`);
+    files.push({ path: ICON_PATH, data: readFileSync(icon) });
+  }
   for (const name of skills) {
     const src = join(repoRoot, 'skills', name);
     const skillFiles = [];
@@ -451,31 +782,59 @@ export function collectPackageFiles({ repoRoot = DEFAULT_REPO_ROOT, skills = sel
     applyIncludes(name, skillFiles, includes[name] ?? [], repoRoot);
     files.push(...skillFiles);
   }
+  if (claudeManifest) {
+    const listed = readmeSkillsOf(new Map(files.map((f) => [f.path, f.data])), skills);
+    files.push({ path: 'README.md', data: Buffer.from(claudeReadme({ skills: listed, displayName: claudeManifest.displayName, name, repo })) });
+  }
   return files.sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
 }
 
-/** @returns {boolean} true when `manifest` is the root plugin.json this exporter writes */
-function isOurManifest(manifest) {
-  return Boolean(manifest) && typeof manifest === 'object' && manifest.$schema === SCHEMA_URL && manifest.name === PLUGIN_NAME;
+/** @returns {string} the manifest path inside the plugin root */
+const manifestPathOf = (target) => (target === 'claude' ? CLAUDE_MANIFEST_PATH : 'plugin.json');
+
+/** @returns {boolean} true when `manifest` is the manifest this exporter writes for `target` */
+function isOurManifest(manifest, { target = 'openai', name = PLUGIN_NAME } = {}) {
+  if (!manifest || typeof manifest !== 'object' || manifest.name !== name) return false;
+  if (target === 'claude') {
+    const m = manifest.metadata;
+    return manifest.$schema === CLAUDE_MANIFEST_SCHEMA && m?.generator === CLAUDE_EDITION_MARKER.generator && m?.edition === CLAUDE_EDITION_MARKER.edition;
+  }
+  // The agent-plugin manifest is the openai one without `extensions`.
+  if (target === 'agent-plugin') return manifest.$schema === SCHEMA_URL && !Object.hasOwn(manifest, 'extensions');
+  return manifest.$schema === SCHEMA_URL;
 }
 
 /**
  * Whether `dir` is recognisably an earlier export: a real directory whose top
  * level is exactly `plugin.json` + `skills/`, with our schema URL and name.
+ * For the Claude edition: exactly its six top-level entries and our marker.
+ * For agent-plugin: exactly mcp.json, mcp_config.json, plugin.json, skills/ and no `extensions`.
  *
  * @param {string} dir
+ * @param {{ target?: string, name?: string }} [opts]
  * @returns {boolean}
  */
-export function isPreviousExportDir(dir) {
+export function isPreviousExportDir(dir, { target = 'openai', name = PLUGIN_NAME } = {}) {
   try {
     if (!lstatSync(dir).isDirectory()) return false;
+    if (target === 'claude') {
+      if (readdirSync(dir).sort().join('\0') !== CLAUDE_TOP_LEVEL.join('\0')) return false;
+      for (const d of ['.claude-plugin', 'assets', 'skills']) if (!lstatSync(join(dir, d)).isDirectory()) return false;
+      if (!lstatSync(join(dir, ...CLAUDE_MANIFEST_PATH.split('/'))).isFile()) return false;
+      return isOurManifest(JSON.parse(readFileSync(join(dir, ...CLAUDE_MANIFEST_PATH.split('/')), 'utf8')), { target, name });
+    }
+    if (target === 'agent-plugin') {
+      if (readdirSync(dir).sort().join('\0') !== ['mcp.json', AGY_MCP_CONFIG_PATH, 'plugin.json', 'skills'].join('\0')) return false;
+      if (!lstatSync(join(dir, 'plugin.json')).isFile() || !lstatSync(join(dir, 'skills')).isDirectory()) return false;
+      return isOurManifest(JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8')), { target, name });
+    }
     // Exports before the listing icon (#1931) had no assets/ directory.
     const top = readdirSync(dir).sort().join('\0');
     // The remote variant (#2260) adds mcp.json.
     if (!['plugin.json\0skills', 'assets\0plugin.json\0skills', 'assets\0mcp.json\0plugin.json\0skills'].includes(top)) return false;
     if (top.startsWith('assets') && !lstatSync(join(dir, 'assets')).isDirectory()) return false;
     if (!lstatSync(join(dir, 'plugin.json')).isFile() || !lstatSync(join(dir, 'skills')).isDirectory()) return false;
-    return isOurManifest(JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8')));
+    return isOurManifest(JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8')), { target, name });
   } catch {
     return false;
   }
@@ -483,18 +842,22 @@ export function isPreviousExportDir(dir) {
 
 /**
  * Whether `zipPath` is recognisably an earlier export: a readable archive with
- * the single root `<PLUGIN_NAME>/` and our root plugin.json.
+ * the single root `<name>/` and our manifest.
  *
  * @param {string} zipPath
+ * @param {{ target?: string, name?: string }} [opts]
  * @returns {boolean}
  */
-export function isPreviousExportZip(zipPath) {
+export function isPreviousExportZip(zipPath, { target = 'openai', name = PLUGIN_NAME } = {}) {
   try {
     if (!lstatSync(zipPath).isFile()) return false;
     const entries = readZip(readFileSync(zipPath));
-    if (!entries.every((e) => e.path.startsWith(`${PLUGIN_NAME}/`))) return false;
-    const manifest = entries.find((e) => e.path === `${PLUGIN_NAME}/plugin.json`);
-    return Boolean(manifest?.data) && isOurManifest(JSON.parse(manifest.data.toString('utf8')));
+    if (!entries.every((e) => e.path.startsWith(`${name}/`))) return false;
+    // An agent-plugin zip carries the same $schema and name; its mcp_config.json tells it
+    // apart. Not "openai requires extensions": exports before 5ce9d91d (#1931) had none.
+    if (target === 'openai' && entries.some((e) => e.path === `${name}/${AGY_MCP_CONFIG_PATH}`)) return false;
+    const manifest = entries.find((e) => e.path === `${name}/${manifestPathOf(target)}`);
+    return Boolean(manifest?.data) && isOurManifest(JSON.parse(manifest.data.toString('utf8')), { target, name });
   } catch {
     return false;
   }
@@ -505,13 +868,14 @@ export function isPreviousExportZip(zipPath) {
  * replaced or removed.
  *
  * @param {string} zipPath
+ * @param {{ target?: string, name?: string }} [opts]
  * @returns {boolean} whether the file exists
  * @throws {ExportRefusedError}
  */
-export function assertReplaceableZip(zipPath) {
+export function assertReplaceableZip(zipPath, { target = 'openai', name = PLUGIN_NAME } = {}) {
   if (!existsSync(zipPath) && !isSymlinkPath(zipPath)) return false;
-  if (!isPreviousExportZip(zipPath)) {
-    throw new ExportRefusedError(`refusing to replace ${zipPath}: it is not an earlier ${PLUGIN_NAME} export; move it away or pick another --out`);
+  if (!isPreviousExportZip(zipPath, { target, name })) {
+    throw new ExportRefusedError(`refusing to replace ${zipPath}: it is not an earlier ${name} export; move it away or pick another --out`);
   }
   return true;
 }
@@ -562,7 +926,7 @@ export function assertSafeOutDir(outDir, { guardedRoots = [DEFAULT_REPO_ROOT, ho
 }
 
 /**
- * Write the plugin root directory `<outDir>/<PLUGIN_NAME>/`. The root is built
+ * Write the plugin root directory `<outDir>/<name>/`. The root is built
  * in a fresh temp sibling and renamed into place, so stale files from an
  * earlier allowlist never ship. An existing root is only replaced when it is
  * an earlier export ({@link isPreviousExportDir}); anything else is refused.
@@ -570,21 +934,21 @@ export function assertSafeOutDir(outDir, { guardedRoots = [DEFAULT_REPO_ROOT, ho
  * When the swap into place fails after the old export was moved aside, the
  * old export is moved back, so a failed build never leaves the root missing.
  *
- * @param {{ outDir: string, repoRoot?: string, skills?: string[], includes?: Record<string, Include[]>, fs?: { renameSync: Function } }} opts
+ * @param {{ outDir: string, repoRoot?: string, skills?: string[], includes?: Record<string, Include[]>, mcp?: boolean, target?: string, name?: string, repo?: string, displayName?: string, fs?: { renameSync: Function } }} opts
  *   `fs` replaces `renameSync` (test seam, as in {@link renameSyncWithRetry})
  * @returns {{ root: string, files: Array<{path: string, data: Buffer}> }}
  * @throws {ExportRefusedError}
  */
-export function buildPackage({ outDir, repoRoot = DEFAULT_REPO_ROOT, skills = selectSkills(), includes = selectIncludes(), mcp = false, fs }) {
-  const files = collectPackageFiles({ repoRoot, skills, includes, mcp });
+export function buildPackage({ outDir, repoRoot = DEFAULT_REPO_ROOT, skills = selectSkills(), includes = selectIncludes(), mcp = false, target = 'openai', name = PLUGIN_NAME, repo, displayName, fs }) {
+  const files = collectPackageFiles({ repoRoot, skills, includes, mcp, target, name, repo, displayName });
   const moveDir = (from, to) => renameSyncWithRetry(from, to, { fs });
-  const root = join(outDir, PLUGIN_NAME);
+  const root = join(outDir, name);
   const exists = existsSync(root) || isSymlinkPath(root);
-  if (exists && !isPreviousExportDir(root)) {
-    throw new ExportRefusedError(`refusing to replace ${root}: it is not an earlier ${PLUGIN_NAME} export; move it away or pick another --out`);
+  if (exists && !isPreviousExportDir(root, { target, name })) {
+    throw new ExportRefusedError(`refusing to replace ${root}: it is not an earlier ${name} export; move it away or pick another --out`);
   }
   mkdirSync(outDir, { recursive: true });
-  const staging = mkdtempSync(join(outDir, `.${PLUGIN_NAME}.build-`));
+  const staging = mkdtempSync(join(outDir, `.${name}.build-`));
   try {
     for (const f of files) {
       const target = join(staging, ...f.path.split('/'));
@@ -593,8 +957,8 @@ export function buildPackage({ outDir, repoRoot = DEFAULT_REPO_ROOT, skills = se
     }
     if (exists) {
       // Move the verified old export into a temp dir of our own, then delete that.
-      const trash = mkdtempSync(join(outDir, `.${PLUGIN_NAME}.old-`));
-      const parked = join(trash, PLUGIN_NAME);
+      const trash = mkdtempSync(join(outDir, `.${name}.old-`));
+      const parked = join(trash, name);
       moveDir(root, parked);
       try {
         moveDir(staging, root);
@@ -654,14 +1018,29 @@ function parseSkillFrontmatter(text) {
  *
  * @param {Array<{path: string, data: Buffer|null, isDirectory?: boolean, isSymlink?: boolean}>} entries
  *   paths relative to the archive/build container (each starting with the plugin root segment)
- * @param {{ skills: string[], validateManifest: (m: unknown) => string[], includes?: Record<string, Include[]>, mcp?: boolean }} ctx
+ * @param {{ skills: string[], validateManifest: (m: unknown) => string[], includes?: Record<string, Include[]>, mcp?: boolean, target?: string, name?: string, repo?: string, displayName?: string, expectedClaudeManifest?: Record<string, unknown> }} ctx
  *   `includes`: the declared includes per skill; each must be present in a
  *   shipped skill, and the skill must point at it, not at the repo path.
  *   `mcp`: the remote variant; exactly one root `mcp.json` naming our server is
- *   required, and every other MCP configuration stays a violation
+ *   required, and every other MCP configuration stays a violation.
+ *   `target: 'claude'`: the Claude directory edition; `.claude-plugin/plugin.json`,
+ *   exactly one root `.mcp.json`, README and LICENSE, plus the directory scan's
+ *   file-count, file-size and credential rules. `name`: the expected plugin name.
+ *   `repo`: exactly the marketplace.json this exporter writes is required; without
+ *   it any marketplace.json is a violation. `displayName`: the expected shown name.
+ *   `expectedClaudeManifest`: the canonical Claude manifest from the exporter.
+ *   `target: 'agent-plugin'`: the vendor-neutral package; implies `mcp`, requires the
+ *   root mcp_config.json as well, and refuses any manifest `extensions` and the icon.
  * @returns {Array<{code: string, path: string, message: string}>}
  */
-export function validateEntries(entries, { skills, validateManifest, includes = {}, mcp = false }) {
+export function validateEntries(entries, { skills, validateManifest, includes = {}, mcp: mcpOpt = false, target = 'openai', name = PLUGIN_NAME, repo, displayName, expectedClaudeManifest }) {
+  const claude = target === 'claude';
+  const neutral = target === 'agent-plugin';
+  const mcp = mcpOpt || neutral;
+  const pluginName = name; // the loop over skills below shadows `name`
+  const manifestPath = manifestPathOf(target);
+  const mcpPath = claude ? CLAUDE_MCP_PATH : 'mcp.json';
+  const mcpText = claude ? CLAUDE_MCP_TEXT : MCP_CONFIG_TEXT;
   /** @type {Array<{code: string, path: string, message: string}>} */
   const v = [];
   const add = (code, path, message) => v.push({ code, path, message });
@@ -712,23 +1091,31 @@ export function validateEntries(entries, { skills, validateManifest, includes = 
       continue;
     }
     if (segs.slice(1).some((s) => HOOKS_SEGMENT.test(s))) add('hooks-present', e.path, 'lifecycle hooks make the plugin ineligible');
-    const isRemoteConfig = mcp && rel === 'mcp.json' && !e.isDirectory;
+    const isRemoteConfig = (mcp || claude) && rel === mcpPath && !e.isDirectory;
     if (!isRemoteConfig && segs.slice(1).some((s) => MCP_SEGMENT.test(s))) {
-      add('mcp-config-present', e.path, mcp ? 'the only MCP configuration allowed is the root mcp.json' : 'MCP configuration is excluded from skills-only packages');
+      add('mcp-config-present', e.path, mcp || claude ? `the only MCP configuration allowed is the root ${mcpPath}` : 'MCP configuration is excluded from skills-only packages');
     }
     if (e.isDirectory) continue;
     files.set(rel, e.data ?? Buffer.alloc(0));
-    if (rel === 'plugin.json') continue;
+    if (rel === manifestPath) continue;
     if (isRemoteConfig) {
       // Byte-for-byte what this exporter writes: one server, our URL, no headers, no auth.
       // Bytes, not parsed values: JSON.parse keeps the last of two duplicate keys, so a
       // second server or a foreign URL hidden behind a duplicate would compare equal.
-      if ((e.data ?? Buffer.alloc(0)).toString('utf8') !== MCP_CONFIG_TEXT) {
-        add('mcp-config-unexpected', e.path, `mcp.json must declare exactly the server "${REMOTE_MCP_SERVER}" at ${REMOTE_MCP_URL}`);
+      if ((e.data ?? Buffer.alloc(0)).toString('utf8') !== mcpText) {
+        add('mcp-config-unexpected', e.path, `${mcpPath} must declare exactly the server "${REMOTE_MCP_SERVER}" at ${REMOTE_MCP_URL}`);
       }
       continue;
     }
-    if (rel === ICON_PATH) {
+    if (neutral && rel === AGY_MCP_CONFIG_PATH) {
+      // Byte-for-byte, for the same reason as mcp.json above.
+      if ((e.data ?? Buffer.alloc(0)).toString('utf8') !== AGY_MCP_CONFIG_TEXT) {
+        add('mcp-config-unexpected', e.path, `${AGY_MCP_CONFIG_PATH} must declare exactly the server "${REMOTE_MCP_SERVER}" at ${REMOTE_MCP_URL}`);
+      }
+      continue;
+    }
+    if (claude && (rel === 'README.md' || rel === 'LICENSE' || (repo && rel === CLAUDE_MARKETPLACE_PATH))) continue;
+    if (rel === ICON_PATH && !neutral) {
       const svg = (e.data ?? Buffer.alloc(0)).toString('utf8');
       if (!startsWithSvgElement(svg)) add('icon-not-svg', e.path, 'the icon does not start with an <svg> element');
       else if (SVG_ACTIVE_CONTENT.test(svg)) add('icon-active-content', e.path, 'the icon carries script, an event handler or foreign content');
@@ -740,37 +1127,64 @@ export function validateEntries(entries, { skills, validateManifest, includes = 
     else if (!rel.endsWith('.md')) add('not-allowed-file-type', e.path, 'only Markdown files are allowed inside a skill directory');
   }
 
-  const manifestBuf = files.get('plugin.json');
+  const manifestBuf = files.get(manifestPath);
   if (!manifestBuf) {
-    add('manifest-missing', `${root ?? '.'}/plugin.json`, 'root plugin.json missing');
+    add('manifest-missing', `${root ?? '.'}/${manifestPath}`, `${manifestPath} missing`);
   } else {
     let manifest;
     try {
       manifest = JSON.parse(manifestBuf.toString('utf8'));
     } catch (err) {
-      add('manifest-invalid', `${root}/plugin.json`, `not JSON: ${err.message}`);
+      add('manifest-invalid', `${root}/${manifestPath}`, `not JSON: ${err.message}`);
     }
-    if (manifest && typeof manifest === 'object') {
-      // Recursive, so `extensions.<namespace>.mcpServers` counts as well.
+    if (manifest !== undefined && (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest))) {
+      add('manifest-invalid', `${root}/${manifestPath}`, 'not a JSON object');
+    } else if (manifest) {
+      // Recursive, so `extensions.<namespace>.mcpServers` counts as well. For the
+      // Claude edition this keeps the server declared once: in .mcp.json, never inline.
       const walk = (node, at) => {
         if (!node || typeof node !== 'object') return;
         for (const [k, val] of Object.entries(node)) {
           const where = `${at}/${k}`;
           if (FORBIDDEN_KEY.test(k)) {
-            if (/^hooks$/i.test(k)) add('hooks-present', `${root}/plugin.json`, `manifest declares "${where}"`);
-            else add('mcp-config-present', `${root}/plugin.json`, `manifest declares "${where}"`);
+            if (/^hooks$/i.test(k)) add('hooks-present', `${root}/${manifestPath}`, `manifest declares "${where}"`);
+            else add('mcp-config-present', `${root}/${manifestPath}`, `manifest declares "${where}"`);
           }
           walk(val, where);
         }
       };
       walk(manifest, '');
-      for (const msg of validateManifest(manifest)) add('manifest-schema', `${root}/plugin.json`, msg);
-      const listing = manifest.extensions?.['com.openai']?.interface;
+      if (claude) {
+        const problems = claudeManifestProblems(manifest, { name, repo, displayName });
+        for (const p of problems) add(p.code, `${root}/${manifestPath}`, p.message);
+        if (problems.length === 0 && expectedClaudeManifest) {
+          const paths = manifestDifferencePaths(manifest, expectedClaudeManifest);
+          if (paths.length > 0) {
+            const shown = paths.slice(0, 5).join(', ');
+            const remaining = paths.length > 5 ? ` +${paths.length - 5}` : '';
+            add('manifest-unexpected', `${root}/${manifestPath}`, `${manifestPath} differs from the one this exporter writes (${shown}${remaining})`);
+          }
+        }
+        const marketplace = files.get(CLAUDE_MARKETPLACE_PATH);
+        // Byte-for-byte, as for .mcp.json: an entry can otherwise carry hooks or servers of its own.
+        if (repo && marketplace && marketplace.toString('utf8') !== claudeMarketplaceText(expectedClaudeManifest ?? manifest, repo)) {
+          add('marketplace-unexpected', `${root}/${CLAUDE_MARKETPLACE_PATH}`, `${CLAUDE_MARKETPLACE_PATH} differs from the one this exporter writes for ${repo}`);
+        }
+        const ref = manifest.icon;
+        if (typeof ref !== 'string' || !files.has(ref.replace(/^\.\//, ''))) add('icon-missing', `${root}/${manifestPath}`, `"icon" names ${JSON.stringify(ref)}, a file the package does not carry`);
+      } else {
+        for (const msg of validateManifest(manifest)) add('manifest-schema', `${root}/plugin.json`, msg);
+      }
+      if (neutral && Object.hasOwn(manifest, 'extensions')) {
+        const namespaces = manifest.extensions && typeof manifest.extensions === 'object' ? Object.keys(manifest.extensions).join(', ') : '';
+        add('vendor-extension-present', `${root}/plugin.json`, `the vendor-neutral package carries no "extensions" (found: ${namespaces || 'empty'})`);
+      }
+      const listing = claude || neutral ? undefined : manifest.extensions?.['com.openai']?.interface;
       if (listing && typeof listing === 'object') {
         const missing = LISTING_REQUIRED.filter((k) => typeof listing[k] !== 'string' || listing[k].trim() === '');
         if (missing.length > 0) add('listing-incomplete', `${root}/plugin.json`, `listing lacks ${missing.join(', ')}`);
       }
-      if (mcp) {
+      if (mcp && !neutral) {
         // A plugin with an MCP server needs all four listing URLs and the review cases.
         const noUrl = LISTING_URL_KEYS.filter((k) => !/^https:\/\/[^\s@]+$/.test(listing?.[k] ?? ''));
         if (noUrl.length > 0) add('listing-incomplete', `${root}/plugin.json`, `listing lacks an HTTPS URL for ${noUrl.join(', ')}`);
@@ -790,12 +1204,32 @@ export function validateEntries(entries, { skills, validateManifest, includes = 
     }
   }
 
-  if (mcp && !files.has('mcp.json')) add('mcp-config-missing', `${root ?? '.'}/mcp.json`, 'root mcp.json missing');
+  if ((mcp || claude) && !files.has(mcpPath)) add('mcp-config-missing', `${root ?? '.'}/${mcpPath}`, `root ${mcpPath} missing`);
+  if (neutral && !files.has(AGY_MCP_CONFIG_PATH)) add('mcp-config-missing', `${root ?? '.'}/${AGY_MCP_CONFIG_PATH}`, `root ${AGY_MCP_CONFIG_PATH} missing`);
 
-  const shipped = [...new Set([...files.keys()].map((p) => /^skills\/([^/]+)\//.exec(p)?.[1]).filter(Boolean))].sort();
+  if (claude) {
+    // The directory scan's rules (checklist § README and license, § Files in the plugin folder).
+    const readme = files.get('README.md');
+    const words = readme ? readme.toString('utf8').replace(/^(```|~~~)[\s\S]*?^\1/gm, '').split(/\s+/).filter((w) => /\w/.test(w)).length : 0;
+    if (words < MIN_README_WORDS) add('readme-missing', `${root ?? '.'}/README.md`, `README has ${words} words outside code blocks (min ${MIN_README_WORDS})`);
+    if (repo && !files.has(CLAUDE_MARKETPLACE_PATH)) add('marketplace-missing', `${root ?? '.'}/${CLAUDE_MARKETPLACE_PATH}`, `${CLAUDE_MARKETPLACE_PATH} missing`);
+    if (readme && readme.toString('utf8') !== claudeReadme({ skills: readmeSkillsOf(files, skills), displayName: displayName ?? shownNameOf(files), name, repo })) {
+      // Byte-for-byte: any other text could send a user to a foreign marketplace, server or command.
+      add('readme-unexpected', `${root ?? '.'}/README.md`, 'README differs from the one this exporter writes for these skills, names and repository');
+    }
+    if (files.size > MAX_FILES) add('too-many-files', root ?? '.', `${files.size} files (max ${MAX_FILES})`);
+    for (const [rel, buf] of files) {
+      if (rel !== ICON_PATH && buf.length > MAX_TEXT_BYTES) add('file-too-large', `${root}/${rel}`, `${buf.length} bytes (max ${MAX_TEXT_BYTES})`);
+      const hit = CREDENTIAL_ENV.exec(buf.toString('utf8'));
+      if (hit) add('credential-env', `${root}/${rel}`, `reads "${hit[0]}" from the environment; ask for it through userConfig instead`);
+    }
+  }
+
+  const shipped = [...files.keys()].map((p) => /^skills\/([^/]+)\//.exec(p)?.[1]).filter(Boolean);
   if (shipped.length === 0) add('no-skills', `${root ?? '.'}/skills`, 'at least one skill is required');
-  for (const name of shipped) {
-    const skillPath = `${root}/skills/${name}/SKILL.md`;
+  const skillNames = new Set([...allowed, ...shipped]);
+  for (const name of [...skillNames].sort()) {
+    const skillPath = `${root ?? '.'}/skills/${name}/SKILL.md`;
     const buf = files.get(`skills/${name}/SKILL.md`);
     if (!buf) {
       add('skill-md-missing', skillPath, 'SKILL.md missing');
@@ -810,6 +1244,7 @@ export function validateEntries(entries, { skills, validateManifest, includes = 
     }
     for (const key of fm.data.keys()) {
       const k = String(key);
+      if (claude && VERIFIED_ONLY_SKILL_KEYS.has(k)) add('frontmatter-verified-only', skillPath, `SKILL.md frontmatter key "${k}" is accepted by the Claude directory only from Verified organisations`);
       if (!FORBIDDEN_KEY.test(k)) continue;
       if (/^hooks$/i.test(k)) add('hooks-present', skillPath, `SKILL.md frontmatter declares "${k}"`);
       else add('mcp-config-present', skillPath, `SKILL.md frontmatter declares "${k}"`);
@@ -823,7 +1258,7 @@ export function validateEntries(entries, { skills, validateManifest, includes = 
     if (typeof rawDesc === 'string' && /[\r\n]/.test(rawDesc)) add('frontmatter-description-multiline', skillPath, 'frontmatter "description" must be a single line once parsed');
     else if (desc === '') add('frontmatter-description', skillPath, 'frontmatter "description" missing or not a string');
     else if (desc.length > MAX_DESCRIPTION) add('description-too-long', skillPath, `description has ${desc.length} chars (max ${MAX_DESCRIPTION})`);
-    const qualified = `${PLUGIN_NAME}:${fmName || name}`;
+    const qualified = `${pluginName}:${fmName || name}`;
     if (qualified.length > MAX_QUALIFIED_NAME) add('qualified-name-too-long', skillPath, `"${qualified}" has ${qualified.length} chars (max ${MAX_QUALIFIED_NAME})`);
     if (fm.body.trim() === '') add('empty-body', skillPath, 'SKILL.md body is empty');
     for (const inc of allowed.has(name) ? (includes[name] ?? []) : []) {
@@ -860,18 +1295,24 @@ export async function loadManifestValidator() {
  */
 export function readPackageDir(dir) {
   const abs = resolve(dir);
-  // A plugin root has plugin.json at top; validate it as the single root.
+  // A plugin root has plugin.json (or .claude-plugin/plugin.json) at top; validate it as the single root.
   let base = abs;
   let prefix = '';
-  try {
-    lstatSync(join(abs, 'plugin.json'));
-    base = dirname(abs);
-    prefix = `${relative(base, abs)}/`;
-  } catch {
-    /* container directory */
+  for (const manifest of ['plugin.json', CLAUDE_MANIFEST_PATH]) {
+    try {
+      lstatSync(join(abs, ...manifest.split('/')));
+      base = dirname(abs);
+      prefix = `${relative(base, abs)}/`;
+      break;
+    } catch {
+      /* not this layout; a container directory when neither matches */
+    }
   }
   const scanRoot = prefix ? abs : base;
-  return listTree(scanRoot).map((f) => ({
+  // A clone of the published edition carries git metadata (`.git/`, or a
+  // `.git` file in a worktree) at its top; the directory reads the repository
+  // through GitHub and never sees it (#2300). Only that one top-level name.
+  return listTree(scanRoot, { skipTopLevel: ['.git'] }).map((f) => ({
     path: `${prefix}${f.path}`,
     data: f.isSymlink ? null : readFileSync(f.abs),
     isSymlink: f.isSymlink,
@@ -881,25 +1322,27 @@ export function readPackageDir(dir) {
 /**
  * Validate a build directory or a `.zip` file.
  *
- * @param {string} target
- * @param {{ skills?: string[], includes?: Record<string, Include[]>, mcp?: boolean }} [opts]
+ * @param {string} pkgPath
+ * @param {{ skills?: string[], includes?: Record<string, Include[]>, mcp?: boolean, target?: string, name?: string, repo?: string, displayName?: string }} [opts]
  * @returns {Promise<Array<{code: string, path: string, message: string}>>}
  */
-export async function validatePackage(target, { skills = selectSkills(), includes = selectIncludes(), mcp = false } = {}) {
+export async function validatePackage(pkgPath, { skills = selectSkills(), includes = selectIncludes(), mcp = false, target = 'openai', name = PLUGIN_NAME, repo, displayName } = {}) {
   const validateManifest = await loadManifestValidator();
+  const expectedClaudeManifest = target === 'claude' ? buildClaudeManifest({ name, repo, displayName }) : undefined;
+  const ctx = { skills, validateManifest, includes, mcp, target, name, repo, displayName, expectedClaudeManifest };
   // Any regular file is read as an archive, whatever its extension's case.
-  if (!lstatSync(target).isDirectory()) {
-    if (!/\.zip$/i.test(target) && !hasZipMagic(target)) {
-      return [{ code: 'zip-malformed', path: target, message: 'not a directory and not a zip archive' }];
+  if (!lstatSync(pkgPath).isDirectory()) {
+    if (!/\.zip$/i.test(pkgPath) && !hasZipMagic(pkgPath)) {
+      return [{ code: 'zip-malformed', path: pkgPath, message: 'not a directory and not a zip archive' }];
     }
     try {
-      return validateEntries(readZip(readFileSync(target)), { skills, validateManifest, includes, mcp });
+      return validateEntries(readZip(readFileSync(pkgPath)), ctx);
     } catch (err) {
-      if (err instanceof ZipFormatError) return [{ code: 'zip-malformed', path: target, message: err.message }];
+      if (err instanceof ZipFormatError) return [{ code: 'zip-malformed', path: pkgPath, message: err.message }];
       throw err;
     }
   }
-  return validateEntries(readPackageDir(target), { skills, validateManifest, includes, mcp });
+  return validateEntries(readPackageDir(pkgPath), ctx);
 }
 
 /** @returns {boolean} whether the file starts with a local-header or empty-archive signature */

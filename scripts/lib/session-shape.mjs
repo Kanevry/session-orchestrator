@@ -90,6 +90,7 @@ const HOUSEKEEPING_LOOP = Object.freeze([
   'dialectic',
   'memory-cleanup',
   'backlog-refinement',
+  'quality-sweep',
 ]);
 
 // ---------------------------------------------------------------------------

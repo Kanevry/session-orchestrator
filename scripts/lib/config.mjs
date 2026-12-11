@@ -331,11 +331,16 @@ export function parseSessionConfig(mdContent, { hostPaths } = {}) {
     // dispatched natively, exactly as before.
     //   impl: code-implementer      → native Agent dispatch (unchanged)
     //   impl: cursor:composer-2.5   → foreign model over the Cursor channel
+    //   impl: agy:gemini-4-neon-high → foreign model over the official
+    //                                  Antigravity CLI `agy` (#2420)
     //   test: ssh:build-host        → same Claude, another host (#1160)
     // An unknown prefix is a typo or a channel this build cannot route, and
     // must fail loudly: silently accepting it would dispatch to an agent that
     // does not exist, which surfaces only as an empty wave much later.
-    const KNOWN_CHANNELS = ['cursor', 'session-orchestrator', 'ssh'];
+    // Every key of FOREIGN_CHANNELS (wave-executor/foreign-dispatch.mjs) must
+    // appear here; a literal, not an import, because this parser is hook-
+    // reachable. tests/lib/config-agent-mapping.test.mjs pins the parity.
+    const KNOWN_CHANNELS = ['cursor', 'agy', 'session-orchestrator', 'ssh'];
     // Accumulate every defect, then report once. A config with two bad entries
     // must name BOTH — throwing on the first one makes the operator re-run the
     // parse per defect, and each re-run hides the ones behind it.

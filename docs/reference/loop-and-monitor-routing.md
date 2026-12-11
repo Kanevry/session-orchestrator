@@ -224,6 +224,171 @@ condition references freshly-run gate output ("…until the test command prints 
 failures **in this turn's output**"), backed by an actual gate run each turn —
 not a goal that asserts success on its own.
 
+**From approved criteria to a goal (#2312).** `/plan` can turn a PRD's § 3
+acceptance criteria (or an MVP.md scope list) into an acceptance contract:
+`scripts/acceptance-contract.mjs draft` writes
+`.orchestrator/acceptance/<id>/v001.json`, the owner approves it with the PRD,
+and `goal-line` prints a `/goal` whose condition is the summary line of
+`verify` — every required check run without a shell, plus the project's full
+gate — with the approval's hash prefix, a fresh `run=` id and the contract's
+turn and time bound. The line is printed, never started. A change after
+approval needs `revise` and a new approval; `verify` refuses the edited file.
+The goal ending is still not proof: only a `verify` exit 0 run afterwards is,
+and an external criterion stays with its `[Abnahme]` issue (`skills/plan/SKILL.md`
+§ 5.2a).
+
+`approve` also records the repo HEAD as `approval.commit` (#2315). Like
+`approval.by`, `at` and `evidence` it is outside the approval hash: those fields
+say who approved and when, not what is approved, so editing them is not refused
+(the approval is recorded, not authenticated; review of the tracked file is the
+protection). `verify` marks a check line `changed-since-approval` when a
+path-like element of its `check.argv` (no leading `-`, no whitespace, a `/` or a
+file extension, inside the repo, not ignored by git) was in that commit and
+differs from it now or was deleted, and `added-since-approval` when such a path
+was not in that commit and exists now (#2349): in the `/plan` order the test
+stubs are written after approval, so they are new rather than changed. A
+changed path outranks an added one. An added path is not compared with
+anything, so a stub filled in and a stub weakened after approval look alike;
+per-path blob hashes would change the contract's storage and are not recorded.
+`approve` warns on stderr about each check path that is untracked, not yet
+committed or has uncommitted changes, because verify will mark it. The verdict
+and exit code stay the same, the markers are for whoever reviews the run. An
+`approval.commit` that is not a 40–64 digit hex SHA never reaches git: its lines
+say `paths-not-measurable` with a `note:` line. A contract approved before #2315 has no commit: its lines say
+`paths-not-measurable` and a `note:` line explains it, never a silent
+"unchanged". `verify --rev N` of an older version prints a `note:` line when a
+newer version is approved; it does not change the exit code. Notes stand before
+the summary line, which stays the last line. An approved file that is no longer
+a valid contract (an approval set by hand) exits 1 with the problems listed.
+Known limit: a source criterion switched to `external` and then struck from the
+PRD reports no drift, because nothing tells it apart from a hand-added External
+Acceptance row.
+
+**Result file (#2348).** Every `verify` run replaces
+`.orchestrator/acceptance/<id>/vNNN.verify.json` beside the contract it ran
+(in a linked worktree: in the main checkout, see below),
+written to a temp file in the same directory and renamed over the old one, mode
+0644. It holds no output of the check commands and no error text, so a
+read-only consumer (a dashboard that never runs `check.argv`) can show it without running anything:
+
+```json
+{
+  "schema": 1,
+  "id": "login",
+  "version": 1,
+  "run_id": "2db093c0",
+  "sha8": "690c3c91",
+  "approval_commit": "deaa35999e382896b26b6f8f1cd529c9e28f7868",
+  "checkout": { "kind": "worktree", "name": "login-fix" },
+  "head": "ea42b617a5022118dfab0b98147a18c533fb8b03",
+  "started_at": "2026-11-30T00:19:40.121Z",
+  "finished_at": "2026-11-30T00:19:40.150Z",
+  "verdict": "MET",
+  "refused": null,
+  "notes": [],
+  "criteria": [
+    { "id": "GATES", "level": "optional", "result": "not-run", "exit_code": null, "reason": null, "duration_ms": null, "issue": null, "paths": null },
+    { "id": "MVP-001", "level": "required", "result": "met", "exit_code": 0, "reason": null, "duration_ms": 29, "issue": null, "paths": "unchanged" }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema` | format version of this file, `1` |
+| `id`, `version` | the contract and its version (`vNNN.json`) |
+| `run_id`, `sha8`, `finished_at` | the `run=`, hash prefix and `at=` of the summary line of the same run |
+| `started_at`, `finished_at` | UTC, ISO 8601 |
+| `approval_commit` | `approval.commit` of the contract, or `null` (approved before #2315, or no commit at approval) |
+| `checkout` | where the run measured (#2352): `{ "kind": "worktree", "name": <folder name of the linked worktree> }` or `{ "kind": "main", "name": null }`; `main` also covers a checkout the tool could not verify as a linked worktree. Absent in files written before #2352 — read absence as unknown, not as `main` |
+| `head` | full HEAD commit of the measuring checkout, or `null` (not readable). Absent before #2352 |
+| `verdict` | `MET`, `NOT-MET`, `EXTERNAL-PENDING`, or `REFUSED` when nothing ran |
+| `refused` | `null`, or why nothing ran: `not-approved`, `changed-after-approval`, `invalid` (approved but no longer a valid contract) |
+| `notes` | the `note:` lines of the run, as text |
+| `criteria[].result` | `met`, `not-met`, `timeout`, `not-started` (the check could not be spawned, or the GATES Session Config was unreadable), `external-pending` (checked in `issue`), `not-run` (optional criterion, or a refused run) |
+| `criteria[].exit_code` | exit code of the check (`124` for `timeout`), `null` when none ran or it never started |
+| `criteria[].reason` | `timeout`, `spawn`, `survivors` (processes outlived the kill; result `not-met`), or `null` |
+| `criteria[].paths` | `unchanged`, `changed-since-approval`, `added-since-approval` (a path not in `approval_commit` exists now), `not-measurable`, `none` (the check names no path, e.g. GATES), or `null` (no check ran) |
+
+A refused run (exit 5, or exit 1 for `invalid`) still writes the file, with
+every criterion `not-run`: an earlier MET of that version must not stay visible
+for a file that is no longer the approved one. Runs that never read a contract
+(bad arguments, missing or unreadable file) write nothing. A failed write is a
+warning on stderr; verdict and exit code stay as they are, because only the
+exit code is proof. The file is ignored by git (here and through bootstrap's
+ignore block in consumer repos): it changes on every run, is machine-local, and
+committing it would make every `/goal` iteration dirty the tree. The contracts
+`vNNN.json` beside it stay tracked.
+
+**Location in a linked worktree (#2351).** When `verify` or `goal-line` uses
+the top level of a linked git worktree as its repo root (from `--repo-root`
+or the current directory), and git ignores
+the file both there and in the main checkout, `vNNN.verify.json` and `vNNN.goal.json` are written ONLY into
+the main checkout, `<main>/.orchestrator/acceptance/<id>/`, the way gitignored
+ledgers are (`scripts/lib/ledger-path.mjs`, #1722). A reader at the main
+checkout therefore sees every run on this machine; there is one file per id and
+version, and the last run wins, whichever checkout it ran in. The contract is
+still read from the worktree. Its version there can be ahead of the main
+checkout's (a `revise` on an unmerged branch), so a reader matches a result by
+`sha8` against the `vNNN.json` it has: no such file, or a different hash, means
+the run belongs to a contract that is not on its branch. A refused run is the
+exception: its `sha8` is the prefix of the RECORDED approval (`null` when none),
+so a worktree that edits an approved `vNNN.json` writes a REFUSED record whose
+`sha8` still matches the intact contract in the main checkout and replaces its
+last MET. The path cannot leave
+the repository: the main checkout must be git's verified main checkout of the
+same repository (back-pointer check), the id is validated and the file name is
+built from an integer version. The file stays beside the contract in a plain
+checkout, in a repo that versions it, when either checkout's ignore rules lack
+its pattern (a main checkout whose `.gitignore` predates #2351 keeps
+`vNNN.goal.json` in the worktree), when `git check-ignore` fails, and in a
+worktree with relative back-pointers.
+
+Both records include `checkout` with `kind: "worktree"` and the root folder's basename
+as `name` for a verified linked worktree (`kind: "main"` and `name: null` otherwise), and
+`head` with the full HEAD commit SHA captured before checks run, or `null` if unreadable.
+
+**Goal record (#2351).** `goal-line` prints the `/goal` line and replaces
+`vNNN.goal.json` beside the result file (same atomic write, mode 0644, ignored
+by git). A refused `goal-line` writes nothing.
+
+```json
+{
+  "schema": 1,
+  "id": "login",
+  "version": 1,
+  "run_id": "5f0c2a7e",
+  "sha8": "690c3c91",
+  "checkout": { "kind": "worktree", "name": "login-fix" },
+  "head": "ea42b617a5022118dfab0b98147a18c533fb8b03",
+  "issued_at": "2026-11-30T02:10:04.512Z",
+  "bound": { "turns": 20, "minutes": 60 },
+  "target": "MET"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema` | format version of this file, `1` |
+| `id`, `version`, `sha8` | the contract, its version and the approval hash prefix the line names |
+| `run_id` | id of this issue of the line; it is not in the line and not a `verify` run id |
+| `issued_at` | when the line was printed, UTC, ISO 8601 |
+| `bound` | the turn and minute limit exactly as the line states it (`Or stop after N turns or M minutes`) |
+| `target` | the verdict the condition waits for: `MET`, or `EXTERNAL-PENDING` when external criteria are open |
+
+The plugin knows only when a line was issued, not whether anyone started it:
+`/goal` is native, and nothing records its start, its turns or its end. A
+reader derives "active": `issued_at` plus `bound.minutes` lies in the future,
+and no `vNNN.verify.json` of the same `sha8` has a `finished_at` after
+`issued_at` with `verdict` equal to `target`. The goal runs verify after every
+change, so a newer result with another verdict is a run in progress, not the
+end. The turn limit cannot be read from any file; a goal stopped by it, or by
+the operator, still looks active until the minutes pass. There is one result
+file per version, and every later `verify` replaces it — a re-run, a run in
+another worktree of the same repository, or a REFUSED run. After a MET, any
+such run makes a finished goal look active again until the minutes pass; the
+result file carries no field that tells these runs apart.
+
 ## See Also
 
 parallel-sessions.md · ask-via-tool.md · verification-before-completion.md · npm-quality-gates.md

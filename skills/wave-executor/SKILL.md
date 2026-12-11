@@ -265,6 +265,7 @@ Ordinary housekeeping is **ONE coordinator-direct wave**: `node "${CLAUDE_PLUGIN
 | 6 | `/evolve dialectic` | AUQ-gated (the derived thesis is presented, not committed) | `orchestrator.dialectic.completed` |
 | 7 | `/memory-cleanup` | AUQ-gated (deletions are operator-approved) | `orchestrator.memory.cleanup_completed` |
 | 8 | `/backlog` (`node "${CLAUDE_PLUGIN_ROOT}/scripts/backlog-refine.mjs"`) | report unconditional; tracker writes AUQ-gated per `skills/backlog/SKILL.md` | `orchestrator.backlog.refine_completed` |
+| 9 | quality sweep — `/security deps`, discovery probes, `/repo-audit`, quality pulse; procedure in [`../session-start/references/quality-sweep.md`](../session-start/references/quality-sweep.md) | runs only when the `quality-sweep` signal is due; issues and fixes by host-local `quality.autonomy` (`report`/`propose`/`act`); `act` fixes go on their own branch with gates and review, the exception to the mechanics below | `orchestrator.quality_sweep.completed` (`scripts/quality-sweep-emit.mjs`) |
 
 Row 3 runs directly after row 2 because its evidence comes from row 2's corpus: an entry's date is recoverable only via its `learning-id` → `learnings.jsonl` `expires_at`, so the rule sweep must see the store the learnings sweep left behind. Show the operator the dry-run plan — it names every rewrite, every delete, every skip (`no-1to1-mapping`, `no-provenance-block`, `unreadable`, `no-counter-sentence`) and every unresolvable pair — before asking. A `no-counter-sentence` skip (GH#70) is the sweep refusing to touch a file whose counter sentence it cannot read, deletion included — report it as a skip, never as a defect. Contract: `docs/rule-authoring.md` § Consolidated rules → "The expiry sweep".
 
@@ -276,7 +277,7 @@ Then the mechanics **for ordinary housekeeping without the user-authorized devia
 2. Do NOT create `wave-scope.json` — there is no agent fan-out to constrain; the coordinator's own edits stay governed by its `coordinator.json` record
 3. Execute the maintenance loop above, then the session's selected issues, serially as coordinator actions
 4. Run Baseline quality checks after all tasks complete (not between tasks)
-5. Skip session-reviewer dispatch — housekeeping changes are low-risk
+5. Skip session-reviewer dispatch — housekeeping changes are low-risk (except row 9's `act` fixes: own branch, gates, review)
 6. Do NOT update STATE.md to `status: completed` — that write is reserved for session-end per state-ownership contract (`skills/_shared/state-ownership.md`). Leave `status: active`.
 7. Proceed directly to session-end (`/close`)
 

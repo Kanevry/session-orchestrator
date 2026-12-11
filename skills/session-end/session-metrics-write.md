@@ -62,6 +62,8 @@
 
    **`outcome` (#1824):** the session-level goal behind the tasks. `emit-session.mjs` fills `{ statement, observable, source }` itself from the STATE.md keys `outcome-statement` / `outcome-observable` / `outcome-source` (`readOutcome()` in `scripts/lib/state-md.mjs`), under the same ownership gate as `session_profile` (STATE.md frontmatter `session` must equal the record's `session_id`, else a WARN and no `outcome`). The coordinator adds ONLY what it measured: `"outcome": {"observed": "<observed|not-observable-in-session|not-measured>"}` in `$METRICS_ENTRY`, where `observed` is allowed only when the observable named in STATE.md was actually checked in this session. Without that key `observed` defaults to `not-measured`. A STATE.md without the three keys yields a record WITHOUT `outcome` — absent, never an empty object (absent-is-not-zero, `docs/events-schema.md`). The record's top-level `outcome` is not the wave-level `waves[].outcome` that `render-sessions.mjs` reads for a wave's Quality cell. Never in the telemetry ping: `projectUsagePing` (`scripts/lib/telemetry/schema.mjs`) projects a closed field whitelist.
 
+   **`predictions` (#2291):** when STATE.md carries a `## Predictions` section, mark each prediction here, before the record is written, and add the counts to `$METRICS_ENTRY`: `"predictions": {"made": 4, "hit": 1, "missed": 2, "unobserved": 1}`. `hit` and `missed` need evidence from this session (a command and its result, file:line, an issue); everything else is `unobserved`. The Session Summary (Phase 6) shows the same marks with that evidence. The three parts sum to `made` (`scripts/lib/session-schema/validator.mjs` rejects any other shape). No section → no key, never zeros.
+
    **`autopilot_run_id` (additive, optional, #300):** when this session was launched by `/autopilot`, the wave-executor `sessionRunner` callback passes `args.autopilotRunId` from `runLoop`. session-end MUST persist that value as a top-level field on the JSONL record:
 
    ```json
@@ -89,9 +91,9 @@
 5. **Vault Mirror** — mirror the session entry to the Obsidian vault (if configured):
 
    ```bash
-   VM_ENABLED=$(echo "$CONFIG" | jq -r '."vault-integration".enabled // false')
-   VM_MODE=$(echo "$CONFIG" | jq -r '."vault-integration".mode // "warn"')
-   VM_HOST_OVERRIDE=$(echo "$CONFIG" | jq -r '."vault-integration"."host-override" // empty')
+   VM_ENABLED=$(echo "$CONFIG" | jq -r '."vault-integration".enabled // false' | tr -d '\r')
+   VM_MODE=$(echo "$CONFIG" | jq -r '."vault-integration".mode // "warn"' | tr -d '\r')
+   VM_HOST_OVERRIDE=$(echo "$CONFIG" | jq -r '."vault-integration"."host-override" // empty' | tr -d '\r')
 
    if [[ -n "$VM_HOST_OVERRIDE" && ( "$VM_ENABLED" != "true" || "$VM_MODE" == "off" ) ]]; then
      # SO#1448: this host switched the mirror off on purpose (env
@@ -101,8 +103,8 @@
    elif [[ "$VM_ENABLED" == "true" && "$VM_MODE" != "off" ]]; then
      # Resolve vault directory: config field (host-resolved, see vault-dir-source)
      # takes precedence; $VAULT_DIR is only the bash fallback when it is empty.
-     VM_DIR=$(echo "$CONFIG" | jq -r '."vault-integration"."vault-dir" // empty')
-     VM_DIR_SOURCE=$(echo "$CONFIG" | jq -r '."vault-integration"."vault-dir-source" // "committed"')
+     VM_DIR=$(echo "$CONFIG" | jq -r '."vault-integration"."vault-dir" // empty' | tr -d '\r')
+     VM_DIR_SOURCE=$(echo "$CONFIG" | jq -r '."vault-integration"."vault-dir-source" // "committed"' | tr -d '\r')
      if [[ -z "$VM_DIR" && -n "${VAULT_DIR:-}" ]]; then
        VM_DIR="$VAULT_DIR"
        VM_DIR_SOURCE="env VAULT_DIR"
@@ -126,9 +128,9 @@
      # scripts/vault-mirror.mjs (400 chars / 0.5 confidence). The nested key
      # path `vault-mirror.quality.*` is owned by the I6 config parser; this
      # site is a read-only consumer.
-     VM_QUALITY_NARRATIVE=$(echo "$CONFIG" | jq -r '."vault-mirror".quality."min-narrative-chars" // 400')
-     VM_QUALITY_CONFIDENCE=$(echo "$CONFIG" | jq -r '."vault-mirror".quality."min-confidence" // 0.5')
-     VM_VAULT_NAME=$(echo "$CONFIG" | jq -r '."vault-integration"."vault-name" // empty')
+     VM_QUALITY_NARRATIVE=$(echo "$CONFIG" | jq -r '."vault-mirror".quality."min-narrative-chars" // 400' | tr -d '\r')
+     VM_QUALITY_CONFIDENCE=$(echo "$CONFIG" | jq -r '."vault-mirror".quality."min-confidence" // 0.5' | tr -d '\r')
+     VM_VAULT_NAME=$(echo "$CONFIG" | jq -r '."vault-integration"."vault-name" // empty' | tr -d '\r')
 
      # #1503: name the repo being mirrored and pass the ledger ABSOLUTE. The
      # namespace is that repo's identity, never the cwd's; a --source that lies in
@@ -167,7 +169,7 @@
        # routine since #1503. A plain `jq` stops at the first non-JSON line
        # (exit 5) and silently loses every action after it, so read raw lines
        # and keep only the ones that parse as JSON objects.
-       vm_actions() { printf '%s\n' "$VM_OUTPUT" | jq -R -r "fromjson? | objects | $1" 2>/dev/null; }
+       vm_actions() { printf '%s\n' "$VM_OUTPUT" | jq -R -r "fromjson? | objects | $1" 2>/dev/null | tr -d '\r'; }
 
        VM_DEST=$(vm_actions 'select(.action == "created" or .action == "updated") | .path' | head -1)
        if [[ -n "$VM_DEST" ]]; then
@@ -228,9 +230,9 @@
        fi
      else
        # Surface the JSON result so the operator can see skipped-* / written outcomes.
-       NM_ACTION=$(echo "$NM_OUTPUT" | jq -r '.action // empty' 2>/dev/null)
+       NM_ACTION=$(echo "$NM_OUTPUT" | jq -r '.action // empty' 2>/dev/null | tr -d '\r')
        # `.path` is absolute (under the vault, i.e. the home dir) — display form only.
-       NM_PATH=$(echo "$NM_OUTPUT" | jq -r '.path // empty' 2>/dev/null)
+       NM_PATH=$(echo "$NM_OUTPUT" | jq -r '.path // empty' 2>/dev/null | tr -d '\r')
        [[ -n "$NM_PATH" ]] && NM_PATH=$(so_tilde "$NM_PATH")
        if [[ "$NM_ACTION" == "written" && -n "$NM_PATH" ]]; then
          echo "Mirrored durable session narrative to $NM_PATH"

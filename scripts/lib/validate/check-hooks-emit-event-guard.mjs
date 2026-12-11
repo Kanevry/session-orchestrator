@@ -193,7 +193,8 @@ export function findEmitEventCalls(source, filename) {
     if (
       node.type === 'CallExpression' &&
       node.callee?.type === 'Identifier' &&
-      node.callee.name === 'emitEvent'
+      // emitEventOnce (#2441) throws whatever emitEvent throws, so it needs the same guard.
+      (node.callee.name === 'emitEvent' || node.callee.name === 'emitEventOnce')
     ) {
       calls.push({
         line: node.loc?.start?.line ?? 0,
@@ -248,7 +249,7 @@ export function scanHooksEmitEventGuard(repoRoot, { baseline = BASELINE_UNGUARDE
       parseErrors.push({ file: rel, message: `unreadable: ${err?.message ?? String(err)}` });
       continue;
     }
-    if (!source.includes('emitEvent(')) continue; // cheap textual pre-filter
+    if (!/emitEvent(?:Once)?\(/.test(source)) continue; // cheap textual pre-filter
 
     let calls;
     try {

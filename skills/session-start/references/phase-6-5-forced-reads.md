@@ -25,6 +25,7 @@ if (entries.length === 0) process.exit(0); // silent no-op when slot empty
 
 const body = ['⛔ What Not To Retry (do NOT re-attempt the following — prior sessions failed/abandoned these):']
   .concat(entries.map((e) => {
+    if (e.session_id === undefined) return '- ' + e.approach;
     const line = '- ' + e.approach + ' (' + e.session_id + ', ' + e.date + ') — why: ' + e.why_failed;
     if (e.summary === undefined || e['files-touched'] === undefined) return line;
     return line + '\n  - Files touched: ' + JSON.stringify(e['files-touched']) + '\n  - Summary: ' + e.summary;

@@ -152,15 +152,24 @@ export const SELECTOR_MAX_LENGTH = 160;
  *
  * BV-004 — deliberate simplification, stated AT the constant rather than only
  * in `skills/ux-grill/rubric-v2.md` § horizontal-overflow (which now points
- * here). CEILING: 1 CSS px absorbs fractional layout rounding (a 1439.5 px
- * container in a 1440 px viewport rounds up into `scrollWidth` and shows no
- * scrollbar) and nothing more — a real horizontal scrollbar is always several
- * px wide, so no genuine overflow hides under this tolerance. It is a FIXED
- * tolerance, not a ratio: on a hypothetical viewport measured in device pixels
- * at a high DPR, 1 CSS px would no longer be the rounding unit.
+ * here). The tolerance applies only to a FRACTIONAL excess (#2353): inside the
+ * band `innerWidth < scrollWidth <= innerWidth + 1` the page is silent only
+ * when the measured `contentRight` lies strictly below `innerWidth + 1`, i.e.
+ * the extent is a sub-pixel bleed that `scrollWidth` rounded up. Introduced in
+ * 6ee0cc44 as a precaution (no false alarm is recorded in that commit, the
+ * PRD or the tests); until #2353 it
+ * applied to the integer pair and so hid a whole-pixel overflow (321/320).
+ * CEILING: `contentRight` sees element boxes, not text ink, and it is a fixed
+ * 1 CSS px (not a ratio) — if the walk finds a sub-pixel box while the real
+ * overflow is text ink, the page stays silent. It stops only below an
+ * `overflow-x` clip: boxes under `clip-path` or `contain: paint` still count,
+ * which errs toward reporting (a clipped wide box in the band yields a finding).
+ * `html`'s own box is not measured. Recordings without `contentRight` keep the old
+ * integer-only verdict.
  * REVISIT TRIGGER: a run reporting `horizontal-overflow` on a page with no
  * scrollbar (tolerance too small) or missing a visible scrollbar (too large) —
- * both are observable from the recorded `scrollWidth`/`innerWidth` evidence.
+ * both are observable from the recorded `scrollWidth`/`innerWidth`/
+ * `contentRight` evidence.
  * @type {number}
  */
 export const OVERFLOW_TOLERANCE_PX = 1;
@@ -207,16 +216,24 @@ export function classifyTargetSize({ width, height } = {}) {
  *
  * Exclusions (an excluded element can never produce a finding):
  *  - zero-area rect, `display: none`, `visibility: hidden`
+ *  - rect with either axis ≤ 1 CSS px and `clip`, `clip-path` or `overflow: hidden`
  *  - computed `opacity: 0` on the element or any ancestor (opacity does not
  *    inherit as a computed value, so the ancestor walk is required)
  *  - `aria-hidden="true"` or `inert` on the element or any ancestor
  *  - the custom-select pattern (PRD § 3 AC): a `select`/`input` that is ≤ 1 × 1
- *    px, sits off-screen, or is covered by another element at its centre point.
+ *    px, sits off-screen, or is covered by another element at its centre point
+ *    inside the viewport (hit testing cannot see below the fold, see
+ *    `isOffscreenOrCovered`).
+ *  - a label whose associated control is visible, meets the 24 CSS px floor,
+ *    and is neither off-screen nor covered at its centre point (#2382); a
+ *    control below the fold counts as visible
  *
  * An associated label within 8 CSS px can enlarge a checkbox or radio target
  * when hit testing finds a contiguous square that activates that control.
  *
- * The covered/off-screen/1×1 trio is scoped to `select`/`input` on purpose: it
+ * The covered/off-screen/1×1 trio excludes only `select`/`input` targets
+ * themselves (for a label it decides whether its control is the target) on
+ * purpose: it
  * is the native-control-behind-a-custom-trigger idiom, and applying a
  * hit-testing exclusion to every target would silently drop real violations
  * that merely sit under a decorative overlay.
@@ -289,10 +306,29 @@ export const TARGET_SIZE_EVAL = `(() => {
     return false;
   };
 
-  const isCovered = (el, rect) => {
-    const x = rect.left + rect.width / 2;
+  const isHiddenTarget = (el, rect) => {
+    if (rect.width <= 0 || rect.height <= 0 || hiddenByAncestor(el)) return true;
+    // BV-004: measure the current state without focusing. A skip link that is
+    // also undersized on focus goes unreported in its resting state. Revisit
+    // if a run finds a visible, focused skip link below the 24 CSS px floor.
+    if (rect.width > 1 && rect.height > 1) return false;
+    const { clip = 'auto', clipPath = 'none', overflow } = getComputedStyle(el);
+    return clip !== 'auto' || clipPath !== 'none' || overflow === 'hidden';
+  };
+
+  const isOffscreenOrCovered = (el, rect) => {
+    if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= innerWidth) return true;
     const y = rect.top + rect.height / 2;
-    if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return true;
+    // At and below the bottom edge, the control is scroll content.
+    // BV-004: elementFromPoint only answers inside the viewport, so the
+    // covered check applies there alone. A native select hidden under a
+    // custom trigger (> 1 px, not opacity 0) is skipped in view but reports
+    // floor below the fold (#2386). Select2, Radix/Headless (1 px + clip)
+    // and bootstrap-select (opacity 0) are excluded earlier. Revisit when a
+    // run reports floor on such a select below the fold.
+    if (y >= innerHeight) return false;
+    const x = rect.left + rect.width / 2;
+    if (x < 0 || x >= innerWidth || y < 0) return true;
     const hit = document.elementFromPoint(x, y);
     if (!hit) return true;
     return !(hit === el || el.contains(hit));
@@ -447,16 +483,17 @@ export const TARGET_SIZE_EVAL = `(() => {
   for (let index = 0; index < els.length; index++) {
     const el = els[index];
     const rect = el.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) continue;
-    if (hiddenByAncestor(el)) continue;
+    if (isHiddenTarget(el, rect)) continue;
 
     const tag = el.tagName.toLowerCase();
-    if (tag === 'select' || tag === 'input') {
-      if (rect.width <= 1 || rect.height <= 1) continue;
-      const offscreen = rect.right <= 0 || rect.bottom <= 0 || rect.left >= innerWidth;
-      if (offscreen) continue;
-      if (isCovered(el, rect)) continue;
+    if (tag === 'label' && el.control) {
+      const control = el.control;
+      const controlRect = control.getBoundingClientRect();
+      if (classify(controlRect.width, controlRect.height) !== 'floor' &&
+          !isHiddenTarget(control, controlRect) && !isOffscreenOrCovered(control, controlRect)) continue;
     }
+    if ((tag === 'select' || tag === 'input') &&
+        (rect.width <= 1 || rect.height <= 1 || isOffscreenOrCovered(el, rect))) continue;
 
     scanned++;
     // Classify on the RAW float and round only for reporting: rounding first
@@ -500,19 +537,56 @@ export const TARGET_SIZE_EVAL = `(() => {
  *
  * `bodyScrollWidth` is reported alongside the documentElement value purely as
  * diagnostic context for the operator (it localises the overflow to the body
- * subtree); the verdict is computed from `scrollWidth`/`innerWidth` only.
+ * subtree).
+ *
+ * `contentRight` (#2353) is the fractional right edge, in document
+ * coordinates, of the widest element box that can widen the page: `body`'s own
+ * box plus an iterative walk (no recursion, so a deep DOM cannot overflow the
+ * stack) over its subtree that skips `position: fixed` subtrees (they scroll
+ * with the viewport, not the document) and does not descend below a box whose
+ * `overflow-x` clips (its own box still counts). It is `null` when the page
+ * does not overflow at all (`scrollWidth <= innerWidth`), so a fitting page
+ * pays for no walk, and `null` when the walk throws — the verdict then falls
+ * back to the integer pair, so a clear overflow still reports. Text ink is not
+ * an element box and is not seen.
  * @type {string}
  */
-export const OVERFLOW_EVAL = `(() => ({
-  scrollWidth: document.documentElement.scrollWidth,
-  innerWidth: window.innerWidth,
-  bodyScrollWidth: document.body ? document.body.scrollWidth : null,
-}))()`;
+export const OVERFLOW_EVAL = `(() => {
+  const scrollWidth = document.documentElement.scrollWidth;
+  const innerWidth = window.innerWidth;
+  let contentRight = null;
+  if (document.body && scrollWidth > innerWidth) {
+    try {
+      const own = (el) => {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) contentRight = Math.max(contentRight, rect.right + window.scrollX);
+      };
+      contentRight = 0;
+      own(document.body);
+      const stack = [...document.body.children];
+      while (stack.length > 0) {
+        const el = stack.pop();
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.position === 'fixed') continue;
+        own(el);
+        if (cs.overflowX !== 'visible') continue;
+        for (const child of el.children) stack.push(child);
+      }
+    } catch {
+      contentRight = null;
+    }
+  }
+  return {
+    scrollWidth,
+    innerWidth,
+    bodyScrollWidth: document.body ? document.body.scrollWidth : null,
+    contentRight,
+  };
+})()`;
 
 /**
- * Page-side viewport width — the device/viewport verification probe (PRD § 2
- * S2: "`window.innerWidth` muss zur Vorgabe passen, sonst
- * `skipped: device-mismatch`").
+ * Page-side verification after applying the viewport (PRD § 2 S2).
+ * A width that differs from the expectation is recorded as `device-mismatch`.
  * @type {string}
  */
 export const VIEWPORT_WIDTH_EVAL = 'window.innerWidth';
@@ -520,19 +594,31 @@ export const VIEWPORT_WIDTH_EVAL = 'window.innerWidth';
 /**
  * Decide whether a page overflows horizontally.
  *
- * The `+ 1` is a subpixel tolerance: fractional layout widths (a 1439.5 px
- * container in a 1440 px viewport) round up into `scrollWidth`, so a strict
- * `>` reports overflow on pages that show no scrollbar. One CSS pixel is the
- * smallest tolerance that absorbs that rounding without hiding a real
- * horizontal scrollbar, which is always ≥ several px wide.
+ * Three zones of the integer pair:
+ * - `scrollWidth <= innerWidth` — fits, no finding.
+ * - `scrollWidth > innerWidth + OVERFLOW_TOLERANCE_PX` — overflows, finding.
+ * - the band between (`scrollWidth === innerWidth + 1` for integer values) —
+ *   an integer `scrollWidth` cannot tell a whole-pixel overflow (321/320, #2353)
+ *   from a sub-pixel extent rounded up. The fractional `contentRight` decides:
+ *   the tolerance is granted only when it PROVES the excess is below
+ *   `OVERFLOW_TOLERANCE_PX` (`innerWidth < contentRight < innerWidth + 1`);
+ *   any other finite value (including one ≤ `innerWidth`, where the walk did
+ *   not find the overflowing box) reports. A missing or non-finite
+ *   `contentRight` (recordings made before #2353) keeps the old verdict: no
+ *   finding inside the band.
  *
- * @param {{scrollWidth?: number, innerWidth?: number}} m - {@link OVERFLOW_EVAL} result.
- * @returns {boolean} `false` when either value is non-finite — an unmeasured
- *   page is not a violating page.
+ * @param {{scrollWidth?: number, innerWidth?: number, contentRight?: number|null}} m -
+ *   {@link OVERFLOW_EVAL} result.
+ * @returns {boolean} `false` when `scrollWidth` or `innerWidth` is non-finite —
+ *   an unmeasured page is not a violating page.
  */
-export function hasHorizontalOverflow({ scrollWidth, innerWidth } = {}) {
+export function hasHorizontalOverflow({ scrollWidth, innerWidth, contentRight } = {}) {
   if (!Number.isFinite(scrollWidth) || !Number.isFinite(innerWidth)) return false;
-  return scrollWidth > innerWidth + OVERFLOW_TOLERANCE_PX;
+  if (scrollWidth <= innerWidth) return false;
+  if (scrollWidth > innerWidth + OVERFLOW_TOLERANCE_PX) return true;
+  if (!Number.isFinite(contentRight)) return false;
+  const subPixelExcess = contentRight > innerWidth && contentRight < innerWidth + OVERFLOW_TOLERANCE_PX;
+  return !subPixelExcess;
 }
 
 /**

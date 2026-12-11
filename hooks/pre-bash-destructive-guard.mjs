@@ -376,9 +376,10 @@ async function blockCommand(pattern, ruleId, rationale, command, sessionId, meta
 /**
  * #2089/#2090 — the operator-side ways to relax this guard. The mild one first:
  * the `relaxed` hook profile (host-local owner.yaml `hooks.profile`, or the
- * env), which turns only recoverable cases into warnings. The full off switch
- * is named last. Both are read outside the agent-writable instruction file
- * (hooks/_lib/profile-gate.mjs).
+ * env), which turns only recoverable cases into warnings. The deny reason
+ * names only the profile; the full off switch appears only in the
+ * operator-facing stderr warning below (#1958). Both are read outside the
+ * agent-writable instruction file (hooks/_lib/profile-gate.mjs).
  */
 const RELAXED_PROFILE_HOW =
   'the operator can choose the hook profile `relaxed` (`hooks.profile: relaxed` in the host-local owner.yaml, or SO_HOOK_PROFILE=relaxed)';
@@ -388,13 +389,20 @@ const GUARD_OFF_SWITCH = 'SO_DISABLED_HOOKS=pre-bash-destructive-guard switches 
  * The Relax line of a deny reason: whether `relaxed` would let THIS command
  * through, decided by the case's class (#2090).
  *
+ * The deny reason goes to the model, so it names only the operator's profile
+ * choice and not the full off switch (#1958). In the EDIH rehearsal of
+ * 2026-11-24 (#2267 note_369693) a model had this line in four deny reasons,
+ * then read the guard source and tried the off switch (refused); where it took
+ * the name from is not recorded. The off switch stays in the operator-facing
+ * stderr warning below and in SECURITY.md / docs/session-config-reference.md.
+ *
  * @param {boolean} recoverable
  * @returns {string}
  */
 function relaxSentence(recoverable) {
   return recoverable
-    ? `${RELAXED_PROFILE_HOW}, which would let this command run with a warning because git can bring the data back; ${GUARD_OFF_SWITCH}`
-    : `${RELAXED_PROFILE_HOW}, but it would still block this command because git cannot bring the data back; ${GUARD_OFF_SWITCH}`;
+    ? `${RELAXED_PROFILE_HOW}, which would let this command run with a warning because git can bring the data back.`
+    : `${RELAXED_PROFILE_HOW}, but it would still block this command because git cannot bring the data back.`;
 }
 
 /** #2089 — the Session Config key that used to disarm the guard and now only warns. */

@@ -42,10 +42,17 @@
  * it, which moves counts, IDF weights and therefore individual pair scores. All
  * figures marked `[m]` were re-measured **2026-08-13 @5d59e62** against
  * `.orchestrator/metrics/learnings.jsonl`: **100 records, 6 expired, 94 in the
- * scored pool, 4,371 pairs.** Figures marked `[gt]` derive from the wave-1
- * ground-truth LABELS, which were never persisted to the repo — they are the
- * original measurement, are NOT reproducible from the tree, and must be
- * re-derived (not re-cited) if a threshold is ever revisited.
+ * scored pool, 4,371 pairs.** Figures marked `[gt]` are historical wave-1
+ * measurements. The original labels were never persisted to the repo.
+ *
+ * The independent #1021 fixture at `tests/fixtures/learnings/candidate-floor-gt/`
+ * records the blind labels for 47 records frozen on **2026-11-30 @85e53632**.
+ * At FLOOR 0.085 and K=8, recall is 23/28 consensus, 7/11 majority and 30/39
+ * combined. The maximum best-endpoint ranks are 6, 3 and 6, respectively.
+ * The pool contains 156/1,081 unordered pairs, including 34/73 minority pairs.
+ * Of the positives, the pool recovers 5/11 involving a German entry and
+ * 25/28 involving only English entries. Before the language calibration
+ * (Stage 2b, #2374) the same run gave 0/11 and 25/28 at 126/1,081 pairs.
  *
  * **Stage 0 — corpus prep (once per run).**
  *   1. Canonicalise producer dialects (`files` → `file_paths`) and type
@@ -62,8 +69,10 @@
  *      nothing in today's corpus — kept because it is free and it is the rule
  *      that already governs this key space.
  *
- * **Stage 1 — tokenisation.** `subject ∪ insight`, lowercased, split on every
- * non-`[a-z0-9]` run, length > 2, minus {@link STOPWORDS}.
+ * **Stage 1 — tokenisation.** Lowercase `subject ∪ insight`, apply NFC, normalize German
+ * spelling (ä/ö/ü/ß → ae/oe/ue/ss), then take runs of Unicode letters, marks
+ * and numbers.
+ * Keep tokens of length ≥3 and drop {@link STOPWORDS}.
  *
  *   - `evidence` is deliberately EXCLUDED: 64.4% of the vocabulary is already
  *     hapax `[m]` and `evidence` is dense with dates and one-off identifiers.
@@ -98,6 +107,55 @@
  * 4/6 `[gt]` while still retaining 27.9% of all pairs `[m]`. It rides along as
  * metadata only.
  *
+ * **Stage 2b — language calibration (#2374).** A pair's class is the number of
+ * German endpoints (0, 1, 2; {@link isGermanRecord}). Its `base` is scaled by
+ * `q₀ / q_class`, where `q` is the {@link CANDIDATE_LANGUAGE_QUANTILE} (p75) of
+ * the lexical base within the class, clamped to 1; the path boost is added
+ * after the scaling. A class with fewer than {@link LANGUAGE_CALIBRATION_MIN_PAIRS}
+ * pairs, or with a quantile of 0, keeps factor 1.
+ *
+ * What it is: no cross-language EVIDENCE. Shared tokens are still the only
+ * signal; the calibration lowers the lexical bar for mixed pairs to the rank
+ * an English pair needs. On the #1021 fixture the factors are 1 / 2.63 / 0.68
+ * (q = 0.0547 / 0.0208 / 0.0805), so a mixed pair enters at a lexical base of
+ * about 0.032 — below the 0.060 ceiling of failure mode 3. That ceiling exists
+ * because a lower GLOBAL floor floods the pool; per class, the flood is bounded
+ * by the class's own p75. On the fixture the pool gains 41 mixed pairs and
+ * loses 4 English-only pairs (pushed out of a seed's top-K) and 7
+ * German↔German pairs (factor 0.68); none of the 11 lost pairs is a positive.
+ *
+ * Measured on the fixture with the changed `buildCandidatePools`
+ * (2026-12-09, base 86bbdfd5), positives with a German entry / English-only:
+ *   - production floor 0.085: 5/11 and 25/28 at 156/1,081 pairs
+ *     (before: 0/11 and 25/28 at 126);
+ *   - matched pool, floor 0.093: 5/11 and 25/28 at 126/1,081 pairs;
+ *     at 0.094 the fifth German pair drops out (4/11), so read it as 4 solid
+ *     plus 1 marginal; the 5 pairs involve only 3 of the 9 German entries;
+ *   - leave-one-entry-out (47 runs, each at the pool size of the uncalibrated
+ *     run without that entry): German recall rose by at least 2 in every run
+ *     and English recall never fell.
+ * Of the measured quantiles, p0.5 is unusable (mixed median 0.000), and p0.75,
+ * p0.9 and p0.95 give 4–5/11 with English unchanged. Scaling only the mixed
+ * class gave 4/11 at the matched pool.
+ *
+ * CEILING: the German rule is both the feature and the evaluation split, and
+ * it was tuned on n=11 positives; the floor stays 0.085 although the pool grew
+ * from 126 to 156 pairs (more judge calls in `/evolve`). REVISIT when the #2375
+ * holdout has frozen labels: measure this calibration there before changing
+ * {@link CANDIDATE_FLOOR}, and drop it if German recall does not rise there.
+ * Measured 2026-12-10 on that holdout (146 panel-decided positives, Owner-Klick
+ * 18997; fixture README § Messung 2026-12-10) at 0.085/K8, main vs. this
+ * calibration: pairs with a German endpoint 37/117 → 66/117 (German↔English
+ * 11/74 → 44/74, German↔German 26/43 → 22/43), English↔English 24/29 → 21/29,
+ * total 61/146 → 87/146, pool 354 → 602 of 5,670 pairs. 7 of the 8 lost pairs
+ * fell beyond the top 8 (displaced by mixed pairs), 1 below the floor; at K=12
+ * the calibration finds 94/146 (German↔German 25, English↔English 24), pool 750.
+ * Two further limits, measured in review: without the German↔German factor
+ * 0.68 (raising mixed pairs only) the matched pool holds 4/11, and that factor
+ * pushes the one German↔German positive from 0.0825 to 0.0561; and the German
+ * rule also fires on English words such as "die" or "DER-encoded", which then
+ * get the mixed factor.
+ *
  * **Stage 3 — per-seed pool.** `top-K by score, j ≠ i, score ≥ FLOOR`, with
  * K = {@link CANDIDATE_TOP_K} and FLOOR = {@link CANDIDATE_FLOOR}.
  *
@@ -114,11 +172,13 @@
  *     0.0849 — *below* the 0.085 floor it is cited to justify. Expected in
  *     direction (11 recovered + 6 expired records moved every IDF weight), but
  *     it means the floor currently rests on an unverifiable premise. The
- *     constant is deliberately left UNCHANGED: re-deriving it needs the
- *     ground-truth labels, which were never persisted. Do not re-tune from this
- *     note — re-label, then re-measure.
- *   - **K 8** — every ground-truth pair that matters ranks ≤4 for at least one
- *     endpoint `[gt]`; 8 is 2× headroom.
+ *     constant stays at 0.085. The #1021 fixture above measures its current
+ *     behavior. Re-deriving the threshold from that fixture is a separate
+ *     decision.
+ *   - **K 8** — historically, every ground-truth pair that matters ranked ≤4
+ *     for at least one endpoint `[gt]`, so 8 was 2× headroom. The #1021
+ *     fixture measures a best-endpoint rank of at most 6 among recovered
+ *     positives (2026-11-30 @85e53632), i.e. 1.33× headroom.
  *   - **path boost 0.050** — strictly BELOW the floor, so a zero-token pair can
  *     never enter a pool on paths alone. Hard invariant, pinned by a test.
  *     Arithmetic, not measured: it cannot go stale.
@@ -152,10 +212,11 @@
  *
  * ## Cost
  *
- * Single-digit milliseconds for the full pairwise pass at the current corpus
+ * Single-digit milliseconds for the two pairwise passes at the current corpus
  * size — 7.7 ms / 1.77 µs per pair at N=94 `[m]`, against 13.1 ms / 2.65 µs at
- * N=100 when first measured. Wall-clock is HARDWARE-dependent and the two runs
- * are not comparable across machines; the order of magnitude is the durable
+ * N=100 when first measured; both figures predate the second pass (#2374).
+ * Wall-clock is HARDWARE-dependent and the two runs are not comparable across
+ * machines; the order of magnitude is the durable
  * claim, not the figure. O(N²) is the correct choice — the viability boundary is
  * ~N=2000, which at the observed ~2.3 learnings per learning-producing session
  * (100 records over 43 distinct `source_session` values `[m]`) is years away and
@@ -178,6 +239,7 @@
  *   5. Expired records never seed and never join a pool.
  *   6. Fields read: `subject`, `insight` (tokens), `file_paths[]` (+ legacy
  *      `files`, via the dialect normalizer), `type` + `title` (key + metadata),
+ *      `title` + `subject` + `insight` (language class, Stage 2b),
  *      `expires_at` (the one gate), `created_at`/`id` (tie-breaks only).
  *      Deliberately NOT read: `confidence`, `evidence`, `scope`, `host_class`,
  *      `source_session`.
@@ -198,12 +260,12 @@ import { normalizeDialects } from './schema.mjs';
  * the ground-truth arc stays connected (the 0.0882 `EXIT0~TOCONTAIN` bridge sat
  * just above it). Retains 3.48% of all pairs (152/4,371, measured 2026-08-13
  * @5d59e62). See the module header § Why each number for the ⚠ note: the 0.0882
- * bridge no longer reproduces, so this threshold's original justification is
- * currently unverifiable. Left unchanged deliberately.
+ * bridge no longer reproduces. The #1021 fixture establishes a reproducible
+ * baseline at 0.085. Re-deriving the threshold is a separate decision.
  */
 export const CANDIDATE_FLOOR = 0.085;
 
-/** Per-seed pool cap. Every ground-truth pair ranks ≤4 for one endpoint; 2× headroom. */
+/** Per-seed pool cap. Historical `[gt]`: ranks ≤4, 2× headroom; #1021 fixture: max rank 6 (see module header § Why each number). */
 export const CANDIDATE_TOP_K = 8;
 
 /**
@@ -215,6 +277,45 @@ export const PATH_BOOST_EXACT = 0.05;
 
 /** Boost for a shared 2-level directory prefix — an order of magnitude less selective (13.0× at 2026-08-13 @5d59e62), so half the weight. */
 export const PATH_BOOST_DIR = 0.025;
+
+/**
+ * Quantile of the lexical score that calibrates the language classes (#2374).
+ * Each class (0, 1 or 2 German endpoints) has its lexical `base` scaled by
+ * `q(en↔en) / q(class)` at this quantile. 0.75 is the lowest of the measured
+ * quantiles whose mixed-class value is non-zero on the #1021 fixture (the
+ * median is 0.000 there: most mixed pairs share no token at all). See the
+ * module header § Stage 2b for the measurement and its ceiling.
+ */
+export const CANDIDATE_LANGUAGE_QUANTILE = 0.75;
+
+/**
+ * Minimum number of pairs a language class (and the en↔en reference class)
+ * needs before it is calibrated. Below it the factor is 1: a quantile over a
+ * handful of pairs is that pair's own score, and scaling it to the reference
+ * quantile would pull a single strong German↔German pair DOWN to the English
+ * p75. 30 is the common rule-of-thumb sample size, not a measured knee.
+ */
+export const LANGUAGE_CALIBRATION_MIN_PAIRS = 30;
+
+/**
+ * Minimum number of German records (by {@link isGermanRecord}) in the pool before any
+ * language class is calibrated. {@link LANGUAGE_CALIBRATION_MIN_PAIRS} counts pairs, and
+ * from 31 records on ONE German record already yields 30 mixed pairs, so a single
+ * English text with "die" in it calibrated the whole pool (review of !637, note 431479:
+ * 0–7 pairs entered and 0–10 left the pool per run, factor 0.54–3.07). 5 is a judgment
+ * value, not a measured knee; every measured pool clears it (#1021 fixture and the live
+ * store 9 German records each, #2375 stack 1 27, stack 2 pool 49). REVISIT when a store
+ * with 1–4 genuinely German records needs the calibration.
+ */
+export const LANGUAGE_CALIBRATION_MIN_GERMAN = 5;
+
+/**
+ * The German-entry rule frozen in the #1021 fixture README: an umlaut or ß, or
+ * one of nine German function words, in `title`, `subject` or `insight`.
+ * The same rule defines the fixture's evaluation split, so it is both the
+ * feature and the yardstick (module header § Stage 2b).
+ */
+const GERMAN_MARKER = /[äöüß]|\b(?:der|die|das|und|nicht|wird|ein|eine|einen)\b/i;
 
 /** How many leading directory segments define the directory-prefix boost. */
 const DIR_PREFIX_SEGMENTS = 2;
@@ -236,15 +337,8 @@ const SHARED_TOKEN_CAP = 8;
 /**
  * English + German function words, dropped after tokenisation.
  *
- * Two notes that look like omissions but are not:
- *
- *   - Words of 1–2 characters (`is`, `to`, `of`, `an`, …) are absent because
- *     {@link MIN_TOKEN_LENGTH} already removes them; listing them would be dead
- *     weight.
- *   - Umlaut forms (`für`, `über`) are listed for completeness but are already
- *     shredded by the ASCII tokenizer (`ü` is a separator, leaving `f`/`r` — both
- *     under the length floor). They earn their place only if the tokenizer ever
- *     gains transliteration.
+ * {@link MIN_TOKEN_LENGTH} removes short words before stoplisting. Umlauts
+ * in candidate tokens use ae/oe/ue, so "für" and "fuer" both match "fuer".
  *
  * The German half is load-bearing — see the module header. Adding a THIRD
  * language requires extending this set in the same commit (failure mode 4).
@@ -288,7 +382,8 @@ export const STOPWORDS = /** @type {ReadonlySet<string>} */ (
  *            stats: {input: number, expired: number, unkeyable: number,
  *                    duplicateGroups: number, duplicatesDropped: number,
  *                    scored: number, pairs: number, retained: number,
- *                    seedsWithPool: number}}} CandidatePools
+ *                    seedsWithPool: number,
+ *                    languageFactors: [number, number, number]}}} CandidatePools
  */
 
 // ---------------------------------------------------------------------------
@@ -433,6 +528,8 @@ export function emptyPools() {
       pairs: 0,
       retained: 0,
       seedsWithPool: 0,
+      // Diagnostic: the per-class factors the build applied, by German-endpoint count (#2374).
+      languageFactors: [1, 1, 1],
     },
   };
 }
@@ -455,13 +552,52 @@ export function learningKey(record) {
 }
 
 /**
+ * True when a record counts as German under the #1021 fixture rule
+ * ({@link GERMAN_MARKER} over `title`, `subject`, `insight`). Never throws.
+ *
+ * @param {unknown} record
+ * @returns {boolean}
+ */
+export function isGermanRecord(record) {
+  if (!_isRecord(record)) return false;
+  const text = ['title', 'subject', 'insight']
+    .map((field) => (typeof record[field] === 'string' ? record[field] : ''))
+    .join(' ');
+  return GERMAN_MARKER.test(text);
+}
+
+/**
+ * Per-class factors for the lexical `base`, indexed by the number of German
+ * endpoints of a pair (0, 1, 2). Class 0 is the reference and keeps factor 1.
+ * A class is calibrated only when it and the reference class both have at least
+ * {@link LANGUAGE_CALIBRATION_MIN_PAIRS} pairs and both quantiles are > 0;
+ * otherwise its factor is 1. Never throws.
+ *
+ * @param {ArrayLike<number>} bases — lexical base per unordered pair
+ * @param {ArrayLike<number>} classes — German-endpoint count per pair (0..2)
+ * @returns {[number, number, number]}
+ */
+export function languageFactors(bases, classes) {
+  if (!bases || !classes) return [1, 1, 1];
+  const byClass = [[], [], []];
+  for (let k = 0; k < bases.length; k++) {
+    const c = classes[k];
+    if (c === 0 || c === 1 || c === 2) byClass[c].push(bases[k]);
+  }
+  const q = byClass.map((scores) => {
+    if (scores.length < LANGUAGE_CALIBRATION_MIN_PAIRS) return 0;
+    scores.sort((a, b) => a - b);
+    return scores[Math.min(scores.length - 1, Math.floor(CANDIDATE_LANGUAGE_QUANTILE * scores.length))];
+  });
+  const factor = (c) => (q[0] > 0 && q[c] > 0 ? q[0] / q[c] : 1);
+  return [1, factor(1), factor(2)];
+}
+
+/**
  * Content tokens of one record: `subject ∪ insight`, minus {@link STOPWORDS}.
  *
- * Reuses `affinity.mjs::tokenize` for the lowercase/split/length/dedupe half —
- * a second tokenizer would be a second definition of "same word". The stoplist
- * and the field selection are the parts this module owns; `affinity()` reads
- * FIVE text fields including `evidence`, which is exactly what must not happen
- * here (module header, Stage 1).
+ * Opts into German spelling normalization in the shared tokenizer. Equivalent
+ * spellings count once per record when computing document frequency.
  *
  * @param {unknown} record
  * @returns {string[]} deduped tokens in first-appearance order
@@ -472,7 +608,7 @@ export function candidateTokens(record) {
     const out = [];
     const seen = new Set();
     for (const field of ['subject', 'insight']) {
-      for (const t of tokenize(record[field], { minTokenLength: MIN_TOKEN_LENGTH })) {
+      for (const t of tokenize(record[field], { minTokenLength: MIN_TOKEN_LENGTH, germanOrthography: true })) {
         if (STOPWORDS.has(t) || seen.has(t)) continue;
         seen.add(t);
         out.push(t);
@@ -624,30 +760,46 @@ export function buildCandidatePools(records, opts = {}) {
       return sum;
     });
 
-    // --- Stage 2/3: one pass over all unordered pairs ------------------------
+    // --- Stage 2/3: two passes over all unordered pairs (Stage 2b, #2374) -----
     // O(N²) by design — 2.65 µs/pair measured, viable to ~N=2000. No inverted
     // index below that boundary (module header § Cost).
     /** @type {PoolCandidate[][]} */
     const perSeed = Array.from({ length: n }, () => []);
 
-    for (let i = 0; i < n; i++) {
-      const setI = tokenSets[i];
-      for (let j = i + 1; j < n; j++) {
-        stats.pairs++;
-        const setJ = tokenSets[j];
+    /** Shared tokens of a pair, iterated over the smaller set (half the work). */
+    const sharedOf = (i, j) => {
+      const [small, large] =
+        tokenSets[i].size <= tokenSets[j].size ? [tokenSets[i], tokenSets[j]] : [tokenSets[j], tokenSets[i]];
+      const shared = [];
+      for (const t of small) if (large.has(t)) shared.push(t);
+      return shared;
+    };
 
-        // Intersect over the smaller set — same result, half the work.
-        const [small, large] = setI.size <= setJ.size ? [setI, setJ] : [setJ, setI];
+    // Pass 1: lexical base of every pair, and its language class (#2374).
+    const german = pool.map(isGermanRecord);
+    const pairCount = (n * (n - 1)) / 2;
+    const lexical = new Float64Array(pairCount);
+    const classes = new Uint8Array(pairCount);
+    for (let i = 0, k = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++, k++) {
         let interIdf = 0;
-        const shared = [];
-        for (const t of small) {
-          if (!large.has(t)) continue;
-          interIdf += idf.get(t) ?? 0;
-          shared.push(t);
-        }
-
+        for (const t of sharedOf(i, j)) interIdf += idf.get(t) ?? 0;
         const denom = idfSums[i] + idfSums[j];
-        const base = denom > 0 ? (2 * interIdf) / denom : 0;
+        lexical[k] = denom > 0 ? (2 * interIdf) / denom : 0;
+        classes[k] = (german[i] ? 1 : 0) + (german[j] ? 1 : 0);
+      }
+    }
+    const germanRecords = german.filter(Boolean).length;
+    const factors =
+      germanRecords >= LANGUAGE_CALIBRATION_MIN_GERMAN ? languageFactors(lexical, classes) : [1, 1, 1];
+    stats.languageFactors = factors;
+
+    // Pass 2: calibrated base + path boost, floor, per-seed candidates.
+    for (let i = 0, k = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++, k++) {
+        stats.pairs++;
+        // Clamped to 1 so contract 4 (score ≤ 1 + PATH_BOOST_EXACT) holds.
+        const base = Math.min(1, lexical[k] * factors[classes[k]]);
         const boost = pathBoost(paths[i], paths[j]);
         const score = base + boost;
         if (!Number.isFinite(score) || score < floor) continue;
@@ -655,6 +807,7 @@ export function buildCandidatePools(records, opts = {}) {
 
         // Diagnostic only — the strongest shared terms, so a downstream judge
         // can see WHY the pair surfaced. Deterministic: idf DESC, then alpha.
+        const shared = sharedOf(i, j);
         shared.sort((a, b) => {
           const d = (idf.get(b) ?? 0) - (idf.get(a) ?? 0);
           return d !== 0 ? d : a < b ? -1 : a > b ? 1 : 0;

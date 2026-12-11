@@ -14,7 +14,6 @@ description: >
 user-invocable: true
 argument-hint: "[--kind skill|agent|command] [--window-days N]"
 model: inherit
-color: amber
 ---
 
 # Sunset Review Skill

@@ -5,7 +5,7 @@ import { preprocessBlockLines } from './block-preprocess.mjs';
  * loop-guard.mjs — Parser for the top-level `loop-guard:` YAML block
  * (ecc-analysis / issue #619).
  *
- * Drives the lean PostToolUse hook that maintains a per-session ring buffer of
+ * Drives the lean PostToolUse (+ PostToolUseFailure, #2434) hook that maintains a per-session ring buffer of
  * recent {tool, argsHash} pairs and injects an additionalContext loop-warning
  * when the same (tool+argsHash) recurs >= `threshold` times within the last
  * `window` tool calls. Warn-only / non-blocking; profile-gate also applies.

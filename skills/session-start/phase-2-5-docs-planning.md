@@ -9,9 +9,9 @@
 Read the three controlling fields from `$CONFIG` using the canonical `jq` accessor pattern:
 
 ```bash
-DOCS_ENABLED=$(echo "$CONFIG" | jq -r '."docs-orchestrator".enabled // false')
-DOCS_AUDIENCES=$(echo "$CONFIG" | jq -r '."docs-orchestrator".audiences // ["user","dev","vault"] | join(",")')
-DOCS_MODE=$(echo "$CONFIG" | jq -r '."docs-orchestrator".mode // "warn"')
+DOCS_ENABLED=$(echo "$CONFIG" | jq -r '."docs-orchestrator".enabled // false' | tr -d '\r')
+DOCS_AUDIENCES=$(echo "$CONFIG" | jq -r '."docs-orchestrator".audiences // ["user","dev","vault"] | join(",")' | tr -d '\r')
+DOCS_MODE=$(echo "$CONFIG" | jq -r '."docs-orchestrator".mode // "warn"' | tr -d '\r')
 ```
 
 Valid values for `mode`: `warn` | `strict` | `off`. Never use `hard`.

@@ -229,7 +229,8 @@ export async function auditGithubBranchProtection(opts = {}, deps = {}) {
 
   try {
     // Step 1 — resolve the mirror spec/host from `git remote`. No remote, no
-    // spawn: this is the self-disabling path shared with `mirror-issues-banner.mjs`.
+    // spawn. (`mirror-issues-banner.mjs` adds a primary-remote guard on top of
+    // this resolution since #1128; this audit does not.)
     let repoSpec;
     let repoHost;
     try {

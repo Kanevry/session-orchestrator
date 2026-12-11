@@ -85,6 +85,12 @@ Thumbs.db
 # Eval HTML run-reports — derived views, rebuildable from eval.jsonl (#803/#808)
 .orchestrator/eval/
 
+# Result of the last acceptance-contract `verify` per version, plus its atomic-write
+# tmp (#2348). Per-run and machine-local; the contracts vNNN.json beside it stay tracked.
+.orchestrator/acceptance/*/*.verify.json*
+# Record of the last printed /goal line per version (#2351), same place and lifetime.
+.orchestrator/acceptance/*/*.goal.json*
+
 # Vitest coverage artifacts (#263) and coverage-shard blob reports (#2098)
 coverage/
 .vitest-reports/

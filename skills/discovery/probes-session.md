@@ -329,7 +329,7 @@ glab mr list --repo "$PLUGIN_REPO" --state opened 2>/dev/null \
 
 # 2) Feature branches matching `feat/<skill>` or containing the name.
 glab api "projects/${PLUGIN_REPO//\//%2F}/repository/branches?search=$SKILL_NAME" 2>/dev/null \
-  | jq -r '.[].name' 2>/dev/null
+  | jq -r '.[].name' 2>/dev/null | tr -d '\r'
 
 # 3) Recently closed issues referencing the skill/script name.
 glab issue list --repo "$PLUGIN_REPO" --closed --search "$SKILL_NAME" 2>/dev/null | head -10
@@ -423,7 +423,7 @@ Recommendation: Run /session to refresh state, or delete the file if work has be
 ```bash
 LOCK_FILE="$(git rev-parse --show-toplevel)/.orchestrator/bootstrap.lock"
 [[ -f "$LOCK_FILE" ]] || exit 0
-CURRENT_VERSION="$(node -e "process.stdout.write(require('${CLAUDE_PLUGIN_ROOT}/package.json').version)")"
+CURRENT_VERSION="$(node -e "process.stdout.write(require('${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json').version)")"
 node --input-type=module -e "
 import { checkBootstrapLockFreshness } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/bootstrap-lock-freshness.mjs';
 const result = checkBootstrapLockFreshness({

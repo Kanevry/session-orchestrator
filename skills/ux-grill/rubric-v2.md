@@ -92,7 +92,7 @@ Examples below omit `scope` (always `"ux-grill"`) and `fingerprint` (derived, se
 **Does not catch:** whether the journey SCRIPT is stale (a selector that no longer matches) versus a genuine product regression — both look identical here.
 
 ### `target-size-floor`
-**Measured:** `measures.mjs` `TARGET_SIZE_EVAL` runs in-page over the interactive-target population (`INTERACTIVE_TARGET_SELECTOR` — cite the module, do not restate the selector list; excludes hidden/zero-area, `opacity:0`, `aria-hidden`/`inert` ancestors, and — for `select`/`input` only — covered-or-offscreen-or-≤1×1). `classifyTargetSize()` returns `'floor'` when EITHER axis is below `TARGET_SIZE_FLOOR_PX` (24 px, WCAG 2.5.8). **Locator:** `route|viewport|selector` (generated CSS path, depth ≤ 5, ≤ 160 chars). **Severity:** fixed `high`.
+**Measured:** `measures.mjs` `TARGET_SIZE_EVAL` runs in-page over the interactive-target population (`INTERACTIVE_TARGET_SELECTOR` — cite the module, do not restate the selector list; excludes hidden/zero-area, `opacity:0`, `aria-hidden`/`inert` ancestors, and — for `select`/`input` only — covered-or-offscreen-or-≤1×1; a `label` is skipped when its control is visible, at least 24 px and neither covered nor off-screen, a control below the fold counting as visible). `classifyTargetSize()` returns `'floor'` when EITHER axis is below `TARGET_SIZE_FLOOR_PX` (24 px, WCAG 2.5.8). **Locator:** `route|viewport|selector` (generated CSS path, depth ≤ 5, ≤ 160 chars). **Severity:** fixed `high`.
 ```json
 {
   "checkId": "target-size-floor",
@@ -120,7 +120,7 @@ Same measurement and population as `target-size-floor`; `classifyTargetSize()` r
 **Does not catch:** SPACING between two adjacent compliant targets — WCAG 2.5.x concerns size only, never gap between targets.
 
 ### `horizontal-overflow`
-**Measured:** `measures.mjs` `OVERFLOW_EVAL` (`document.documentElement.scrollWidth` vs. `window.innerWidth`); the verdict is `hasHorizontalOverflow()`, which applies a 1 px subpixel tolerance (`OVERFLOW_TOLERANCE_PX`) — so `scrollWidth > innerWidth + 1`, NOT the plain `scrollWidth > innerWidth` of PRD § 2 S3. The tolerance is deliberate; its ceiling and revisit trigger are stated AT the constant in `measures.mjs` (BV-004) — this line is a pointer, not the justification. `collect.mjs` `findingFromOverflow()` calls that one helper rather than re-deriving the comparison. **Locator:** `route|viewport|document` — overflow is a page property, not an element's. **Severity:** fixed `medium`.
+**Measured:** `measures.mjs` `OVERFLOW_EVAL` (`document.documentElement.scrollWidth` vs. `window.innerWidth`); the verdict is `hasHorizontalOverflow()`: `scrollWidth > innerWidth + 1` always reports; inside the 1 px band (`scrollWidth === innerWidth + 1`) the fractional `contentRight` (widest element box, measured only when `scrollWidth > innerWidth`) decides, and the 1 px tolerance (`OVERFLOW_TOLERANCE_PX`) is granted only when `contentRight` proves a sub-pixel excess (`innerWidth < contentRight < innerWidth + 1`, #2353). A recording without `contentRight` keeps the band silent. The tolerance is deliberate; its ceiling and revisit trigger are stated AT the constant in `measures.mjs` (BV-004) — this line is a pointer, not the justification. `collect.mjs` `findingFromOverflow()` calls that one helper rather than re-deriving the comparison. **Locator:** `route|viewport|document` — overflow is a page property, not an element's. **Severity:** fixed `medium`.
 ```json
 {
   "checkId": "horizontal-overflow",
@@ -128,7 +128,7 @@ Same measurement and population as `target-size-floor`; `classifyTargetSize()` r
   "severity": "medium",
   "provisional": false,
   "message": "page scrolls horizontally: scrollWidth 428 > innerWidth 393",
-  "evidence": { "scrollWidth": 428, "innerWidth": 393 }
+  "evidence": { "scrollWidth": 428, "innerWidth": 393, "contentRight": 427.5 }
 }
 ```
 **Does not catch:** WHICH element causes the overflow — `bodyScrollWidth` is carried alongside as diagnostic context only, never part of the verdict.
@@ -156,7 +156,7 @@ Same measurement and population as `target-size-floor`; `classifyTargetSize()` r
 | `axe-violations` (`axe-<ruleId>`) | impact `minor` / unknown | low |
 | `target-size-floor` | either axis < 24 px | high |
 | `target-size-target` | both axes ≥ 24 px, either axis < 44 px | medium |
-| `horizontal-overflow` | `scrollWidth > innerWidth + 1 px` (`OVERFLOW_TOLERANCE_PX`) | medium |
+| `horizontal-overflow` | `scrollWidth > innerWidth + 1 px`, or `scrollWidth === innerWidth + 1` without a proven sub-pixel `contentRight` (`OVERFLOW_TOLERANCE_PX`) | medium |
 | `journey-failed` | `success` not reached within `max-steps + 4` | high |
 | `journey-step-count` | `success` reached, `stepsRun > max-steps` | medium |
 | `console-errors` | ≥ 1 page error recorded on the route | medium |
@@ -172,9 +172,10 @@ Why: a dev build (unminified CSS, dev-mode component libraries, no production me
 
 ## Skipped
 
-Four `SKIP_REASONS` (`schema.mjs`) appear in the run record's `skipped[]`. Each measurement skip records `{what, reason, scope: {kind, name, viewport}}`. The kind is `route` or `journey` and the name is the route path or journey name. A skipped viewport records one entry for each affected route or journey. The report shows one row per `what`, with its reasons and a count. Older records carry `{what, reason}` and comparison derives their scope from `what`.
+`SKIP_REASONS` (`schema.mjs`) appear in the run record's `skipped[]`. Each measurement skip records `{what, reason, scope: {kind, name, viewport}}`. The kind is `route` or `journey` and the name is the route path or journey name. A skipped viewport records one entry for each affected route or journey. The report shows one row per `what`, with its reasons and a count. Older records carry `{what, reason}` and comparison derives their scope from `what`. Stufe 1 exits 2 with skip counts by reason when zero route checks or journey outcomes could be measured.
 
-- **`device-mismatch`** — `set device`/`set viewport` did not produce the requested `window.innerWidth` (verified, not assumed — PRD § 5 "`set device` kennt Gerätenamen nicht"). The viewport is skipped; the run continues at the next viewport rather than filing screenshots or findings under a wrong label. The expectation comes from an explicit `expected-width` on the viewport entry or from `collect.mjs` `DEVICE_WIDTHS` (widths measured against agent-browser 0.37.1, 2026-09-12); a viewport with NEITHER is skipped under this same reason rather than accepted at whatever width it happened to measure.
+- **`apply-failed`** — `set device` or `set viewport` reported an error, so the viewport is skipped before verification.
+- **`device-mismatch`** — the viewport lacks a usable size or device, has no expected width, or `window.innerWidth` after applying it differs from the expected width. The width comes from an explicit `expected-width`, the configured viewport size, or the device defaults in `collect.mjs` `DEVICE_WIDTHS` (measured against agent-browser 0.37.1, 2026-09-12). The run skips the viewport and continues with the next one.
 - **`pencil-unavailable`** — Pen.app or its MCP surface is unreachable; the optional S6 coverage step is skipped and the run still ends without error.
 - **`measure-failed`** — ONE measurement on an otherwise reachable page produced no usable payload: a non-zero exit, unparseable stdout, an `agent-browser` envelope carrying `success: false` (which arrives at EXIT CODE 0 — measured 2026-09-12, v0.37.1), or a null payload such as `{"success":true,"data":{"result":null}}`. The `what` is `route|viewport|<call>` with `<call>` ∈ `get:title` · `a11y` · `eval:target-size` · `eval:overflow` · `errors` (plus `viewport:<name>|eval:viewport-width`). The failing check produces NO findings for that page, so "nothing found" and "never measured" stay distinguishable in the next compare run.
 - **`route-unreachable`** — a NON-FIRST route failed to load. This is a SKIP, not a dropped route: emitting zero findings for an unreached route would read as "clean" in the next `compare.mjs` run and silently turn an outage into a `fixed` classification. A JOURNEY whose `start` page never opened is recorded the same way (`journey:<name>`) — never as a `journey-failed` finding, which would blame the product for an unreachable page. When the FIRST route of the FIRST viewport fails to open, `collect.mjs` does not skip — it throws `CollectError('base-url-unreachable')`, because the app is not running at all and every subsequent measurement would be meaningless.

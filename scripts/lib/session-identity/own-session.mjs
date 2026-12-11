@@ -33,6 +33,7 @@ import { isLockShape } from '../session-lock-shape.mjs';
 import { creationMs, readWindowsProcessTable } from '../win-process-tree.mjs';
 import { hookProgram } from '../program-lookup.mjs';
 import { execFileSync } from '../native-command.mjs';
+import { resolveClaudeConfigDir } from '../claude-config-dir.mjs';
 
 /**
  * Read the two session ids out of `<repoRoot>/.orchestrator/session.lock`.
@@ -311,6 +312,8 @@ function createWindowsProcessReader(readTable) {
  * never proof here. Stop at the nearest Claude even when its session is unreadable.
  * Missing, contradictory or unmeasurable evidence returns null; never throws.
  * Reader injection permits deterministic fixtures when native ps is unavailable.
+ * The session file is read under the Claude config dir (`resolveClaudeConfigDir`:
+ * a trimmed absolute `CLAUDE_CONFIG_DIR`, else `<homeDir>/.claude`), #2328.
  * `onMiss(reason)` is told WHY a null came back (#1951) — the hop/pid reached
  * and a failure class, never env values or file contents. It is diagnostic
  * only: it cannot change the result, and a throwing callback is ignored.
@@ -331,7 +334,7 @@ export function readInvocationSessionId({
     ? createWindowsProcessReader(readTable)
     : (hopPid, note) => readProcessParent(hopPid, note, psTimeoutMs),
   readSession = (ancestorPid) => JSON.parse(readFileSync(
-    path.join(homeDir, '.claude', 'sessions', `${ancestorPid}.json`), 'utf8',
+    path.join(resolveClaudeConfigDir(env, homeDir).dir, 'sessions', `${ancestorPid}.json`), 'utf8',
   )),
   onMiss = null,
 } = {}) {

@@ -157,13 +157,14 @@ function collapseNewlines(value) {
  *
  * Each top-level `- **<approach>** (<session_id>, <date>)` bullet (optionally
  * followed by an indented `- why: <why_failed>` sub-bullet) becomes one entry.
+ * Legacy plain bullets are returned without session or date.
  * Returns `[]` when the section is absent, empty, or holds only the
  * `(none yet)` placeholder. Returns `[]` on unparseable input.
  *
  * @param {string} contents
  * @param {object} [opts]
  * @param {boolean} [opts.includeAbandonedDetails] Include structured details when present.
- * @returns {Array<{approach: string, why_failed: string, session_id: string, date: string, summary?: string, 'files-touched'?: string[]}>}
+ * @returns {Array<{approach: string, why_failed: string, session_id?: string, date?: string, summary?: string, 'files-touched'?: string[]}>}
  */
 export function readWhatNotToRetry(contents, { includeAbandonedDetails = false } = {}) {
   const parsed = parseStateMd(contents);
@@ -178,7 +179,11 @@ export function readWhatNotToRetry(contents, { includeAbandonedDetails = false }
     if (/^##\s+/.test(lines[i])) break;
     // Top-level entry: `- **<approach>** (<session_id>, <date>)`
     const head = /^-\s+\*\*(.+?)\*\*\s+\((.+),\s*(.+)\)\s*$/.exec(lines[i]);
-    if (!head) continue;
+    if (!head) {
+      const plain = /^-\s+(\S.*)$/.exec(lines[i]);
+      if (plain) entries.push({ approach: plain[1].trimEnd(), why_failed: '' });
+      continue;
+    }
     const approach = head[1];
     const session_id = head[2].trim();
     const date = head[3].trim();
@@ -186,7 +191,7 @@ export function readWhatNotToRetry(contents, { includeAbandonedDetails = false }
     let hasWhy = false;
     // Look ahead for the sub-bullets belonging to this entry.
     for (let j = i + 1; j < lines.length; j++) {
-      if (/^##\s+/.test(lines[j])) break;
+      if (/^##\s+|^-\s+\S/.test(lines[j])) break;
       const line = lines[j].trim();
       if (/^-\s+\*\*/.test(line)) break;
       const field = /^-\s+(why|summary|files-touched):\s*(.*)$/.exec(line);

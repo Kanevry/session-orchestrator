@@ -8,9 +8,12 @@
 
 import { statSync } from 'node:fs';
 import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 
 import { spawnSync } from '../native-command.mjs';
 import { dotGitAncestor } from '../platform.mjs';
+import { createSecretValueMasker } from '../secret-masker.mjs';
+import { TOKEN_SHAPES } from '../validate/token-shapes.mjs';
 import {
   detectVcsFamily,
   redactUrlCredentials,
@@ -19,6 +22,8 @@ import {
 
 /** Per-call timeout for one `glab api` request. */
 export const DEFAULT_TIMEOUT_MS = 30000;
+const RETRY_DELAY_MS = 200;
+const TOKEN_PATTERNS = TOKEN_SHAPES.map(({ regex }) => new RegExp(regex.source, 'g'));
 /** GitLab's maximum page size. */
 const PER_PAGE = 100;
 /** Runaway guard: more pages than this per state is reported, never truncated. */
@@ -40,6 +45,8 @@ const HOST_RE = /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/;
  * @typedef {{ iid: number, state: string, title?: string, project_id?: number }} RelatedMr
  * @typedef {(bin: string, args: string[], opts: { cwd: string, timeout: number }) =>
  *   { status: number|null, stdout?: string, stderr?: string, signal?: string|null, error?: { code?: string } }} Run
+ * @typedef {{ run: Run, timeoutMs: number, sleep: (ms: number) => void, onRecovered?: (message: string) => void }} ReadOptions
+ * @typedef {{ ok: true, items: any[], total: number|null } | { ok: false, reason: string, retryable?: boolean }} ArrayRead
  */
 
 /** @type {Run} */
@@ -50,6 +57,11 @@ function defaultRun(bin, args, opts) {
     timeout: opts.timeout,
     maxBuffer: MAX_BUFFER,
   });
+}
+
+/** @param {number} ms */
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 /** @param {unknown} v */
@@ -217,17 +229,35 @@ export function resolveTarget({
   return target;
 }
 
+/** @param {string} stderr */
+function formatStderr(stderr) {
+  // glab wraps long lines in its error box. A secret split across lines can
+  // escape detection. Revisit if a wrapped secret is observed.
+  const { mask } = createSecretValueMasker(process.env);
+  let text = redactUrlCredentials(mask(stripVTControlCharacters(stderr)));
+  for (const pattern of TOKEN_PATTERNS) text = text.replace(pattern, '[REDACTED]');
+  text = text.replace(
+    /((?:private|job|deploy|access|refresh)[-_]token|authorization|cookie)(["']?\s*[:=]).*/gi,
+    '$1$2 [REDACTED]',
+  );
+  return text.split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => line.replace(/[\p{Cc}\u2028\u2029]/gu, ' '))
+    .slice(0, 3)
+    .join(' / ')
+    .slice(0, 400);
+}
+
 /**
  * Run one GET against the GitLab API and parse a JSON array.
- *
  * @param {Target} target
  * @param {string} endpoint
- * @param {Run} run
- * @param {number} timeoutMs
- * @param {boolean} [include] request response headers (issue lists only)
- * @returns {{ ok: true, items: any[], total: number|null } | { ok: false, reason: string }}
+ * @param {ReadOptions} options
+ * @param {boolean} include request response headers (issue lists only)
+ * @returns {ArrayRead}
  */
-function getArray(target, endpoint, run, timeoutMs, include = false) {
+function readArray(target, endpoint, { run, timeoutMs }, include) {
   let r;
   try {
     r = run(
@@ -243,14 +273,19 @@ function getArray(target, endpoint, run, timeoutMs, include = false) {
     return { ok: false, reason: `glab api timed out after ${timeoutMs} ms` };
   if (r?.error) return { ok: false, reason: `glab api: ${r.error.code ?? 'spawn error'}` };
   if (r?.status !== 0) {
-    const firstLine = redactUrlCredentials(
-      String(r?.stderr ?? '')
-        .trim()
-        .split('\n')[0] ?? '',
-    ).slice(0, 200);
+    const stderr = String(r?.stderr ?? '');
+    // glab prints "<message> (HTTP 429)", or "glab: HTTP 429" without a message.
+    const httpStatus = Number(/(?:\(|^glab: )HTTP (\d{3})\b/m.exec(stderr)?.[1]);
+    // An auth failure without an HTTP status costs one extra GET and 200 ms.
+    // Revisit if glab assigns distinct exit codes to these errors.
+    const retryable = Number.isFinite(r?.status) &&
+      !(httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408) &&
+      !/unknown flag/i.test(stderr);
+    const detail = formatStderr(stderr);
     return {
       ok: false,
-      reason: `glab api exit ${r?.status ?? 'unknown'}${firstLine ? `: ${firstLine}` : ''}`,
+      reason: `glab api exit ${r?.status ?? 'unknown'}${detail ? `: ${detail}` : ''}`,
+      retryable,
     };
   }
   let body = String(r.stdout ?? '');
@@ -279,19 +314,38 @@ function getArray(target, endpoint, run, timeoutMs, include = false) {
 }
 
 /**
+ * @param {Target} target
+ * @param {string} endpoint
+ * @param {string} location
+ * @param {ReadOptions} options
+ * @param {boolean} [include]
+ * @returns {ArrayRead}
+ */
+function getArray(target, endpoint, location, options, include = false) {
+  const first = readArray(target, endpoint, options, include);
+  if (first.ok || !first.retryable) return first;
+
+  options.sleep(RETRY_DELAY_MS);
+  const second = readArray(target, endpoint, options, include);
+  if (!second.ok) return { ok: false, reason: `${first.reason}; retry: ${second.reason}` };
+  options.onRecovered?.(`${location}: read succeeded on the second attempt; first attempt: ${first.reason}`);
+  return second;
+}
+
+/**
  * Read every page of one issue list. Any failed page fails the whole list.
  *
  * @param {Target} target
  * @param {string} query — without page/per_page
- * @param {Run} run
- * @param {number} timeoutMs
+ * @param {'open issues'|'closed issues'} location
+ * @param {ReadOptions} options
  */
-function fetchAllPages(target, query, run, timeoutMs) {
+function fetchAllPages(target, query, location, options) {
   const base = `projects/${encodeURIComponent(target.projectPath)}/issues?${query}&per_page=${PER_PAGE}`;
   const byIid = new Map();
   let total = null;
   for (let page = 1; page <= PAGE_CAP; page++) {
-    const res = getArray(target, `${base}&page=${page}`, run, timeoutMs, true);
+    const res = getArray(target, `${base}&page=${page}`, `${location} page ${page}`, options, true);
     if (!res.ok) return { ok: false, reason: `page ${page}: ${res.reason}` };
     if (page === 1) total = res.total;
     // Dedupe by iid: an issue moving between pages mid-read must not count twice.
@@ -312,7 +366,7 @@ function fetchAllPages(target, query, run, timeoutMs) {
 /**
  * Read all open issues and the issues closed within the window.
  *
- * @param {{ target: Target, closedDays?: number, now?: Date, run?: Run, timeoutMs?: number }} opts
+ * @param {{ target: Target, closedDays?: number, now?: Date } & Partial<ReadOptions>} opts
  * @returns {{ ok: true, open: NormalizedIssue[], closed: NormalizedIssue[], newestIid?: number, paginationUnmeasured?: string[] } | { ok: false, reason: string }}
  */
 export function fetchBacklog({
@@ -321,10 +375,13 @@ export function fetchBacklog({
   now = new Date(),
   run = defaultRun,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  sleep = sleepSync,
+  onRecovered,
 }) {
   // Ascending creation order keeps pages stable while new issues are filed.
   const order = 'order_by=created_at&sort=asc';
-  const open = fetchAllPages(target, `state=opened&${order}`, run, timeoutMs);
+  const options = { run, timeoutMs, sleep, onRecovered };
+  const open = fetchAllPages(target, `state=opened&${order}`, 'open issues', options);
   if (!open.ok) return { ok: false, reason: `open issues ${open.reason}` };
 
   const windowStartMs = now.getTime() - closedDays * 86400000;
@@ -332,16 +389,16 @@ export function fetchBacklog({
   const closed = fetchAllPages(
     target,
     `state=closed&updated_after=${encodeURIComponent(windowStart)}&${order}`,
-    run,
-    timeoutMs,
+    'closed issues',
+    options,
   );
   if (!closed.ok) return { ok: false, reason: `closed issues ${closed.reason}` };
 
   const newest = getArray(
     target,
     `projects/${encodeURIComponent(target.projectPath)}/issues?order_by=created_at&sort=desc&per_page=1`,
-    run,
-    timeoutMs,
+    'newest issue',
+    options,
     true,
   );
   if (!newest.ok) return { ok: false, reason: `newest issue ${newest.reason}` };
@@ -367,7 +424,7 @@ export function fetchBacklog({
  * Look up related merge requests and merge requests configured to close the
  * issue. A failed closing lookup still leaves the related list usable.
  *
- * @param {{ target: Target, iids: number[], run?: Run, timeoutMs?: number }} opts
+ * @param {{ target: Target, iids: number[] } & Partial<ReadOptions>} opts
  * @returns {Map<number, { state: 'measured', mrs: RelatedMr[], closedBy: RelatedMr[]|null } | { state: 'not-measured', reason: string }>}
  */
 export function fetchRelatedMrs({
@@ -375,8 +432,11 @@ export function fetchRelatedMrs({
   iids,
   run = defaultRun,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  sleep = sleepSync,
+  onRecovered,
 }) {
   const out = new Map();
+  const options = { run, timeoutMs, sleep, onRecovered };
   const project = encodeURIComponent(target.projectPath);
   for (const iid of iids ?? []) {
     if (!Number.isSafeInteger(iid) || iid <= 0) {
@@ -384,12 +444,17 @@ export function fetchRelatedMrs({
       continue;
     }
     const base = `projects/${project}/issues/${iid}`;
-    const related = getArray(target, `${base}/related_merge_requests?per_page=${PER_PAGE}`, run, timeoutMs);
+    const related = getArray(
+      target,
+      `${base}/related_merge_requests?per_page=${PER_PAGE}`,
+      `issue ${iid} related merge requests`,
+      options,
+    );
     if (!related.ok) {
       out.set(iid, { state: 'not-measured', reason: related.reason });
       continue;
     }
-    const closing = getArray(target, `${base}/closed_by?per_page=${PER_PAGE}`, run, timeoutMs);
+    const closing = getArray(target, `${base}/closed_by?per_page=${PER_PAGE}`, `issue ${iid} closed_by`, options);
     const mrFields = (mr) => ({
       iid: mr?.iid,
       state: mr?.state,

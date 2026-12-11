@@ -9,12 +9,20 @@
  * refused: one request must cost one rate-limit count, and a batch of twenty
  * tool calls turned a 2 KB request into a 1 MB response (security review).
  *
+ * Dual-era (2026-07-28 versioning): a request that names 2026-07-28 in
+ * `params._meta` and in MCP-Protocol-Version is served statelessly
+ * (server/discover, resultType, cache hints, Mcp-Method/Mcp-Name checks);
+ * every other request, including an `initialize` without that `_meta` whatever
+ * its header, takes the legacy path (initialize, ping) unchanged.
+ *
  * Privacy invariants (load-bearing, stated in pages.mjs):
  *   - no request body, tool input or IP address is logged or written anywhere;
  *   - the IP is used only as the in-memory rate-limit key (rate-limit.mjs),
  *     for at most 60 seconds: the window is clamped, because the privacy page
  *     states that number;
- *   - /healthz exposes counters of status codes and tool names, nothing else.
+ *   - /healthz exposes counters of status codes, tool names and Origin
+ *     outcomes (absent / allowed / rejected), nothing else; an Origin value is
+ *     never counted by value, logged or echoed.
  */
 import { createServer as createHttpServer } from 'node:http';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -24,8 +32,20 @@ import { clientKey, createRateLimiter } from './rate-limit.mjs';
 import { createTools } from './tools.mjs';
 import { renderPages, resolveOperator } from './pages.mjs';
 
-/** Protocol revisions this server speaks, newest first. */
-export const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+/** Stateless revisions (per-request `_meta`, no `initialize`), newest first. */
+export const MODERN_VERSIONS = ['2026-07-28'];
+/** Handshake revisions served through `initialize`, newest first. */
+export const LEGACY_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+/** Every revision this server speaks, newest first: the `supported` list of server/discover and of -32022. */
+export const PROTOCOL_VERSIONS = [...MODERN_VERSIONS, ...LEGACY_VERSIONS];
+
+/** `_meta` key prefix the 2026-07-28 revision reserves for protocol fields. */
+const META = 'io.modelcontextprotocol/';
+/** Freshness hint for cacheable 2026-07-28 results: tools and instructions change only with a new image. */
+const CACHE_TTL_MS = 3_600_000;
+
+/** Browser origins allowed to call /mcp; SO_MCP_ALLOWED_ORIGINS adds more (exact match, no wildcards). */
+export const DEFAULT_ALLOWED_ORIGINS = ['https://chatgpt.com', 'https://claude.ai', 'https://claude.com'];
 
 const INSTRUCTIONS =
   'Read-only reference for Session Orchestrator, a session harness for coding agents. ' +
@@ -56,11 +76,36 @@ export function resolveConfig(env = process.env) {
     challenge: (env.SO_MCP_OPENAI_CHALLENGE || '').trim(),
     // Who runs this instance; null leaves /privacy and /terms unserved (pages.mjs).
     operator: resolveOperator(env),
+    // A request without Origin (server-side clients) always passes; a present one must be listed.
+    allowedOrigins: [...DEFAULT_ALLOWED_ORIGINS, ...(env.SO_MCP_ALLOWED_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean)],
+    // enforce (default): 403 for an unlisted Origin. report: let it pass and only count it.
+    originPolicy: (env.SO_MCP_ORIGIN_POLICY || '').trim().toLowerCase() === 'report' ? 'report' : 'enforce',
   };
 }
 
 const rpcResult = (id, result) => ({ jsonrpc: '2.0', id, result });
-const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
+const rpcError = (id, code, message, data) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message, ...(data === undefined ? {} : { data }) } });
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+/** The request id when it is a valid one, so an error answers the request it belongs to; null otherwise. */
+const requestId = (message) => (typeof message?.id === 'string' || Number.isInteger(message?.id) ? message.id : null);
+
+/** Shared by both eras: run one tool and count the outcome. Returns a JSON-RPC response. */
+function callTool(id, params, { tools, onToolCall }) {
+  const name = params?.name;
+  if (typeof name !== 'string') return rpcError(id, -32602, 'tools/call needs a tool name');
+  let result;
+  try {
+    result = tools.call(name, params.arguments);
+  } catch {
+    // Never echo the input or the error text: both can carry user content.
+    onToolCall?.(name, 'error');
+    return rpcResult(id, { content: [{ type: 'text', text: `The tool ${name} failed. Try again with simpler input.` }], isError: true });
+  }
+  // Fixed text: the tool name is caller input and is never echoed.
+  if (result === null) return rpcError(id, -32602, 'Unknown tool; call tools/list for the available names');
+  onToolCall?.(name, result.isError ? 'tool_error' : 'ok');
+  return rpcResult(id, result);
+}
 
 /**
  * Handle one JSON-RPC message. Returns the response object, or null for a
@@ -72,14 +117,15 @@ export function handleRpc(message, { tools, version, onToolCall }) {
   }
   const { id, method, params } = message;
   if (id === undefined) return null;
-  // MCP forbids null as a request id; a message without an id is a notification.
-  if (id === null || (typeof id !== 'string' && typeof id !== 'number')) return rpcError(null, -32600, 'Invalid Request');
+  // MCP request ids are strings or integers, never null; a message without an id is a notification.
+  if (requestId(message) === null) return rpcError(null, -32600, 'Invalid Request');
 
   switch (method) {
     case 'initialize': {
+      // initialize is the legacy handshake: it never negotiates a stateless revision.
       const requested = params?.protocolVersion;
       return rpcResult(id, {
-        protocolVersion: PROTOCOL_VERSIONS.includes(requested) ? requested : PROTOCOL_VERSIONS[0],
+        protocolVersion: LEGACY_VERSIONS.includes(requested) ? requested : LEGACY_VERSIONS[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'session-orchestrator', title: 'Session Orchestrator', version },
         instructions: INSTRUCTIONS,
@@ -89,23 +135,83 @@ export function handleRpc(message, { tools, version, onToolCall }) {
       return rpcResult(id, {});
     case 'tools/list':
       return rpcResult(id, { tools: tools.list() });
+    case 'tools/call':
+      return callTool(id, params, { tools, onToolCall });
+    default:
+      return rpcError(id, -32601, 'Method not found');
+  }
+}
+
+/** Header value as the client meant it: the `=?base64?…?=` sentinel decoded, null when the sentinel holds no valid Base64. */
+function decodeHeaderValue(raw) {
+  const sentinel = /^=\?base64\?(.*)\?=$/.exec(raw);
+  if (!sentinel) return raw;
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(sentinel[1])) return null;
+  return Buffer.from(sentinel[1], 'base64').toString('utf8');
+}
+
+/**
+ * Methods whose `Mcp-Name` header mirrors a body field (2026-07-28 Streamable HTTP, Standard Request Headers).
+ * A Map, not an object literal: a method such as `constructor` must not find an inherited property.
+ */
+const NAME_SOURCE = new Map([
+  ['tools/call', 'name'],
+  ['resources/read', 'uri'],
+  ['prompts/get', 'name'],
+]);
+
+/**
+ * Handle one request of a stateless revision (2026-07-28). Returns the HTTP
+ * status with the body, or null for a notification. Error messages are fixed
+ * text. A caller value is echoed only back to the requester where the schema
+ * requires it (-32022 `data.requested`, truncated), and is never logged or
+ * stored (privacy invariant).
+ */
+export function handleModernRpc(message, headers, { tools, version, onToolCall }) {
+  const id = requestId(message);
+  if (!isObject(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
+    return { status: 400, body: rpcError(id, -32600, 'Invalid Request') };
+  }
+  const { method, params } = message;
+  // The revision defines no client notifications over HTTP and no header rules for them: accept and drop.
+  if (message.id === undefined) return null;
+  if (id === null) return { status: 400, body: rpcError(null, -32600, 'Invalid Request') };
+  const meta = isObject(params) ? params._meta : undefined;
+  if (!isObject(meta) || typeof meta[`${META}protocolVersion`] !== 'string' || !isObject(meta[`${META}clientCapabilities`])) {
+    return { status: 400, body: rpcError(id, -32602, 'Invalid params: _meta needs protocolVersion and clientCapabilities') };
+  }
+  const mismatch = (header) => ({ status: 400, body: rpcError(id, -32020, `Header mismatch: ${header} is missing or does not match the request body`) });
+  if (headers['mcp-method'] !== method) return mismatch('Mcp-Method');
+  const nameField = NAME_SOURCE.get(method);
+  if (nameField) {
+    const raw = headers['mcp-name'];
+    const decoded = typeof raw === 'string' ? decodeHeaderValue(raw) : null;
+    // A header that does not decode is a mismatch even when the body field is null as well.
+    if (decoded === null || decoded !== params[nameField]) return mismatch('Mcp-Name');
+  }
+  const complete = (result) => ({
+    status: 200,
+    body: rpcResult(id, { resultType: 'complete', ...result, _meta: { [`${META}serverInfo`]: { name: 'session-orchestrator', version } } }),
+  });
+  switch (method) {
+    case 'server/discover':
+      return complete({
+        supportedVersions: PROTOCOL_VERSIONS,
+        capabilities: { tools: {} },
+        instructions: INSTRUCTIONS,
+        ttlMs: CACHE_TTL_MS,
+        cacheScope: 'public',
+      });
+    case 'tools/list':
+      return complete({ tools: tools.list(), ttlMs: CACHE_TTL_MS, cacheScope: 'public' });
     case 'tools/call': {
-      const name = params?.name;
-      if (typeof name !== 'string') return rpcError(id, -32602, 'tools/call needs a tool name');
-      let result;
-      try {
-        result = tools.call(name, params.arguments);
-      } catch {
-        // Never echo the input or the error text: both can carry user content.
-        onToolCall?.(name, 'error');
-        return rpcResult(id, { content: [{ type: 'text', text: `The tool ${name} failed. Try again with simpler input.` }], isError: true });
-      }
-      if (result === null) return rpcError(id, -32602, `Unknown tool: ${name.slice(0, 80)}`);
-      onToolCall?.(name, result.isError ? 'tool_error' : 'ok');
-      return rpcResult(id, result);
+      const response = callTool(id, params, { tools, onToolCall });
+      return response.error ? { status: 200, body: response } : complete(response.result);
     }
     default:
-      return rpcError(id, -32601, `Method not found: ${method.slice(0, 80)}`);
+      // initialize and ping are removed in this revision; the spec wants 404 so a client can tell us from a legacy server.
+      // Fixed text: the method name is caller input and is never echoed.
+      return { status: 404, body: rpcError(id, -32601, 'Method not found') };
   }
 }
 
@@ -157,7 +263,27 @@ export function createServer({ config, corpus }) {
     maxTracked: config.maxTrackedIps,
     overflowLimit: config.overflowLimit,
   });
-  const stats = { started_at: new Date().toISOString(), http_status: {}, tool_calls: {} };
+  const stats = {
+    started_at: new Date().toISOString(),
+    http_status: {},
+    tool_calls: {},
+    origin: { policy: config.originPolicy, absent: 0, allowed: 0, rejected: 0 },
+  };
+  const allowedOrigins = new Set(config.allowedOrigins);
+  /** Spec MUST (DNS-rebinding defence): a present Origin must be one we know. Counts outcomes, never values. */
+  const originAllowed = (req) => {
+    const origin = req.headers.origin;
+    if (origin === undefined) {
+      stats.origin.absent++;
+      return true;
+    }
+    if (allowedOrigins.has(origin)) {
+      stats.origin.allowed++;
+      return true;
+    }
+    stats.origin.rejected++;
+    return config.originPolicy === 'report';
+  };
   const onToolCall = (name, outcome) => {
     const key = `${name}:${outcome}`;
     stats.tool_calls[key] = (stats.tool_calls[key] ?? 0) + 1;
@@ -187,6 +313,27 @@ export function createServer({ config, corpus }) {
     }
     const deps = { tools, version: corpus.version, onToolCall };
     if (Array.isArray(message)) return send(res, 400, rpcError(null, -32600, 'Batch requests are not supported; send one message per request'));
+    // The era is decided per request (2026-07-28 versioning): a stateless request names its revision in
+    // _meta and mirrors it in MCP-Protocol-Version; a legacy one carries at most the header (absent = 2025-03-26).
+    const headerVersion = req.headers['mcp-protocol-version'];
+    const meta = isObject(message) && isObject(message.params) ? message.params._meta : undefined;
+    const bodyVersion = isObject(meta) ? meta[`${META}protocolVersion`] : undefined;
+    if (bodyVersion !== undefined && bodyVersion !== headerVersion) {
+      return send(res, 400, rpcError(requestId(message), -32020, 'Header mismatch: MCP-Protocol-Version is missing or does not match the request body'));
+    }
+    const requested = bodyVersion ?? headerVersion;
+    if (requested !== undefined && !PROTOCOL_VERSIONS.includes(requested)) {
+      // Same `supported` list as server/discover, so a client can pick one and retry.
+      return send(res, 400, rpcError(requestId(message), -32022, 'Unsupported protocol version', { supported: PROTOCOL_VERSIONS, requested: String(requested).slice(0, 40) }));
+    }
+    // An initialize request without a stateless _meta selects legacy semantics whatever the header says
+    // (2026-07-28 versioning); handleRpc still answers only a legacy revision. With _meta it stays on the
+    // stateless path, which answers initialize with 404 so the client can tell the eras apart.
+    const legacyInitialize = bodyVersion === undefined && isObject(message) && message.method === 'initialize';
+    if (!legacyInitialize && MODERN_VERSIONS.includes(requested)) {
+      const modern = handleModernRpc(message, req.headers, deps);
+      return modern ? send(res, modern.status, modern.body) : send(res, 202, '');
+    }
     const response = handleRpc(message, deps);
     return response ? send(res, 200, response) : send(res, 202, '');
   }
@@ -201,6 +348,7 @@ export function createServer({ config, corpus }) {
     };
     const readOnly = req.method === 'GET' || req.method === 'HEAD';
     if (path === '/mcp') {
+      if (!originAllowed(req)) return send(res, 403, rpcError(null, -32000, 'Origin not allowed'));
       if (req.method === 'POST') {
         return void handleMcpPost(req, res).catch(() => send(res, 400, rpcError(null, -32600, 'Invalid Request')));
       }

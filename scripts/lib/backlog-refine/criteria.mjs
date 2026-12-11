@@ -282,8 +282,11 @@ function quantile(sorted, q) {
 const isEpic = (issue) =>
   issue.labels.has('epic') || issue.labels.has('type:epic') || EPIC_TITLE_RE.test(issue.title);
 
+const isReview = (issue) =>
+  issue.labels.has('status:review') || issue.labels.has('status:in-review');
+
 /**
- * Select the `status:review` issues whose related merge requests the caller
+ * Select the `status:review` or `status:in-review` issues whose related merge requests the caller
  * should look up. Over `max` → nothing is looked up and `capped` is true, so
  * both `status.review-*` checks report `not-measured` (reason `lookup-cap`).
  *
@@ -293,7 +296,7 @@ const isEpic = (issue) =>
 export function selectMrLookups({ open, max = 50 }) {
   const iids = (Array.isArray(open) ? open : [])
     .map(normalizeIssue)
-    .filter((i) => i && i.labels.has('status:review'))
+    .filter((i) => i && isReview(i))
     .map((i) => i.iid);
   const limit = typeof max === 'number' && Number.isFinite(max) ? max : 50;
   if (iids.length > limit) return { iids: [], capped: true };
@@ -421,7 +424,7 @@ export function evaluateBacklog({
 
   // ---- scopes ----------------------------------------------------------
   const ready = openIssues.filter((i) => i.labels.has('status:ready'));
-  const review = openIssues.filter((i) => i.labels.has('status:review'));
+  const review = openIssues.filter(isReview);
   const blocked = openIssues.filter((i) => i.labels.has('status:blocked'));
   const epicIssues = openIssues.filter(isEpic).sort((a, b) => a.iid - b.iid);
   const nonEpic = openIssues.filter((i) => !isEpic(i));

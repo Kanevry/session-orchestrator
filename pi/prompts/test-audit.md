@@ -9,4 +9,4 @@ Read `skills/test-audit/SKILL.md` under the Session Orchestrator package root gi
 
 Arguments: $@
 
-When the file references `$ARGUMENTS`, substitute the arguments above. Keep all Session Orchestrator platform fallbacks intact.
+When the file references the ARGUMENTS placeholder, substitute the arguments above. Keep all Session Orchestrator platform fallbacks intact.

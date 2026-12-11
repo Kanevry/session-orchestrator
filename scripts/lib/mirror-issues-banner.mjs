@@ -14,10 +14,18 @@
  * No new Session Config key by design. `resolveRepoSpec({ vcs:'github' })`
  * derives the `gh -R` spec straight from `git remote` (its `REMOTE_PREFERENCE`
  * tries the remote literally named `github` first, and its `WRONG_FAMILY_HOST`
- * guard discards a cross-family match). That makes the probe SELF-DISABLING: a
- * repo without a GitHub mirror resolves to `undefined` → `null` → no spawn, no
- * network call. A config key would be a second SSOT drifting against
- * `git remote`.
+ * guard discards a cross-family match). A repo without a GitHub remote
+ * resolves to `undefined` → `null` → no spawn, no network call. A config key
+ * would be a second SSOT drifting against `git remote`.
+ *
+ * That resolution alone is NOT self-disabling (#1128): its `origin` fallback
+ * and sole-remote fallback also hand back the PRIMARY remote, so a GitHub-only
+ * repo was reported as "Mirror" and a lone self-hosted GitLab `origin` was fed
+ * to `gh`. {@link isPrimaryRemote} therefore stays silent whenever the
+ * resolved remote is the primary one (same remote as `detectVcsFamily` picks)
+ * or GitHub is provably the primary family (Session Config `vcs: github` in a
+ * tie, or every remote is GitHub-family). A remote on an unclassified host next
+ * to a GitHub remote keeps the probe querying, as before #1128.
  *
  * Plain-JS — no Zod dependency. Never throws.
  *
@@ -34,7 +42,14 @@
  */
 
 import { promisify } from 'node:util';
-import { resolveRepoSpec as _resolveRepoSpec } from './vcs-repo-spec.mjs';
+import {
+  resolveRepoSpec as _resolveRepoSpec,
+  resolvePreferredRemote,
+  detectVcsFamily,
+  readConfiguredVcs,
+  listRemotes,
+  classifyRemoteFamily,
+} from './vcs-repo-spec.mjs';
 import { hookProgram } from './program-lookup.mjs';
 import { execFile as _execFile } from './native-command.mjs';
 
@@ -186,11 +201,46 @@ function formatMessage(repoSpec, issues) {
 }
 
 /**
+ * Is the remote this probe would query the repo's PRIMARY remote (#1128)?
+ *
+ * `true` when GitHub is provably the primary family — Session Config `vcs:`
+ * chose it in a GitLab/GitHub tie (see `detectVcsFamily`), or every remote is
+ * GitHub-family (a remote on an unclassified host may be a self-hosted
+ * primary, so it keeps the probe querying) — or when the GitHub-preferred
+ * remote is the very remote the primary detection names (sole remote,
+ * `origin` fallback). `false` when either side could not be measured, which
+ * keeps the pre-#1128 behaviour rather than inventing an all-clear.
+ *
+ * @param {string} repoRoot
+ * @param {Function|undefined} gitRun DI for tests; `undefined` = real git.
+ * @returns {Promise<boolean>}
+ */
+async function isPrimaryRemote(repoRoot, gitRun) {
+  const git = gitRun ? { gitRun } : {};
+  const configured = await readConfiguredVcs(repoRoot);
+  const primary = detectVcsFamily({ repoRoot, ...git, preferVcs: configured });
+  if (!primary.ok) return false;
+  if (primary.vcs === MIRROR_VCS) {
+    // A primary on a host without a family signal (`code.example.org`) is not
+    // classified, so GitHub can look like the only family while a self-hosted
+    // primary sits next to it (review of !646). GitHub counts as primary only
+    // when Session Config says so or EVERY remote is GitHub-family; otherwise
+    // the probe queries as before #1128 — a silent null would read as clean.
+    if (String(configured ?? '').trim().toLowerCase() === MIRROR_VCS) return true;
+    const listed = listRemotes({ repoRoot, ...git });
+    return listed.ok && listed.remotes.every((remote) => classifyRemoteFamily(remote)?.family === MIRROR_VCS);
+  }
+  const mirror = resolvePreferredRemote({ repoRoot, ...git, vcs: MIRROR_VCS });
+  return mirror.ok && mirror.name === primary.name;
+}
+
+/**
  * Check the GitHub mirror for open issues and produce a session-start banner.
  *
  * Return contract — three states, not two:
  *  - `null` when the mirror remote does not resolve (repo genuinely has no
- *    mirror; NO subprocess is spawned) or when the query SUCCEEDED and found
+ *    mirror; NO subprocess is spawned), when it resolves to the PRIMARY
+ *    remote (#1128, also no spawn), or when the query SUCCEEDED and found
  *    zero open issues (measured and clean).
  *  - `{ severity:'warn', message, count, repoSpec, issues }` when N > 0.
  *  - `{ severity:'warn', message, repoSpec, degraded }` when the query did not
@@ -202,7 +252,7 @@ function formatMessage(repoSpec, issues) {
  * Never throws.
  *
  * @param {{ repoRoot?: string, timeoutMs?: number, limit?: number }} [opts]
- * @param {{ execFile?: Function, resolveRepoSpec?: Function }} [deps] DI for tests only.
+ * @param {{ execFile?: Function, resolveRepoSpec?: Function, gitRun?: Function }} [deps] DI for tests only.
  * @returns {Promise<null | { severity: 'warn', message: string, repoSpec: string, count?: number, issues?: Array<{number:number,title:string}>, degraded?: string }>}
  */
 export async function checkMirrorIssues(opts = {}, deps = {}) {
@@ -210,7 +260,7 @@ export async function checkMirrorIssues(opts = {}, deps = {}) {
     const { repoRoot, timeoutMs = DEFAULT_TIMEOUT_MS, limit = DEFAULT_LIMIT } = opts ?? {};
     if (!repoRoot || typeof repoRoot !== 'string') return null;
 
-    const { execFile = execFileAsync, resolveRepoSpec = _resolveRepoSpec } = deps ?? {};
+    const { execFile = execFileAsync, resolveRepoSpec = _resolveRepoSpec, gitRun } = deps ?? {};
 
     // Step 1 — resolve the mirror spec from `git remote`. `undefined` here is
     // the self-disabling path: no mirror, no spawn, no network cost.
@@ -221,6 +271,9 @@ export async function checkMirrorIssues(opts = {}, deps = {}) {
       return null;
     }
     if (!repoSpec || typeof repoSpec !== 'string') return null;
+
+    // Step 1b — the primary tracker is never a mirror (#1128).
+    if (await isPrimaryRemote(repoRoot, gitRun)) return null;
 
     // Step 2 — query. Args array, never a shell string.
     let stdout;

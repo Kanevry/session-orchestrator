@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 import { die } from './lib/common.mjs';
 import { atomicWriteWithBackup } from './lib/io.mjs';
-import { spawnSync } from './lib/native-command.mjs';
+import { commandOnPath, spawnSync } from './lib/native-command.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const SCRIPT_DIR = path.dirname(__filename);
@@ -130,11 +130,12 @@ function isDirectory(filePath) {
   }
 }
 
+// POSIX keeps the `command -v` builtin (no external `which` needed); Windows
+// uses the shell-free locator, whose where.exe has an absolute path: a bare
+// `where` could resolve a copy in the working directory (#1743).
 function commandAvailable(command) {
-  const lookup = process.platform === 'win32'
-    ? spawnSync('where', [command], { stdio: 'ignore' })
-    : spawnSync('sh', ['-c', `command -v ${command}`], { stdio: 'ignore' });
-  return lookup.status === 0;
+  if (process.platform === 'win32') return commandOnPath(command);
+  return spawnSync('sh', ['-c', 'command -v "$1"', 'sh', command], { stdio: 'ignore' }).status === 0;
 }
 
 const settingsPath = globalMode

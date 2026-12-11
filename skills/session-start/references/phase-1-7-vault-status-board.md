@@ -4,14 +4,14 @@
 
 ## Phase 1.7: Vault Live-Status Board (#674)
 
-> Skip this phase silently when `vault-integration.enabled` is not `true` in Session Config. Use the same `jq -r` idiom Phase 2.7 uses (`echo "$CONFIG" | jq -r '."vault-integration".enabled // false'`). When the value is anything other than `true`, do nothing and proceed to Phase 2 — no banner, no warning.
+> Skip this phase silently when `vault-integration.enabled` is not `true` in Session Config. Use the same `jq -r` idiom Phase 2.7 uses (`echo "$CONFIG" | jq -r '."vault-integration".enabled // false' | tr -d '\r'`). When the value is anything other than `true`, do nothing and proceed to Phase 2 — no banner, no warning.
 
 When active, this phase marks THIS repo as live on the cross-repo vault board (`<vault-dir>/01-projects/_active-sessions.md`) so an operator scanning the vault can see, at a glance, which repos have a session in flight. Epic #673 / PRD §FA-1.
 
 ### Config check
 
 ```bash
-VAULT_ENABLED=$(echo "$CONFIG" | jq -r '."vault-integration".enabled // false')
+VAULT_ENABLED=$(echo "$CONFIG" | jq -r '."vault-integration".enabled // false' | tr -d '\r')
 if [ "$VAULT_ENABLED" != "true" ]; then
   exit 0  # silent no-op — vault integration disabled
 fi

@@ -78,7 +78,7 @@ The package manifest in `package.json` exposes:
 - `pi.skills`: `./skills`
 - `pi.prompts`: `./pi/prompts/*.md` generated from `commands/*.md` plus every skill whose `user-invocable` is `true` or absent (Claude Code's picker reading; `check-skills` requires the key to be stated)
 
-The extension adds the absolute Session Orchestrator package root to Pi’s system prompt so the model can resolve paths in commands and skills from any working directory. When they are unset, it also sets `CLAUDE_PLUGIN_ROOT` and `PI_PLUGIN_ROOT` to that root and `SO_PLATFORM=pi`; Pi's bash tool and every other child process of Pi inherit them, so a different coding agent started from that shell should set its own `SO_PLATFORM`.
+The extension adds the absolute Session Orchestrator package root to Pi’s system prompt so the model can resolve paths in commands and skills from any working directory. When they are unset, it also sets `CLAUDE_PLUGIN_ROOT` and `PI_PLUGIN_ROOT` to that root and `SO_PLATFORM=pi`; Pi's bash tool and every other child process of Pi inherit them, so a different coding agent started from that shell should set its own `SO_PLATFORM`. The same system-prompt section tells the model that a Session Orchestrator guard denial is final and must be reported, not retried another way.
 
 The extension uses `hooks/hooks-pi.json` and `scripts/lib/pi-hook-bridge.mjs` to translate Pi events into the existing hook stdin contract. Two gaps in that translation:
 

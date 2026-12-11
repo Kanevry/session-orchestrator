@@ -186,21 +186,6 @@ export function checkSessionConfig(configText, config) {
   };
 }
 
-function summarizeCheck(r) {
-  if (r.keys_found === 0) return 'No Session Config keys found in the text. A block is a list of top-level `key: value` lines under a `## Session Config` heading.';
-  const parts = [`${r.keys_found} top-level keys checked against Session Orchestrator ${r.plugin_version}.`];
-  for (const u of r.unknown_keys) {
-    parts.push(`Line ${u.line}: unknown key \`${u.key}\` has no effect${u.suggestion ? `; did you mean \`${u.suggestion}\`?` : '.'}`);
-  }
-  if (r.unknown_keys_omitted > 0) parts.push(`${r.unknown_keys_omitted} more unknown keys not listed.`);
-  for (const d of r.duplicate_keys) parts.push(`Key \`${d}\` appears more than once.`);
-  for (const l of r.unparsable_lines) parts.push(`Line ${l.line} cannot be parsed (${l.length} characters); expected \`key: value\`.`);
-  if (r.unparsable_lines_omitted > 0) parts.push(`${r.unparsable_lines_omitted} more unparsable lines not listed.`);
-  if (r.missing_starter_keys.length > 0) parts.push(`Not set, defaults apply: ${r.missing_starter_keys.join(', ')}.`);
-  if (r.ok) parts.push('No problems found.');
-  return parts.join('\n');
-}
-
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
 
 /** Build the tool list and the call dispatcher for one corpus. */
@@ -234,16 +219,16 @@ export function createTools(corpus) {
               required: ['id', 'title', 'url'],
             },
           },
+          // Present only on an empty result: tells the model where to look next.
+          hint: { type: 'string' },
         },
         required: ['results'],
       },
       annotations: { ...READ_ONLY },
       handler({ query, limit }) {
         const results = searchDocuments(corpus.documents, query, limit ?? 5);
-        const text = results.length
-          ? results.map((r, i) => `${i + 1}. ${r.title}\n   id: ${r.id}\n   ${r.url}\n   ${r.snippet}`).join('\n')
-          : `No documentation section matches "${query}". Try other words, or call list_skills.`;
-        return { structuredContent: { results }, text };
+        if (results.length) return { structuredContent: { results } };
+        return { structuredContent: { results, hint: 'No documentation section matches this query. Try other words, or call list_skills.' } };
       },
     },
     {
@@ -273,10 +258,7 @@ export function createTools(corpus) {
         const doc = byId.get(id);
         if (!doc) return { isError: true, text: `No section with id "${id}". Call search first and pass one of its ids.` };
         const { text, truncated } = clip(doc.text);
-        return {
-          structuredContent: { id: doc.id, title: doc.title, text, url: doc.url, metadata: { source: doc.source, plugin_version: corpus.version, truncated } },
-          text: `# ${doc.title}\n${doc.url}\n\n${text}`,
-        };
+        return { structuredContent: { id: doc.id, title: doc.title, text, url: doc.url, metadata: { source: doc.source, plugin_version: corpus.version, truncated } } };
       },
     },
     {
@@ -312,11 +294,7 @@ export function createTools(corpus) {
       },
       annotations: { ...READ_ONLY },
       handler({ query }) {
-        const skills = rankSkills(corpus.skills, query ?? '');
-        const text = skills.length
-          ? skills.map((s) => `- ${s.name}${s.user_invocable ? ` (/${s.name}${s.argument_hint ? ` ${s.argument_hint}` : ''})` : ''}: ${s.description}`).join('\n')
-          : `No skill matches "${query}".`;
-        return { structuredContent: { plugin_version: corpus.version, skills }, text };
+        return { structuredContent: { plugin_version: corpus.version, skills: rankSkills(corpus.skills, query ?? '') } };
       },
     },
     {
@@ -364,8 +342,7 @@ export function createTools(corpus) {
       },
       annotations: { ...READ_ONLY },
       handler({ config_text: configText }) {
-        const result = checkSessionConfig(configText, config);
-        return { structuredContent: result, text: summarizeCheck(result) };
+        return { structuredContent: checkSessionConfig(configText, config) };
       },
     },
     {
@@ -387,6 +364,8 @@ export function createTools(corpus) {
           notes: { type: 'string' },
           url: { type: 'string' },
           available_versions: { type: 'array', items: { type: 'string' } },
+          // Present only when the requested version is not available here: the full CHANGELOG covers older versions.
+          changelog_url: { type: 'string' },
         },
         required: ['latest_version', 'available_versions'],
       },
@@ -396,16 +375,11 @@ export function createTools(corpus) {
         const latest = available[0] ?? corpus.version;
         const release = version ? corpus.releases.find((r) => r.version === version) : corpus.releases[0];
         if (!release) {
-          return {
-            structuredContent: { latest_version: latest, available_versions: available },
-            text: `No release notes for ${version} here. Available: ${available.join(', ')}. Older versions: ${corpus.config.reference_url.replace(/docs\/.*$/, 'CHANGELOG.md')}`,
-          };
+          const changelogUrl = corpus.config.reference_url.replace(/docs\/.*$/, 'CHANGELOG.md');
+          return { structuredContent: { latest_version: latest, available_versions: available, changelog_url: changelogUrl } };
         }
         const { text } = clip(release.text);
-        return {
-          structuredContent: { latest_version: latest, version: release.version, date: release.date, notes: text, url: release.url, available_versions: available },
-          text: `Session Orchestrator ${release.version} (${release.date})${release.version === latest ? ', latest release' : `; latest is ${latest}`}\n${release.url}\n\n${text}`,
-        };
+        return { structuredContent: { latest_version: latest, version: release.version, date: release.date, notes: text, url: release.url, available_versions: available } };
       },
     },
   ];
@@ -426,7 +400,11 @@ export function createTools(corpus) {
       const problem = validateArgs(tool.inputSchema, args ?? {});
       if (problem) return { content: [{ type: 'text', text: `Invalid arguments for ${name}: ${problem}` }], isError: true };
       const { text, structuredContent, isError } = tool.handler(args ?? {});
-      return { content: [{ type: 'text', text }], ...(structuredContent ? { structuredContent } : {}), ...(isError ? { isError: true } : {}) };
+      // Spec SHOULD (2025-11-25) and OpenAI's search/fetch contract: the text block is the
+      // serialized structuredContent, so clients that read only `content` get the same data.
+      // Only a tool error without structured data keeps a prose text.
+      const content = [{ type: 'text', text: structuredContent ? JSON.stringify(structuredContent) : text }];
+      return { content, ...(structuredContent ? { structuredContent } : {}), ...(isError ? { isError: true } : {}) };
     },
   };
 }

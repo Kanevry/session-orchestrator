@@ -881,11 +881,17 @@ function safeRead(p) {
   }
 }
 
+/** File names that count as an env template. */
+const ENV_TEMPLATE_NAMES = ['.env.example', '.env.sample', '.env.template'];
+/** Source text that reads an environment variable. */
+const ENV_READ_RE = /process\.env\.\w|os\.environ|std::env::var|os\.Getenv/;
+
 /**
  * H5 — Env documentation presence (deliberately narrow; see module header).
  *
  * Reports ONLY the falsifiable case: code reads environment variables and no
- * `.env.example` exists anywhere. Does NOT attempt to name dead or missing
+ * template exists at the repo root nor in a tracked directory (e.g. an app
+ * root) whose own code reads env (#1128). Does NOT attempt to name dead or missing
  * variables — that requires resolving indirection (central schema modules,
  * injected config objects) and produced a 100% false-positive rate when
  * attempted naively during the diagnostic runs.
@@ -900,16 +906,29 @@ export function checkEnvDocumentation(repoRoot) {
   const files = tracked.split('\n').filter((f) => /\.(mjs|cjs|js|ts|tsx|py|go|rs)$/.test(f));
   if (files.length === 0) return null;
 
-  const hasExample = ['.env.example', '.env.sample', '.env.template'].some((n) =>
-    existsSync(join(repoRoot, n)),
-  );
+  const hasExample = ENV_TEMPLATE_NAMES.some((n) => existsSync(join(repoRoot, n)));
   if (hasExample) return null;
+
+  // Monorepos document config per app (`apps/<app>/.env.example`), #1128.
+  // Nested template directories come from the tracked list, so node_modules,
+  // .git and .claude/worktrees/ are never walked. A template counts only when
+  // code under its own directory reads env — a stray one in docs/ or fixtures/
+  // silences nothing. Ceiling: an untracked nested template is not seen
+  // (revisit if a consumer keeps app templates untracked).
+  const templateDirs = tracked
+    .split('\n')
+    .filter((f) => f.includes('/') && ENV_TEMPLATE_NAMES.includes(f.slice(f.lastIndexOf('/') + 1)))
+    .map((f) => f.slice(0, f.lastIndexOf('/') + 1));
+  if (templateDirs.length > 0) {
+    const covered = files.filter((f) => templateDirs.some((d) => f.startsWith(d)));
+    if (covered.slice(0, 400).some((f) => ENV_READ_RE.test(safeRead(join(repoRoot, f))))) return null;
+  }
 
   // Sample rather than read every file — one hit is enough to decide.
   let readsEnv = false;
   for (const f of files.slice(0, 400)) {
     const text = safeRead(join(repoRoot, f));
-    if (/process\.env\.\w|os\.environ|std::env::var|os\.Getenv/.test(text)) {
+    if (ENV_READ_RE.test(text)) {
       readsEnv = true;
       break;
     }
