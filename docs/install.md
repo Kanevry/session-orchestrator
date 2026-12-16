@@ -19,8 +19,8 @@ need it only when using the named feature. Install Node packages with npm; the
 committed lockfile is `package-lock.json`. Do not run `pnpm install` in this
 checkout. <!-- sources: package.json:26; scripts/check-package-manager.mjs:140-158,193-235 -->
 
-**Support tiers.** macOS and Linux are checked before every release. Windows is
-best effort: it runs, but there is no native acceptance path before each release;
+**Support tiers.** macOS and Linux are checked before every release. Windows gets
+less testing. It runs, but there is no native acceptance path before each release;
 bugs reported against it get fixed. The dated measurements below are evidence of
 what worked on the machines named, not a guarantee.
 
@@ -155,6 +155,32 @@ Open the run for your version and look for **Verify public npm install** to see 
 
 Select your version on npm to view its source commit and build workflow under Provenance when available. [npm package](https://www.npmjs.com/package/session-orchestrator)
 
+### Local marketplace for contributors
+
+Never register a checkout you work in. Claude Code copies the whole directory
+into its plugin cache, including ignored files such as `.env.local`. From the
+clone, prepare a separate, clean load worktree outside the repository.
+
+```bash
+git worktree add --detach /absolute/path/to/so-load HEAD
+cd /absolute/path/to/so-load
+npm ci --omit=dev --ignore-scripts
+claude plugin marketplace add /absolute/path/to/so-load
+claude plugin install session-orchestrator@kanevry
+```
+
+Keep local configuration and development work out of this tree. For a load
+worktree pinned to a release tag, see `scripts/load-worktree.mjs`.
+
+At session start, `runtime-readiness` checks the top level of this plugin's
+local Claude marketplace sources and all its Claude and Codex cache versions.
+It reports `.env*` names except `.env.example` and flags unreadable paths.
+An unchanged finding is repeated once a week per repository, a new file at once.
+It never reads environment file contents. Stop installing or updating from
+the affected source. Switch to a clean load worktree or the packed copy
+described below. Consult the owner before removing copies and rotate any
+affected values.
+
 ### Headless Claude Code (`claude -p`): two commands need the namespaced form
 
 `session` and `plan` are reserved terminal-only built-in names in non-interactive
@@ -239,7 +265,7 @@ From 5.21.0 on, the npm package also exposes the same check as a command, with
 the same options and exit codes: `npx session-orchestrator doctor`, or
 `session-orchestrator doctor` after a global install.
 
-Session start also runs a `runtime-readiness` banner probe (22 probes now). It
+Session start also runs a `runtime-readiness` banner probe (23 probes now). It
 warns at every start when the install the harness loaded lacks runtime
 dependencies, so a new version cache is re-checked automatically. It installs
 nothing.
@@ -252,6 +278,9 @@ throwaway profile. Rerun it after each release:
 ```bash
 node scripts/install-smoke.mjs --harness <claude|codex|codex-clone> --model <id> [--repair] [--json] [--out <file>]
 ```
+
+With a local `--source`, all three paths stop before installation or copying
+if the directory scan finds environment files or cannot finish.
 
 Credentials come only from `SMOKE_ANTHROPIC_BASE_URL` / `SMOKE_ANTHROPIC_API_KEY`
 (Claude Code) or `SMOKE_OPENAI_BASE_URL` / `SMOKE_OPENAI_API_KEY` (Codex), and
@@ -332,7 +361,7 @@ All four share the same skills, commands and scripts; only the hooks differ,
 because each coding tool fires different events. Codex edits files through
 `apply_patch`, which the scope guard does not read
 ([why](codex-setup.md#which-pretooluse-guards-run-on-codex--the-reason-corrected)).
-On Codex the agents use `gpt-6.2-sol`; change the `model` line in
+On Codex the agents use `gpt-6.3-astra`; change the `model` line in
 `.codex-plugin/agents/*.toml` if you have no access to it. Event-coverage
 limits: [Cursor](cursor-setup.md), [Pi](pi-setup.md).
 
@@ -358,14 +387,16 @@ into `~/.cache/session-orchestrator/plugin-package/` (`$XDG_CACHE_HOME` if set),
 updates the Claude Code marketplace and plugin from that packed copy, installs
 missing runtime dependencies in the plugin directory, and re-runs the Codex
 installer if the plugin is installed in Codex (it installs from the same packed
-copy). The marketplace must read the
-packed copy, never the clone: a directory marketplace on the working checkout
-copies every file of it into the plugin cache, `.env.local` included.
-The Claude step refuses while any `directory` marketplace reads the clone and
-prints the exact `claude plugin marketplace remove <name>` and
+copy). To update from this clone, register the packed copy.
+The Claude step refuses while any `directory` marketplace reads this clone.
+Even when run from another worktree, `update:local` refuses if the installed
+plugin's directory source outside the packed copy contains environment files
+or cannot be read. It scans subdirectories too, skipping `.git` and
+`node_modules`. If Claude Code's own marketplace list cannot be read, the step
+says so and goes on without this check. The refusal prints the exact `claude plugin marketplace remove <name>` and
 `claude plugin marketplace add ~/.cache/session-orchestrator/plugin-package`
-commands; a GitHub- or npm-sourced marketplace updates as before.
-`--dry-run` shows the commands first; old cache folders are never deleted,
+commands. GitHub and npm sources update as before.
+`--dry-run` shows the refusal too. Old cache folders are never deleted,
 because the running session still uses them until the restart. On Cursor and the Pi clone fallback, upgrade
 with `git pull` in your clone followed by the same install script you originally
 ran. Manage npm-installed Pi packages through Pi's package manager. For Codex,
@@ -416,6 +447,10 @@ to the npm registry to compare your installed version against the latest
 release. Successful results are cached for 24 hours per repo; failed checks can
 retry at the next session start. Set `SO_DISABLE_UPDATE_CHECK=1` (or
 `DO_NOT_TRACK=1`) to turn it off.
+
+### What stays behind on your machine
+
+- `~/.config/session-orchestrator/` (or `$XDG_CONFIG_HOME/session-orchestrator`, or `SO_CONFIG_HOME`): the per-machine list of running sessions (`sessions/`), saved telemetry consent (`telemetry.json`) and `owner.yaml` if you created one. Delete the folder by hand.
 
 ## Add-on: lead-session-orchestrator
 

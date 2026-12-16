@@ -14,6 +14,7 @@ import {
   extractCount,
   extractTestCounts,
   extractFailedTestFiles,
+  extractFailedTestCases,
   extractTimeoutOnlyFailedFiles,
   collectDebugArtifacts,
   commandKillFields,
@@ -403,14 +404,18 @@ if (failedDespitePass) {
 // of silence" the hook promises still holds; and the operator gets the failure
 // at the moment of the block instead of a second run to find it.
 if (failed) {
-  // Names FIRST, raw output after. Under the pre-push hook the raw block is
-  // hundreds of lines; the operator reads the top of it, and the one fact he
-  // needs to act (`npx vitest run <file>`) must not sit at the bottom.
+  // Show files and errors before the raw output. The reproduction hint
+  // uses npm exec --no so it never downloads a missing vitest (#2459).
   if (testStatus === 'fail' && failedTestFiles.length > 0) {
+    const cases = extractFailedTestCases(testResult.fullOutput ?? testResult.output, process.cwd(), Infinity);
+    const shown = cases.slice(0, 10);
     process.stderr.write(
       `\n──── failing test files (${failedTestFiles.length}) ────\n` +
         failedTestFiles.map((f) => `  ${f}\n`).join('') +
-        `  reproduce: npx vitest run ${failedTestFiles.join(' ')}\n`,
+        (shown.length ? '  failing cases:\n' : '') +
+        shown.map(({ header, error }) => `    ${header}\n` + (error ? `      ${error}\n` : '')).join('') +
+        (cases.length > shown.length ? `    … ${cases.length - shown.length} more in the raw output below\n` : '') +
+        `  reproduce: npm exec --no -- vitest run ${failedTestFiles.join(' ')}\n`,
     );
   }
   for (const [name, result, status] of [

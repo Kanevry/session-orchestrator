@@ -9,6 +9,7 @@ For each wave, define agents with:
   Task: [specific task description]
   Files: [exact file paths to read/modify]
   Acceptance: [what "done" looks like — measurable]
+  Wiring: [one line per piece: <piece> → <file> (anchor: <text>[; check: <command>]) — from session-plan Step 1 point 6; `none — <reason>` when the task adds nothing another part has to reach or a Wiring-Lock task wires it]
   Erwartung: [optional, one sentence — the result expected beforehand; omit the line when there is none]
   Tools needed: [Read, Write, Edit, Bash, Grep, Glob, etc.]
   Dependencies: [output from which prior role/agent]
@@ -18,6 +19,7 @@ For each wave, define agents with:
 ```
 
 - `Isolation: worktree` means the wave-executor will pass `isolation: "worktree"` to the Agent tool, giving each agent its own git worktree copy. Each wave's `isolation` (`worktree`/`none`) AND its paired `enforcement` (`strict`/`warn`/`off`) are computed per-wave from that wave's `agentCap` and the session type — the graduated rule (`resolveIsolation`/`resolveEnforcement`, issue #194: ≤2 agents → `none`, ≥5 agents → `worktree`, 3-4 agents → `none` for housekeeping else `worktree`, an explicit Session Config `isolation` value always wins) lives in `scripts/lib/wave-sizing.mjs`, not in `session-shape.mjs` itself — `session-shape.mjs` only calls it once per wave row and copies the two results onto that wave's record.
+- `Wiring` (#2466) names where each new piece gets connected, so the agent that builds it also connects it, or the Wiring-Lock agent does (`SKILL.md` Step 3.5 point 0). The file in each line must also be in `Files:` of exactly one agent of the session, or in the coordinator's `coordinator.json` record when the coordinator does the Wiring-Lock task itself (`SKILL.md` Step 3.5 point 0b). Readers: the wave-executor puts the lines into the agent prompt as part of the acceptance (`skills/wave-executor/SKILL.md` § Agent Prompt Best Practices). The integration check after each implementing wave greps each anchor (`skills/wave-executor/references/wave-loop-review.md`). session-end Phase 1.1 does the same before an item counts as done.
 - `Erwartung` (#1950) is the one-sentence expectation recorded BEFORE execution, distinct from `Acceptance` (the check): it is what the planner believes the result will be. session-end Phase 6 states the result against it under "Ergebnis gegen Erwartung"; a plan without it is valid.
 - `MaxTurns` is enforced via the agent prompt — wave-executor includes a turn limit instruction in each agent's prompt
 - `status` is the mission-status enum value for this wave-plan item (#340). Always `brainstormed` in the initial plan. Wave-executor updates it at gate transitions (validated → in-dev → testing → completed). Rollback to `brainstormed` is allowed from any state. The five values are listed in `SKILL.md` § Mission-Status Enum; nothing validates them mechanically — `setMissionStatus` writes the string it is given to both STATE.md surfaces on purpose, so keeping the value in-enum is the coordinator's job.

@@ -6,7 +6,7 @@ argument-hint: "[new|feature|retro]"
 tags: [planning, prd, requirements, research]
 model: inherit
 model-preference: opus
-model-preference-codex: gpt-6.2-astra
+model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-opus-4-6
 description: >
   Use this skill when performing structured project planning and PRD generation with three modes:
@@ -341,7 +341,7 @@ AskUserQuestion({
 
 When the user wants the work to run until its criteria pass, turn § 3 into an acceptance contract before the review gate, so one approval covers both (AUQ-001). In `/plan new` this waits until `mode-new.md` Phase 3 has created the repo.
 
-1. `node "${CLAUDE_PLUGIN_ROOT}/scripts/acceptance-contract.mjs" draft --id <slug> --from <prd-path>` writes `.orchestrator/acceptance/<slug>/v001.json`: one criterion per gherkin block (`<area>-<n>`) plus the built-in `GATES` (the project's full quality gate with its Session Config).
+1. `node "${CLAUDE_PLUGIN_ROOT}/scripts/acceptance-contract.mjs" draft --id <slug> --from <prd-path>` writes `.orchestrator/acceptance/<slug>/v001.json`: one criterion per gherkin block (`<area>-<n>`), one per § Wiring row (`wiring-<piece>`, #2467), plus the built-in `GATES` (the project's full quality gate with its Session Config). A wiring row starts as `required` with `check.argv` `grep -nF -e <anchor> -- <file>`, so `verify` and the `/goal` line also prove the wiring. A row without anchor, with a path outside the repo or with its own `check:` stays `unset`: give it `check.argv` by hand.
 2. Set each criterion to `required` or `optional`. A required one gets `check.argv` (runs without a shell; point it at the tests `/write-executable-plan` stubs from § 3.A) or `external: {"issue": "pending"}` for a row of § External Acceptance. Bound defaults to 20 turns / 60 minutes.
 3. `status --id <slug>` prints the `review` hash prefix and lists what still blocks approval; apart from pending issues, fix until it lists nothing.
 
@@ -425,6 +425,8 @@ The Epic issue's number is not known during § 5.5.1. Once Phase 6 creates it, s
 - **`/plan new`** — derive from PRD Section 4 (Solution & Scope). Each major scope item becomes a sub-issue. Group under an Epic named after the project.
 - **`/plan feature`** — derive from PRD Section 3 (Acceptance Criteria). Each Given/When/Then block becomes a sub-issue. Group under an Epic named after the feature.
 - **`/plan retro`** — derive from the improvement actions in the reflection phase. Each action becomes an issue (no Epic wrapper unless 5+ actions).
+
+**Wiring (all PRD modes).** Each row of the PRD's § Wiring goes into the body of the sub-issue that builds its piece, as a checklist line: `- [ ] Wiring: <piece> → <file> (anchor: <anchor>; reached by: <trigger>[; check: <command>])`. The `check:` part carries a row's own check when the PRD names one. Once § 6.4 has created the issues, write their numbers into the rows' Issue column in the same follow-up commit as the § 6.6 Epic backlink. A piece and its wiring are one deliverable: never create a separate "integrate" or "connect everything" issue at the end, because session-plan splits files across parallel agents and a registration file nobody owns is what stays unconnected. Pieces with no row get no issue.
 
 **External Acceptance (all PRD modes).** Each row of the PRD's § External Acceptance becomes its own issue, titled `[Abnahme] <criterion>`. Its body carries the owner, the not-before date, the pass condition, the fallback and the oracle command. The issue that implements the criterion links to it and must not close it, so "implemented" and "accepted" stay separate states. Measured basis: 68 of 85 closed `[Plan]` issues were closed the day they were filed, and the real-world acceptance stayed undone in all three back-tested PRDs.
 

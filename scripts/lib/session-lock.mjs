@@ -23,17 +23,10 @@
  *    their JSDoc for the fail-closed contract and factor-choice rationale.
  *
  * BARREL CONTRACT (#630 A1 barrel-preserving split):
- *   This module bundled THREE orthogonal lock protocols. Two of them — the
- *   STATE.md write-lock and the staging-fence commit-mutex — were moved into
- *   dedicated modules under `scripts/lib/locks/`. This file STAYS the canonical
- *   barrel: it keeps the session-lock CORE protocol AND re-exports every moved
- *   symbol, so the original 22-symbol import surface is preserved EXACTLY and
- *   all 17 importers keep working UNCHANGED. The moved modules import shared
- *   primitives from leaf modules (file-lock.mjs, locks/lock-body.mjs) and NEVER
- *   from this file, so the barrel ↔ protocol-module edge is one-directional
- *   (no import cycle).
- *     - STATE.md write-lock    → ./locks/state-md-lock.mjs
- *     - staging-fence mutex     → ./locks/staging-fence-lock.mjs
+ *   This module implements the session lock and re-exports the STATE.md
+ *   write-lock from ./locks/state-md-lock.mjs. That module imports shared
+ *   primitives from leaf modules to avoid a cycle. The staging mutex remains
+ *   part of the public API until 6.0.0.
  *
  * No external dependencies — Node 20+ stdlib only.
  */
@@ -42,6 +35,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { classifyMode } from './exclusivity-matrix.mjs';
 import { isLockShape, isValidLockTtlHours } from './session-lock-shape.mjs';
 import { isPidAliveOnHost, tryAcquireFileLock, releaseFileLock } from './file-lock.mjs';
@@ -57,9 +51,7 @@ import { isSafeSessionId } from './fleet-protocol.mjs';
 export { isPidAliveOnHost };
 
 // ---------------------------------------------------------------------------
-// Re-exports — STATE.md write-lock + staging-fence commit-mutex (#630 split).
-// These two protocols live in dedicated modules now; the barrel re-exports
-// their full public surface so importers of session-lock.mjs are unchanged.
+// Re-exports — STATE.md write-lock (#630 split).
 // ---------------------------------------------------------------------------
 
 export {
@@ -71,6 +63,7 @@ export {
   withStateMdLock,
 } from './locks/state-md-lock.mjs';
 
+// Staging mutex kept for consumers until 6.0.0 (#2480), unused in this repo.
 export {
   STAGING_FENCE_LOCK_PATH,
   DEFAULT_STAGING_FENCE_LOCK_TIMEOUT_MS,
@@ -113,9 +106,10 @@ export const LOCK_PATH = '.orchestrator/session.lock';
 export function mutatePrimaryLock(repoRoot, mutate, retryMs = 0) {
   const guardPath = `${lockPathFor(repoRoot)}.write`;
   try {
-    const deadline = Date.now() + retryMs;
-    // An attempt count also bounds reentrant contention when the wall clock
-    // is frozen or stepped backwards. No callback runs until we own .write.
+    // #2458: Use monotonic time for the deadline, wall time for lock age.
+    const deadline = performance.now() + retryMs;
+    // An attempt count independently bounds reentrant contention. No callback
+    // runs until we own .write.
     const attempts = Math.ceil(retryMs / PRIMARY_WRITE_POLL_MS) + 1;
     for (let attempt = 0; ; attempt += 1) {
       const guard = tryAcquireFileLock(guardPath, {
@@ -125,7 +119,7 @@ export function mutatePrimaryLock(repoRoot, mutate, retryMs = 0) {
       });
       if (guard.acquired) break;
       if (guard.reason === 'fs-error') return { ok: false, reason: 'fs-error', error: guard.error };
-      const remaining = deadline - Date.now();
+      const remaining = deadline - performance.now();
       if (remaining <= 0 || attempt + 1 >= attempts) return { ok: false, reason: 'busy' };
       sleepPrimaryWrite(Math.min(PRIMARY_WRITE_POLL_MS, remaining));
     }
@@ -192,11 +186,11 @@ export async function reportStaleAcquireGuard(repoRoot) {
 
 /** Same synchronous, CPU-cheap polling cadence as the underlying primitive. */
 function sleepPrimaryWrite(ms) {
-  const end = Date.now() + ms;
+  const end = performance.now() + ms;
   try {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   } catch {
-    while (Date.now() < end) { /* fallback for runtimes without Atomics.wait */ }
+    while (performance.now() < end) { /* fallback for runtimes without Atomics.wait */ }
   }
 }
 

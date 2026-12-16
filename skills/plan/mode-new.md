@@ -159,7 +159,7 @@ Agent({ subagent_type: "Explore", description: "Research success benchmarks",
    - **Section 1 (Executive Summary):** Synthesize core problem + audience + archetype into a concise project pitch.
    - **Section 2 (Problem & Context):** From Wave 1 Q3 + Q5 (core problem) answers. Include market research findings.
    - **Section 3 (Target Audience):** From Wave 1 Q3 + research agent output. Define 1-3 personas.
-   - **Section 4 (Solution & Scope):** From Wave 3 Q1 (appetite) + Wave 2 tech decisions. Explicit **In-Scope MVP** and **Out-of-Scope** lists. This section drives issue creation in Phase 4.
+   - **Section 4 (Solution & Scope):** From Wave 3 Q1 (appetite) + Wave 2 tech decisions. Explicit **In-Scope MVP** and **Out-of-Scope** lists, the **Walking Skeleton** (thinnest end-to-end path through the chosen archetype) and the **Wiring** table (one row per in-scope piece and the file that registers or reads it). This section drives issue creation in Phase 4.
    - **## User Stories (conditional):** Emit only when the User-Story-Schicht toggle ≠ "Nein"; one story per persona-goal (from Section 3 personas), each linking ≥1 acceptance criterion. Toggle = "Ja (Als/möchte/damit)" → classic Als/möchte/damit form. Toggle = "Ja (job-story)" → job-story form ("When [situation], I want [motivation], so I can [outcome]"). Omit the section entirely when toggle = "Nein" (byte-for-byte status quo).
    - **Section 5 (Success Criteria):** From Wave 3 Q2. SMART table format: Metric | Target | Method | Deadline.
    - **Section 6 (Technical Architecture):** From Wave 1 Q1 (archetype) + Wave 2 (tech stack, integrations). Include schema sketch if DB is involved.
@@ -316,6 +316,8 @@ Source: PRD Section 4 (Solution & Scope).
 
 - **Epic title:** project name + brief description.
 - **Sub-issues:** One per MVP feature/scope item from the In-Scope list. Each issue gets a clear title, description referencing the PRD, and acceptance criteria.
+- **Walking skeleton first:** the first sub-issue builds the § Walking Skeleton and blocks every other sub-issue. Later sub-issues are vertical slices that extend a path that already runs.
+- **Wiring:** each sub-issue carries the § Wiring rows of its pieces (`SKILL.md` § 6.1).
 
 ### Step 2: Auto-prioritize
 

@@ -243,6 +243,7 @@
  */
 
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -1742,14 +1743,15 @@ class GitBudgetExhausted extends Error {
  * `execFileSync` blocked past its timeout. Safe here — every call is read-only
  * plumbing that takes no index lock (§ PSA).
  *
- * @param {number} deadline — epoch ms
+ * @param {number} deadline — performance.now() ms (#2458)
  * @returns {{run: (args: string[], cwd: string, opts?: {maxBuffer?: number}) => string,
  *   exhausted: () => boolean}}
  */
 function makeGitRunner(deadline) {
   let exhausted = false;
   const run = (args, cwd, { maxBuffer } = {}) => {
-    const remaining = Math.floor(deadline - Date.now());
+    // #2458: monotonic, a wall-clock jump must not spend or stretch this budget.
+    const remaining = Math.floor(deadline - performance.now());
     if (remaining <= 0) {
       exhausted = true;
       throw new GitBudgetExhausted(args[0]);
@@ -1825,7 +1827,7 @@ function trackedFilesIn(root, git) {
  * @returns {string[]}
  */
 export function listTrackedFiles(cwd) {
-  const git = makeGitRunner(Date.now() + GIT_BUDGET_MS);
+  const git = makeGitRunner(performance.now() + GIT_BUDGET_MS);
   return trackedFilesIn(gitToplevel(cwd, git), git).files;
 }
 
@@ -2539,7 +2541,7 @@ async function main() {
   // ONE git deadline for this whole fire (`GIT_BUDGET_MS`). Worst case 7 spawns
   // against it: the toplevel below, up to 5 in `worktreeBaseFacts` (HEAD,
   // origin/HEAD, is-ancestor, shallow+FETCH_HEAD, rev-list) and `ls-files`.
-  const git = makeGitRunner(Date.now() + GIT_BUDGET_MS);
+  const git = makeGitRunner(performance.now() + GIT_BUDGET_MS);
   const cwdToplevel = gitToplevel(cwd, git);
   const sessionRoot = resolveSessionRoot(cwd, cwdToplevel);
 

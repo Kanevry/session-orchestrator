@@ -16,8 +16,8 @@
  * module directly.
  */
 
-import { parseStateMd, serializeStateMd } from './yaml-parser.mjs';
 import { existsSync } from 'node:fs';
+import { parseStateMd, serializeStateMd } from './yaml-parser.mjs';
 import { resolveStateMdWriteTarget, updateFrontmatterFields, warnForeignStateMd, writeStateMd } from './frontmatter-mutators.mjs';
 import { parseRecommendations } from './recommendations.mjs';
 import { OUTCOME_FIELDS } from '../state-md.mjs';
@@ -145,12 +145,16 @@ function dropSubsection(lines, heading) {
  * earlier archive body stays below the new recommendations block.
  *
  * @param {string} contents  STATE.md contents
+ * @param {object} [opts]
+ * @param {boolean} [opts.allowActive=false]  also rewrite an `active` plan (#2451).
+ *   The CLI sets it only after confirming the owner ended and archiving the plan.
  * @returns {{changed: boolean, contents: string, reason?: 'status-not-completed'|'unparseable'}}
  */
-export function resetStateMdToIdle(contents) {
+export function resetStateMdToIdle(contents, { allowActive = false } = {}) {
   const parsed = parseStateMd(contents);
   if (parsed === null) return { changed: false, contents, reason: 'unparseable' };
-  if (parsed.frontmatter.status !== 'completed') {
+  const { status } = parsed.frontmatter;
+  if (status !== 'completed' && !(allowActive && status === 'active')) {
     return { changed: false, contents, reason: 'status-not-completed' };
   }
 
@@ -213,12 +217,27 @@ export function resetStateMdToIdle(contents) {
  * A write the size-ceiling / frontmatter-safe guards refuse comes back as
  * `changed: false` with that guard's reason.
  *
+ * The CLI supplies `opts.releasePlan` (#2451) to reset a foreign `active` plan
+ * under `.claude/` only when its owner provably ended and a byte-identical
+ * copy exists. Reasons for leaving it in place include
+ * `owner-live`, `owner-unknown`, `plan-own`, `plan-legacy`, `plan-unprovable`,
+ * `plan-paused` (no-ops), `archive-failed`, `state-changed` (refusals). A
+ * `paused` plan waits for a user on purpose: an ended owner is its normal case,
+ * not a sign of a leftover, so only a person may drop it. `completedHandoff`
+ * skips `writeStateMd`'s coarser registry question (`foreign-state-md`), so
+ * `releasePlan` must prove the owner's end itself. The size and frontmatter
+ * guards apply, and a file in another platform's dir stays refused.
+ *
  * @param {string} repoRoot  absolute repository root (required)
  * @param {object} [opts]    passed through to `writeStateMd`
- * @returns {Promise<{changed: boolean, reason?: string, path: string}>}
+ * @param {(repoRoot: string, statePath: string, contents: string) =>
+ *   Promise<{contents?: string, reason?: string, owner?: object, archive?: string, sha256?: string}>} [opts.releasePlan]
+ *   Called under the lock for `active` and `paused` plans. Return rewritten contents
+ *   or a reason to skip the write. Other fields pass through to the result.
+ * @returns {Promise<{changed: boolean, reason?: string, path: string, owner?: object, archive?: string, sha256?: string}>}
  * @throws {Error} when repoRoot is missing
  */
-export async function resetStateMdToIdleOnDisk(repoRoot, opts = {}) {
+export async function resetStateMdToIdleOnDisk(repoRoot, { releasePlan, ...opts } = {}) {
   if (!repoRoot) {
     throw new Error(`resetStateMdToIdleOnDisk: repoRoot is required (got ${typeof repoRoot}).`);
   }
@@ -234,20 +253,29 @@ export async function resetStateMdToIdleOnDisk(repoRoot, opts = {}) {
     return { changed: false, reason: rejected ? 'foreign-state-md' : 'missing', path: statePath };
   }
   let reason;
+  let release = {};
   const result = await writeStateMd(
     repoRoot,
-    (contents) => {
+    async (contents) => {
       if (contents === '') {
         reason = 'missing';
         return null;
       }
       const reset = resetStateMdToIdle(contents);
+      const status = releasePlan ? parseStateMd(contents)?.frontmatter.status : null;
+      if (status === 'active' || status === 'paused') {
+        const { contents: released, reason: why, ...facts } = await releasePlan(repoRoot, statePath, contents);
+        reason = why;
+        release = facts;
+        return released ?? null;
+      }
       reason = reset.reason;
       return reset.changed ? reset.contents : null;
     },
-    writeOpts,
+    // Pinned for the release: the file that was judged is the file that is written.
+    releasePlan ? { ...writeOpts, statePath } : writeOpts,
   );
-  const out = { changed: result.written, path: result.path };
+  const out = { changed: result.written, path: result.path, ...release };
   const why = result.reason ?? reason;
   if (why !== undefined) out.reason = why;
   return out;

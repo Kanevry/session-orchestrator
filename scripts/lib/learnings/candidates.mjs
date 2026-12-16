@@ -47,12 +47,14 @@
  *
  * The independent #1021 fixture at `tests/fixtures/learnings/candidate-floor-gt/`
  * records the blind labels for 47 records frozen on **2026-11-30 @85e53632**.
- * At FLOOR 0.085 and K=8, recall is 23/28 consensus, 7/11 majority and 30/39
+ * At FLOOR 0.085 and K=8, recall is 24/28 consensus, 8/11 majority and 32/39
  * combined. The maximum best-endpoint ranks are 6, 3 and 6, respectively.
- * The pool contains 156/1,081 unordered pairs, including 34/73 minority pairs.
- * Of the positives, the pool recovers 5/11 involving a German entry and
+ * The pool contains 160/1,081 unordered pairs, including 33/73 minority pairs.
+ * Of the positives, the pool recovers 7/11 involving a German entry and
  * 25/28 involving only English entries. Before the language calibration
- * (Stage 2b, #2374) the same run gave 0/11 and 25/28 at 126/1,081 pairs.
+ * (Stage 2b, #2374) the same run gave 0/11 and 25/28 at 126/1,081 pairs;
+ * after it and before the full German stoplist (#2394, measured 2026-12-11)
+ * it gave 23/28, 7/11, 30/39, 5/11 German and 25/28 at 156/1,081 pairs.
  *
  * **Stage 0 — corpus prep (once per run).**
  *   1. Canonicalise producer dialects (`files` → `file_paths`) and type
@@ -364,8 +366,40 @@ export const STOPWORDS = /** @type {ReadonlySet<string>} */ (
     'yourselves',
     // German — mandatory half (see module header)
     'der', 'die', 'das', 'und', 'nicht', 'ist', 'ein', 'eine', 'einen', 'auf',
-    'mit', 'von', 'dem', 'den', 'für', 'fuer', 'wird', 'werden', 'sich', 'aber',
+    'mit', 'von', 'dem', 'den', 'fuer', 'wird', 'werden', 'sich', 'aber',
     'nur', 'noch', 'schon', 'beim', 'durch',
+    // German — the Snowball German stoplist (#2394,
+    // https://snowballstem.org/algorithms/german/stop.txt), every entry
+    // transliterated like the tokens (ä/ö/ü/ß → ae/oe/ue/ss) and kept when it
+    // has ≥3 chars and is not listed above. NOT tuned on a fixture
+    // (candidate-holdout-2 is the measuring corpus for #2375). Left out, as
+    // content words in this corpus: `bin` (`.bin`, `node_modules/.bin`), `man`
+    // (man page), `dir` (`state-dir`, `vault-dir`, `--prd-dir`).
+    'alle', 'allem', 'allen', 'aller', 'alles', 'als', 'also', 'ander',
+    'andere', 'anderem', 'anderen', 'anderer', 'anderes', 'anderm', 'andern',
+    'anderr', 'anders', 'auch', 'aus', 'bei', 'bis', 'bist', 'damit', 'dann',
+    'des', 'dass', 'derselbe', 'derselben', 'denselben', 'desselben',
+    'demselben', 'dieselbe', 'dieselben', 'dasselbe', 'dazu', 'dein', 'deine',
+    'deinem', 'deinen', 'deiner', 'deines', 'denn', 'derer', 'dessen', 'dich',
+    'dies', 'diese', 'diesem', 'diesen', 'dieser', 'dieses', 'doch', 'dort',
+    'einem', 'einer', 'eines', 'einig', 'einige', 'einigem', 'einigen',
+    'einiger', 'einiges', 'einmal', 'ihn', 'ihm', 'etwas', 'euer', 'eure',
+    'eurem', 'euren', 'eurer', 'eures', 'gegen', 'gewesen', 'hab', 'habe',
+    'haben', 'hat', 'hatte', 'hatten', 'hier', 'hin', 'hinter', 'ich', 'mich',
+    'mir', 'ihr', 'ihre', 'ihrem', 'ihren', 'ihrer', 'ihres', 'euch', 'indem',
+    'ins', 'jede', 'jedem', 'jeden', 'jeder', 'jedes', 'jene', 'jenem', 'jenen',
+    'jener', 'jenes', 'jetzt', 'kann', 'kein', 'keine', 'keinem', 'keinen',
+    'keiner', 'keines', 'koennen', 'koennte', 'machen', 'manche', 'manchem',
+    'manchen', 'mancher', 'manches', 'mein', 'meine', 'meinem', 'meinen',
+    'meiner', 'meines', 'muss', 'musste', 'nach', 'nichts', 'nun', 'oder',
+    'ohne', 'sehr', 'sein', 'seine', 'seinem', 'seinen', 'seiner', 'seines',
+    'selbst', 'sie', 'ihnen', 'sind', 'solche', 'solchem', 'solchen', 'solcher',
+    'solches', 'soll', 'sollte', 'sondern', 'sonst', 'ueber', 'uns', 'unse',
+    'unsem', 'unsen', 'unser', 'unses', 'unter', 'viel', 'vom', 'vor',
+    'waehrend', 'war', 'waren', 'warst', 'weg', 'weil', 'weiter', 'welche',
+    'welchem', 'welchen', 'welcher', 'welches', 'wenn', 'werde', 'wie',
+    'wieder', 'wir', 'wirst', 'wollen', 'wollte', 'wuerde', 'wuerden', 'zum',
+    'zur', 'zwar', 'zwischen',
   ])
 );
 

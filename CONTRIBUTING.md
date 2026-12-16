@@ -78,14 +78,21 @@ The user workflow is:
    node scripts/validate-plugin.mjs   # optional: structural plugin validation
    ```
 
-4. **Install as a local plugin** — run these slash commands inside a Claude Code session (not in your shell):
+4. **Install as a local plugin** — never register the clone you work in: Claude Code copies the whole directory into its plugin cache, ignored files such as `.env.local` included. Commit your change, then prepare a separate worktree in your shell:
+
+   ```bash
+   git worktree add --detach /absolute/path/to/so-load HEAD
+   cd /absolute/path/to/so-load && npm ci --omit=dev --ignore-scripts
+   ```
+
+   Run these slash commands inside a Claude Code session (not in your shell):
 
    ```text
-   /plugin marketplace add /absolute/path/to/your/clone
+   /plugin marketplace add /absolute/path/to/so-load
    /plugin install session-orchestrator@kanevry
    ```
 
-   Use the absolute path to your clone. After the install confirmation, reload Claude Code so the commands register.
+   After the install confirmation, reload Claude Code so the commands register. To test a later commit, run `git checkout --detach <commit>` in that worktree, then uninstall and install the plugin again and reload: the installed copy may stay at the old commit while the version number is unchanged.
 
    For Codex CLI, run `node scripts/codex-install.mjs`; it validates the tracked contract, drives the public marketplace/add/list commands, and leaves hook trust to a fresh task plus `/hooks`. Use `node scripts/cursor-install.mjs /path/to/project` for Cursor IDE and `node scripts/pi-install.mjs /path/to/project --settings-only` for Pi (setup guides under `docs/`).
 

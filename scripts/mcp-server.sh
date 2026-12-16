@@ -6,13 +6,13 @@ set -euo pipefail
 SO_ROOT="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 runner="$SO_ROOT/hooks/run-node.sh"
 # BV-004: run-node has no resolve-only mode. Probe once at startup and branch on
-# exit codes only: run-node.sh --fail-closed exits 2 when it finds no usable node
+# exit codes only: run-node.sh --require-node exits 2 when it finds no usable node
 # (none on PATH, or every candidate rejected by its path rules); the probe itself
 # exits 86 for a Node older than 24; anything else means the found Node failed to
 # start (for example a bad NODE_OPTIONS), and its own error output is shown.
 # Revisit when the resolver exposes a probe.
 fix="  Fix: install Node.js 24 or later and expose it on the client PATH as an absolute directory, or set SO_NODE_BIN to its absolute path, then restart the client."
-if probe_err=$(/bin/sh "$runner" --fail-closed -e 'process.exitCode = Number(process.versions.node.split(".")[0]) < 24 ? 86 : 0' 2>&1 >/dev/null); then
+if probe_err=$(/bin/sh "$runner" --require-node -e 'process.exitCode = Number(process.versions.node.split(".")[0]) < 24 ? 86 : 0' 2>&1 >/dev/null); then
   probe_rc=0
 else
   probe_rc=$?
@@ -33,4 +33,4 @@ case "$probe_rc" in
     while IFS= read -r line; do printf '  %s\n' "$line" >&2; done <<< "$probe_err"
     exit 1 ;;
 esac
-exec /bin/sh "$runner" --fail-closed "$SO_ROOT/scripts/mcp-server.mjs"
+exec /bin/sh "$runner" --require-node "$SO_ROOT/scripts/mcp-server.mjs"

@@ -10,7 +10,7 @@
 # EVERY tool call — loud, repetitive, and useless to the operator.
 #
 # Contract:
-#   sh run-node.sh [--fail-closed] <hook-script.mjs> [args...]
+#   sh run-node.sh [--fail-closed | --require-node] <hook-script.mjs> [args...]
 #   - Resolution order: $SO_NODE_BIN override > PATH > well-known install dirs
 #     ($SO_NODE_SEARCH_DIRS, colon-separated, overrides the built-in list) > nvm.
 #   - A relative SO_NODE_BIN, PATH entry, search-list entry or nvm directory is
@@ -28,16 +28,63 @@
 #     project). Revisit if a harness ever starts in HOME and enters repos.
 #   - Found:   exec's node — stdin/stdout/stderr and exit code pass through
 #              unchanged (PreToolUse exit-2 blocking still works).
+#   - Found with --fail-closed: runs node as a child instead (#2430). Exit 0
+#              and 2 pass through; any other status (Node exits 1 when the
+#              hook module or one of its imports fails to load) prints a
+#              diagnostic and exits 2, so the guard blocks as with no node.
 #   - Missing with --fail-closed: prints a diagnostic every time and exits 2.
+#   - --require-node: exits 2 like --fail-closed when no node is found, but
+#              execs a found node, so its status passes through unchanged. For
+#              launchers that are not guards and branch on the status
+#              (scripts/mcp-server.sh). The hook manifest grammars accept only
+#              --fail-closed, so a hook entry cannot carry it.
+#   - Every branch exports SO_HOOK_HARNESS_PID=$PPID, the process that started
+#              this shell: what node's own ppid is under exec. Readers that key
+#              on the harness process use it, because under --fail-closed this
+#              shell, not the harness, is node's parent.
 #   - Missing otherwise: prints ONE warning per rate-limit window (marker file in
 #              ${TMPDIR:-/tmp}, 6h TTL) and exits 0 so hooks degrade gracefully
 #              instead of spamming a shell error on every tool call.
 
 fail_closed=false
-if [ "${1-}" = "--fail-closed" ]; then
-  fail_closed=true
-  shift
-fi
+map_status=false
+case "${1-}" in
+  --fail-closed) fail_closed=true; map_status=true; shift ;;
+  --require-node) fail_closed=true; shift ;;
+esac
+
+# The harness process, for readers that key on it (guard-source-loader's banner
+# key). Set on every branch so an inherited value is never read stale.
+SO_HOOK_HARNESS_PID=$PPID
+export SO_HOOK_HARNESS_PID
+
+# Start the resolved node with the hook arguments. Without --fail-closed (also
+# with --require-node): exec, so status and signals are node's own. With --fail-closed (#2430): exec cannot
+# remap a status, and Claude Code reads a PreToolUse exit 1 as a non-blocking
+# error — a guard whose module does not load (half-updated checkout, renamed
+# import, syntax error) would let every call through. So node runs as a
+# foreground child (a background child would get /dev/null as stdin) and every
+# status other than 0 (allow) and 2 (block) becomes a block with a diagnostic.
+# None of the --fail-closed guards exits with another status on purpose: they
+# fail open with 0 on their own errors.
+# CEILING (BV-004): while node runs, this shell is the hook process. A harness
+# that ends a timed-out hook by signalling only that PID leaves node running
+# until its own stdin timeout. Revisit if a run shows a guard outliving its
+# hook timeout.
+run_hook() {
+  if [ "$map_status" != true ]; then
+    exec "$@"
+  fi
+  "$@"
+  hook_status=$?
+  case "$hook_status" in
+    0 | 2) exit "$hook_status" ;;
+  esac
+  hook_name=${2-}
+  hook_name=${hook_name##*/}
+  echo "session-orchestrator: guard hook ${hook_name:-?} exited $hook_status instead of 0 or 2 (it failed to load or crashed), so the tool call is blocked. Node's error is printed above. Every session on this host that loads this plugin checkout is blocked the same way, and no hook profile switch applies before the module loads. Fix it from a terminal outside the session: finish updating the plugin checkout (an interrupted pull or a renamed module is the usual cause), or run the hook script with node to see the error." >&2
+  exit 2
+}
 
 # 1. Explicit operator override wins — only as an absolute path. A relative
 #    value would resolve against the hook's cwd, the repo being worked on; it is
@@ -51,7 +98,7 @@ case "${SO_NODE_BIN:-}" in
   [A-Za-z]:/*) [ "${OS:-}" = Windows_NT ] && so_node_bin_abs=true ;;
 esac
 if [ "$so_node_bin_abs" = true ] && [ -x "${SO_NODE_BIN:-}" ]; then
-  exec "${SO_NODE_BIN:-}" "$@"
+  run_hook "${SO_NODE_BIN:-}" "$@"
 fi
 
 # 2. Check candidates before exec, including automatic fallback locations.
@@ -174,13 +221,13 @@ lookup_program() {
 }
 
 if lookup_program "${PATH-}" node; then
-  exec "$program" "$@"
+  run_hook "$program" "$@"
 fi
 
 # 3. Well-known install locations (Homebrew arm64/intel, system, volta, asdf).
 search_dirs="${SO_NODE_SEARCH_DIRS:-/opt/homebrew/bin:/usr/local/bin:/usr/bin:${VOLTA_HOME:-${HOME:-}/.volta}/bin:${HOME:-}/.asdf/shims:${HOME:-}/.local/bin}"
 if lookup_program "$search_dirs" node; then
-  exec "$program" "$@"
+  run_hook "$program" "$@"
 fi
 
 # Windows paths are checked separately to preserve spaces and drive-letter colons.
@@ -190,7 +237,7 @@ if [ "${SO_NODE_SEARCH_DIRS+x}" != x ]; then
     "${PROGRAMFILES:+$PROGRAMFILES/nodejs}" \
     "${LOCALAPPDATA:+$LOCALAPPDATA/Volta/bin}" "${NVM_SYMLINK:-}"; do
     if [ -n "$dir" ] && trusted_program "$dir/node"; then
-      exec "$dir/node" "$@"
+      run_hook "$dir/node" "$@"
     fi
   done
 fi
@@ -198,7 +245,7 @@ fi
 # 4. nvm keeps versioned dirs; glob order is lexical for this last resort.
 for cand in "${NVM_DIR:-${HOME:-}/.nvm}"/versions/node/*/bin/node; do
   if trusted_program "$cand"; then
-    exec "$cand" "$@"
+    run_hook "$cand" "$@"
   fi
 done
 

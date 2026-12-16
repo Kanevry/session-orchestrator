@@ -22,7 +22,8 @@ const isMain =
   argv[1] !== undefined &&
   canonicalPath(resolve(argv[1])) === canonicalPath(fileURLToPath(import.meta.url));
 
-const pluginRoot = argv[2] ? canonicalPath(resolve(argv[2])) : argv[2];
+const publicText = argv[2] === '--public-text';
+const pluginRoot = argv[2] && !publicText ? canonicalPath(resolve(argv[2])) : argv[2];
 const includeUntracked = argv.slice(3).includes('--include-untracked');
 // --public-export (#1631): the root is a curated public snapshot. Adds the path check against
 // the export policy and implies --require-owner-patterns (a public tree is never scanned blind).
@@ -40,6 +41,7 @@ if (isMain && packedIndex >= 0 && (!packedInventoryPath || packedInventoryPath.s
 }
 if (isMain && !pluginRoot) {
   console.error('Usage: check-owner-leakage.mjs <plugin-root> [--include-untracked] [--require-owner-patterns] [--require-confidential-names] [--public-export] [--packed-files <inventory.json>]  (exit 0 clean, 1 leak/guard/error, 2 not measured)');
+  console.error('       check-owner-leakage.mjs --public-text  (strict publishing scan on stdin)');
   process.exit(1);
 }
 
@@ -277,12 +279,23 @@ function literalRegex(values, flags = '', prefix = '', suffix = '') {
 function currentOwnerRules() {
   const state = inspectOwnerPatterns();
   if (compiledOwnerState === state) return compiledOwnerRules;
-  const policy = state.policy ?? Object.fromEntries(POLICY_KEYS.map((key) => [key, []]));
+  const rules = compileOwnerRules(state.policy);
+  const { policy } = rules;
+  compiledOwnerRules = {
+    ...state, ...rules,
+    CP6_INPROCESS_PATTERNS: rules.CP6_PATTERNS.filter((_, i) => !VAULT_CLEAR_SLUGS.has(policy.privateSlugs[i].toLowerCase())),
+    redactionPatterns: POLICY_KEYS.filter((key) => !key.startsWith('public')).flatMap((key) => policy[key].map((value) => literalRegex([value], 'i'))),
+  };
+  compiledOwnerState = state;
+  return compiledOwnerRules;
+}
+
+function compileOwnerRules(input = {}) {
+  const policy = Object.fromEntries(POLICY_KEYS.map((key) => [key, input[key] ?? []]));
   const insensitiveToken = (token) => [...token].map((c) => /[a-z]/i.test(c) ? '[' + c.toLowerCase() + c.toUpperCase() + ']' : escapeRegex(c)).join('');
   const prefix = policy.usernamePrefixes.map(insensitiveToken).join('|') || '(?!)';
-  compiledOwnerState = state;
-  compiledOwnerRules = {
-    ...state, policy,
+  return {
+    policy,
     CP1_CANON: new RegExp('/Users/(?:' + prefix + ')[a-z.]*(/|\\b)'),
     CP1_BARE: new RegExp('^(?:' + prefix + ')[a-z]*$'),
     SCANNER_REGEX_QUOTE_BLANK_G: new RegExp('(Users.)(?:' + prefix + ')(\\[)', 'g'),
@@ -293,12 +306,9 @@ function currentOwnerRules() {
     CP5_WITH_GOTZ: /DEFAULT_GITLAB_HOST/,
     CP5_EXPORT: /\bexport\b.*\bconst\b.*\bDEFAULT_GITLAB_HOST\b/,
     CP6_PATTERNS: policy.privateSlugs.map((slug) => literalRegex([slug], 'i', '\\b', '\\b')),
-    CP6_INPROCESS_PATTERNS: policy.privateSlugs.filter((slug) => !VAULT_CLEAR_SLUGS.has(slug.toLowerCase())).map((slug) => literalRegex([slug], 'i', '\\b', '\\b')),
     CP7: literalRegex(policy.privateDomains), CP7_G: literalRegex(policy.privateDomains, 'g'),
     CP10_PATTERNS: policy.personalNames.map((name) => literalRegex([name], '', '(?:~|/Users/[^/]+|/home/[^/]+)/Projects/', '(\\/|\\b)')),
-    redactionPatterns: POLICY_KEYS.filter((key) => !key.startsWith('public')).flatMap((key) => policy[key].map((value) => literalRegex([value], 'i'))),
   };
-  return compiledOwnerRules;
 }
 function getPackedFiles() {
   // npm's JSON inventory is bounded; filenames alone never constitute a content scan.
@@ -400,9 +410,13 @@ const CP8 = /(?:\b10(?:\.\d{1,3}){3}|\b192\.168(?:\.\d{1,3}){2}|\b172\.(?:1[6-9]
 const CP8_ALLOWLIST = new Set(['tests/scripts/export-hw-learnings.test.mjs']);
 
 export function matchOwnerPath(line) {
-  const { CP1_CANON, SCANNER_REGEX_QUOTE_BLANK_G } = currentOwnerRules();
-  const residue = canonicalizeLine(line).replace(SCANNER_REGEX_QUOTE_BLANK_G, '$1__REGEXQUOTE__$2');
-  return CP1_CANON.test(residue) ? 'CP1 (personal home path — canonicalized)' : null;
+  return matchCanonicalOwnerPath(canonicalizeLine(line), currentOwnerRules()) ? `CP1 (${HOME_PATH_LABEL})` : null;
+}
+
+const HOME_PATH_LABEL = 'personal home path — canonicalized';
+function matchCanonicalOwnerPath(canon, { CP1_CANON, SCANNER_REGEX_QUOTE_BLANK_G }) {
+  const residue = canon.replace(SCANNER_REGEX_QUOTE_BLANK_G, '$1__REGEXQUOTE__$2');
+  return CP1_CANON.test(residue);
 }
 
 const CP10_ALLOWLIST = new Set([
@@ -669,8 +683,7 @@ function walkDir(dir, acc = []) {
   return acc;
 }
 
-function isAllowlisted(relPath, line) {
-  const {policy, CP7_G} = currentOwnerRules();
+function isAllowlisted(relPath, line, { policy, CP7_G }) {
   const norm = relPath.replace(/\\/g, '/');
   // Only published attribution files permit public URLs; email contacts work everywhere.
   const urlsAllowed = new Set(['README.md', '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', '.codex-plugin/plugin.json', '.cursor-plugin/plugin.json', 'site/index.html', 'site/de/index.html', 'site/impressum/index.html', 'site/datenschutz/index.html']).has(norm);
@@ -725,6 +738,32 @@ function fail(msg) {
   failed++;
 }
 
+// The synchronous exporter pipes the body here before commit-tree. Resolve
+// both host policies afresh, with the same requirements as --public-export.
+async function runPublicTextScan() {
+  const text = readFileSync(0, 'utf8');
+  if (!text) {
+    process.exitCode = 1;
+    return;
+  }
+  const owner = inspectOwnerPatterns();
+  const cp11 = await getConfidentialNamePatterns({ required: true });
+  if (cp11.inertWarn) console.error(`WARN: ${cp11.inertWarn}`);
+  if (owner.status !== 'ok' || cp11.disabledReason) {
+    console.log(owner.status !== 'ok' ? 'CP1 disabled' : 'CP11 disabled');
+    process.exitCode = 1;
+    return;
+  }
+  const result = scanText(text, { ownerPolicy: owner.policy, confidentialPatterns: cp11.patterns });
+  if (result.ok) {
+    console.log('OK');
+    return;
+  }
+  const { cp, line } = result.findings[0];
+  console.log(`${cp} line ${line}`);
+  process.exitCode = 1;
+}
+
 async function runScan() {
 console.log('--- Check 11: owner-privacy leakage ---');
 
@@ -740,7 +779,7 @@ if (owner.status !== 'ok') {
   console.error(`WARN owner-patterns: ${owner.status} (${owner.reason ?? 'source-unavailable'}); host-specific rules unavailable`);
   if (owner.status !== 'missing' || requireOwnerPatterns) fail('<scan-wide> — CP1 (guard disabled): owner patterns unavailable');
 }
-const { CP2, CP3, CP4, CP5_WITH_GOTZ, CP5_EXPORT, CP6_PATTERNS, CP7, CP3_G, CP7_G, CP10_PATTERNS, policy } = currentOwnerRules();
+const rules = currentOwnerRules();
 const allFiles = packedInventoryPath ? getPackedFiles() : getTrackedFiles();
 const textFiles = packedInventoryPath ? allFiles : allFiles.filter(isTextFile);
 
@@ -813,70 +852,9 @@ for (const filePath of scanFiles) {
   }
 
   const relPath = relative(pluginRoot, filePath).replace(/\\/g, '/');
-  const lines = content.split('\n');
-
-  lines.forEach((line, idx) => {
-    const lineNum = idx + 1;
-
-    const canon = canonicalizeLine(line);
-
-    const ownerPathHit = matchOwnerPath(line);
-    if (ownerPathHit) {
-      violations.push({ relPath, lineNum, pattern: ownerPathHit, lineContent: line.trim() });
-    }
-
-    if (CP2.test(line) || CP2.test(canon)) {
-      violations.push({ relPath, lineNum, pattern: 'CP2 (private host)', lineContent: line.trim() });
-    }
-
-    const cp3Decoded = countMatches(CP3_G, canon) > countMatches(CP3_G, line);
-    if (CP3.test(line) || cp3Decoded) {
-      if (cp3Decoded || !isAllowlisted(relPath, line)) {
-        violations.push({ relPath, lineNum, pattern: 'CP3 (private events host)', lineContent: line.trim() });
-      }
-    }
-
-    if (CP4.test(line)) {
-      violations.push({ relPath, lineNum, pattern: 'CP4 (private scope/ scope)', lineContent: line.trim() });
-    }
-
-    if (CP5_WITH_GOTZ.test(line) && policy.privateDomains.some((token) => line.includes(token.split('.')[0]))) {
-      violations.push({ relPath, lineNum, pattern: 'CP5 (DEFAULT_GITLAB_HOST on owner line)', lineContent: line.trim() });
-    } else if (CP5_EXPORT.test(line)) {
-      violations.push({ relPath, lineNum, pattern: 'CP5 (DEFAULT_GITLAB_HOST exported const)', lineContent: line.trim() });
-    }
-
-    for (let i = 0; i < CP6_PATTERNS.length; i++) {
-      if (CP6_PATTERNS[i].test(line)) {
-        violations.push({ relPath, lineNum, pattern: 'CP6 (private slug)', lineContent: line.trim() });
-        break; // one violation per line per slug is enough
-      }
-    }
-
-    const cp7Decoded = countMatches(CP7_G, canon) > countMatches(CP7_G, line);
-    if (CP7.test(line) || cp7Decoded) {
-      if (cp7Decoded || !isAllowlisted(relPath, line)) {
-        violations.push({ relPath, lineNum, pattern: 'CP7 (private domain catch-all)', lineContent: line.trim() });
-      }
-    }
-
-    if ((CP8.test(line) || CP8.test(canon)) && (packedInventoryPath || !CP8_ALLOWLIST.has(relPath))) {
-      violations.push({ relPath, lineNum, pattern: 'CP8 (RFC1918 private IP)', lineContent: line.trim() });
-    }
-
-    if (packedInventoryPath || !CP10_ALLOWLIST.has(relPath)) {
-      for (const re of CP10_PATTERNS) {
-        if (re.test(line)) {
-          violations.push({ relPath, lineNum, pattern: 'CP10 (~/Projects/<name>/ personal segment)', lineContent: line.trim() });
-          break;
-        }
-      }
-    }
-
-    if (cp11Patterns.length > 0 && cp11Patterns.some((re) => re.test(line))) {
-      violations.push({ relPath, lineNum, pattern: 'CP11 (confidential name)', lineContent: line.trim() });
-    }
-  });
+  for (const finding of scanLines(content, rules, cp11Patterns, relPath, !!packedInventoryPath)) {
+    violations.push({ relPath, ...finding });
+  }
 }
 
 if (violations.length === 0) {
@@ -887,14 +865,95 @@ if (violations.length === 0) {
   }
 } else {
   for (const v of violations) {
-    // Violation content is omitted: canonical detection may hide reversible spellings.
-    fail(`${safeDiagnosticPath(v.relPath, cp11Patterns)}:${v.lineNum} — ${v.pattern}: [REDACTED]`);
+    fail(`${safeDiagnosticPath(v.relPath, cp11Patterns)}:${v.line} — ${v.cp} (${v.label}): [REDACTED]`);
   }
 }
 
 console.log('');
 console.log(`Results: ${passed} passed, ${failed} failed (${scanFiles.length} scanned files)`);
 process.exit(failed === 0 ? 0 : 1);
+}
+
+/**
+ * Pure content scan. The caller supplies the host policy and CP11 patterns.
+ * No filename exemptions or input fragments enter the result.
+ * @param {string} text
+ * @param {{ ownerPolicy?: object, confidentialPatterns?: RegExp[] }} [opts]
+ * @returns {{ ok: boolean, findings: { cp: string, line: number }[] }}
+ */
+export function scanText(text, { ownerPolicy, confidentialPatterns = [] } = {}) {
+  const rules = compileOwnerRules(ownerPolicy);
+  const patterns = confidentialPatterns.map((re) => new RegExp(re.source, re.flags.replace(/[gy]/g, '')));
+  const findings = scanLines(text, rules, patterns).map(({ cp, line }) => ({ cp, line }));
+  return { ok: findings.length === 0, findings };
+}
+
+// Keep only static rule labels and line numbers. Even a different rule on the
+// same line as a CP11 hit must never carry a confidential name into diagnostics.
+function scanLines(content, rules, cp11Patterns, relPath = '', packed = false) {
+  const { CP2, CP3, CP4, CP5_WITH_GOTZ, CP5_EXPORT, CP6_PATTERNS, CP7, CP3_G, CP7_G, CP10_PATTERNS, policy } = rules;
+  const findings = [];
+  const lines = content.split('\n');
+
+  lines.forEach((line, idx) => {
+    const report = (cp, label) => findings.push({ line: idx + 1, cp, label });
+    const canon = canonicalizeLine(line);
+
+    if (matchCanonicalOwnerPath(canon, rules)) report('CP1', HOME_PATH_LABEL);
+
+    if (CP2.test(line) || CP2.test(canon)) {
+      report('CP2', 'private host');
+    }
+
+    const cp3Decoded = countMatches(CP3_G, canon) > countMatches(CP3_G, line);
+    if (CP3.test(line) || cp3Decoded) {
+      if (cp3Decoded || !isAllowlisted(relPath, line, rules)) {
+        report('CP3', 'private events host');
+      }
+    }
+
+    if (CP4.test(line)) {
+      report('CP4', 'private scope/ scope');
+    }
+
+    if (CP5_WITH_GOTZ.test(line) && policy.privateDomains.some((token) => line.includes(token.split('.')[0]))) {
+      report('CP5', 'DEFAULT_GITLAB_HOST on owner line');
+    } else if (CP5_EXPORT.test(line)) {
+      report('CP5', 'DEFAULT_GITLAB_HOST exported const');
+    }
+
+    for (let i = 0; i < CP6_PATTERNS.length; i++) {
+      if (CP6_PATTERNS[i].test(line)) {
+        report('CP6', 'private slug');
+        break; // one violation per line per slug is enough
+      }
+    }
+
+    const cp7Decoded = countMatches(CP7_G, canon) > countMatches(CP7_G, line);
+    if (CP7.test(line) || cp7Decoded) {
+      if (cp7Decoded || !isAllowlisted(relPath, line, rules)) {
+        report('CP7', 'private domain catch-all');
+      }
+    }
+
+    if ((CP8.test(line) || CP8.test(canon)) && (packed || !CP8_ALLOWLIST.has(relPath))) {
+      report('CP8', 'RFC1918 private IP');
+    }
+
+    if (packed || !CP10_ALLOWLIST.has(relPath)) {
+      for (const re of CP10_PATTERNS) {
+        if (re.test(line)) {
+          report('CP10', '~/Projects/<name>/ personal segment');
+          break;
+        }
+      }
+    }
+
+    if (cp11Patterns.length > 0 && cp11Patterns.some((re) => re.test(line))) {
+      report('CP11', 'confidential name');
+    }
+  });
+  return findings;
 }
 
 export function isOwnerLeakySegment(value) {
@@ -908,7 +967,8 @@ export function isOwnerLeakySegment(value) {
 }
 
 if (isMain) {
-  runScan().catch((err) => {
+  const scan = publicText ? runPublicTextScan : runScan;
+  scan().catch((err) => {
     console.error('check-owner-leakage failed:', (['ENOENT','EACCES','EPERM','ELOOP','ENOTDIR','EISDIR'].includes(err?.code) ? err.code : ['unsafe-inventory','invalid-inventory','inventory-too-large','invalid-inventory-entry'].includes(err?.message) ? err.message : 'scan-error'));
     process.exit(1);
   });

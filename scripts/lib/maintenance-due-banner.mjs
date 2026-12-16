@@ -87,7 +87,7 @@ import {
   daysUntilGeneratedRuleExpiry,
   listMachineGeneratedRules,
 } from './instruction-budget-guard.mjs';
-import { planRuleExpirySweep } from './reconcile/rule-expiry-sweep.mjs';
+import { MANIFEST_KEEP_REASONS, planRuleExpirySweep } from './reconcile/rule-expiry-sweep.mjs';
 import { resolveTarget } from './backlog-refine/fetch.mjs';
 import { BACKLOG_REFINE_EVENT } from './backlog-refine/event.mjs';
 import {
@@ -400,11 +400,14 @@ function isClaudePlatform(platform) {
  * learnings store is host-local and untracked, so a host whose store lacks the
  * ids (measured 2026-10-19 on the M5: 6 records, 0 of 77 rule ids) was told to
  * run a command that sweeps nothing. A failing plan (unreadable store) yields
- * an empty set, i.e. the pre-existing recommendation.
+ * an empty map, i.e. the pre-existing recommendation.
+ *
+ * A file the distribution manifest holds (#2445) is never swept on ANY host:
+ * the sweep keeps it whole, so recommending the command would be a no-op too.
  *
  * @param {string} repoRoot
  * @param {number} now epoch ms
- * @returns {Promise<Set<string>>} rule file names
+ * @returns {Promise<Map<string, 'unresolved'|'manifest'|'manifest-unreadable'>>} rule file name → why it stays
  */
 async function unsweepableRuleFiles(repoRoot, now) {
   try {
@@ -412,18 +415,18 @@ async function unsweepableRuleFiles(repoRoot, now) {
       repoRoot,
       now: new Date(now + GENERATED_RULE_EXPIRY_HORIZON_DAYS * 86_400_000).toISOString(),
     });
-    return new Set(
-      plan.plans
-        .filter(
-          (p) =>
-            p.action === 'keep' &&
-            p.substantivePairs > 0 &&
-            p.unresolvedPairIds.length === p.substantivePairs,
-        )
-        .map((p) => p.file),
-    );
+    const stuck = new Map();
+    for (const p of plan.plans) {
+      if (p.action !== 'keep') continue;
+      if (p.reason === 'distribution-manifest-unreadable') stuck.set(p.file, 'manifest-unreadable');
+      else if (MANIFEST_KEEP_REASONS.includes(p.reason)) stuck.set(p.file, 'manifest');
+      else if (p.substantivePairs > 0 && p.unresolvedPairIds.length === p.substantivePairs) {
+        stuck.set(p.file, 'unresolved');
+      }
+    }
+    return stuck;
   } catch {
-    return new Set();
+    return new Map();
   }
 }
 
@@ -585,7 +588,9 @@ export async function computeMaintenanceDue(opts = {}) {
         // only which files expired has to rediscover that the command exists.
         const unsweepable = await unsweepableRuleFiles(repoRoot, now);
         const sweepable = expiring.filter((r) => !unsweepable.has(r.file));
-        const stuck = expiring.filter((r) => unsweepable.has(r.file));
+        const stuck = expiring.filter((r) => unsweepable.get(r.file) === 'unresolved');
+        const held = expiring.filter((r) => unsweepable.get(r.file) === 'manifest');
+        const blocked = expiring.filter((r) => unsweepable.get(r.file) === 'manifest-unreadable');
         const parts = [];
         if (sweepable.length > 0) {
           parts.push(
@@ -601,6 +606,20 @@ export async function computeMaintenanceDue(opts = {}) {
             `${stuck.map((r) => `${r.file} ${r.expiresAt}`).join(', ')} → not sweepable on this host ` +
               '(none of their learning ids are in .orchestrator/metrics/learnings.jsonl), ' +
               'sweep on the host that holds them',
+          );
+        }
+        if (held.length > 0) {
+          // #2445: templates/archetypes.json lists these files, so the sweep
+          // keeps them on every host; only a manifest change removes them.
+          parts.push(
+            `${held.map((r) => `${r.file} ${r.expiresAt}`).join(', ')} → listed in templates/archetypes.json, ` +
+              'the sweep keeps them; remove or renew them through the manifest',
+          );
+        }
+        if (blocked.length > 0) {
+          parts.push(
+            `${blocked.map((r) => `${r.file} ${r.expiresAt}`).join(', ')} → templates/archetypes.json is unreadable, ` +
+              'the sweep deletes nothing until it parses',
           );
         }
         markDue('generated-rules-expiring', parts.join('; '));

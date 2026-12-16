@@ -36,6 +36,11 @@ const EXECUTABLE_FORMS = [
   ['from', new RegExp(String.raw`\bfrom\s+(['"])(${IMPORT_PATH})\1`, 'dg')],
   ['import', new RegExp(String.raw`\bimport\s+(['"])(${IMPORT_PATH})\1`, 'dg')],
 ];
+// Bootstrap passes PLUGIN_ROOT to inline Node scripts. Its template literal
+// needs a real file even when a bundled probe imports the same module (#2453).
+const OUTPUT_FORMS = [...EXECUTABLE_FORMS,
+  ['pathToFileURL', new RegExp(String.raw`\bpathToFileURL\(\s*\x60(\$\{process\.env\.PLUGIN_ROOT\}/${ENTRY_PATH})\x60`, 'dg')],
+];
 const MAX_TEXT_BYTES = 256 * 1024;
 
 function* manifestCommands(node) {
@@ -62,9 +67,9 @@ function lineAt(body, index) {
 
 // BV-004: recognition follows literal syntax. Hook output and token placeholders
 // are handled in wave 3 of #2299.
-export function instructionReferences(body) {
+export function instructionReferences(body, patterns = OUTPUT_FORMS) {
   const forms = new Map();
-  for (const [form, pattern] of EXECUTABLE_FORMS) {
+  for (const [form, pattern] of patterns) {
     for (const match of body.matchAll(pattern)) {
       const specifier = match.at(-1);
       const tail = specifier.match(ENTRY_REFERENCE)[0];
@@ -75,9 +80,24 @@ export function instructionReferences(body) {
   return forms;
 }
 
-function scanInstructions(file, body, entries, proseOnly, relativeImports) {
-  const forms = instructionReferences(body);
-  for (const ref of forms.values()) entries.add(ref.path);
+function scanInstructions(file, body, entries, { proseOnly, relativeImports, bundledSkills, hookPaths }) {
+  const forms = instructionReferences(body, bundledSkills ? OUTPUT_FORMS : EXECUTABLE_FORMS);
+  // Skip only the import declaration at this offset. The same file can also
+  // load that path at run time, and export-from has the same textual form.
+  const imports = new Set();
+  if (bundledSkills?.has(file)) {
+    for (const node of parseProgram(body, file).body) {
+      if (node.type !== 'ImportDeclaration' || !/^\.\.?\//.test(node.source.value)) continue;
+      const path = posix.join(posix.dirname(file), node.source.value);
+      if (!path.startsWith('scripts/') || hookPaths.has(path)) continue;
+      const offset = node.source.value.search(ENTRY_REFERENCE);
+      if (offset >= 0) imports.add(node.source.start + 1 + offset);
+    }
+  }
+  for (const [index, { form, path }] of forms) {
+    if (form === 'from' && imports.has(index)) continue;
+    entries.add(path);
+  }
   for (const match of body.matchAll(ENTRY_REFERENCE)) {
     if (!forms.has(match.index)) {
       proseOnly.push({ file, line: lineAt(body, match.index), path: match[1] });
@@ -97,15 +117,18 @@ function literalSpecifier(node) {
   return null;
 }
 
-function moduleSpecifiers(body, file) {
-  const { program } = parse(body, {
+function parseProgram(body, file) {
+  return parse(body, {
     sourceType: 'unambiguous',
     sourceFilename: file,
     createImportExpressions: true,
     attachComment: false,
-  });
+  }).program;
+}
+
+function moduleSpecifiers(body, file) {
   const specifiers = new Set();
-  const pending = [program];
+  const pending = [parseProgram(body, file)];
   while (pending.length) {
     const node = pending.pop();
     if (node.type.endsWith('Declaration') || node.type === 'ImportExpression') {
@@ -131,14 +154,8 @@ const IMPORT_KINDS = { ImportDeclaration: 'import', ExportAllDeclaration: 'expor
  * @returns {{ specifier: string, kind: string }[]}
  */
 export function bareImports(body, file) {
-  const { program } = parse(body, {
-    sourceType: 'unambiguous',
-    sourceFilename: file,
-    createImportExpressions: true,
-    attachComment: false,
-  });
   const found = [];
-  const pending = [program];
+  const pending = [parseProgram(body, file)];
   while (pending.length) {
     const node = pending.pop();
     let kind = IMPORT_KINDS[node.type];
@@ -201,8 +218,12 @@ function countFiles(entries, manifests, instructionFiles) {
   return { a: unchanged.size, b: merged.size };
 }
 
-/** Measure the tracked working tree, using the filesystem for a non-Git fixture. */
-export function censusClaudeFull(root) {
+/**
+ * Measure the tracked working tree, using the filesystem for a non-Git fixture.
+ * @param {string} root
+ * @param {{ bundledSkills?: Set<string> }} [options] Only the directory build supplies its skill entry paths.
+ */
+export function censusClaudeFull(root, { bundledSkills } = {}) {
   const repoRoot = resolve(root);
   const files = new Set(listRepoFiles(repoRoot).map((file) => relative(repoRoot, file).split(sep).join('/')));
   const contents = new Map();
@@ -217,9 +238,18 @@ export function censusClaudeFull(root) {
     INSTRUCTION_FILE.test(file) && !/(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json)$/.test(file));
   const proseOnly = [];
   const relativeImports = [];
+  // Preserve existing entries named directly by hooks, including literal
+  // import() calls that the runtime asset scan leaves to esbuild.
+  const hookPaths = new Set();
+  if (bundledSkills?.size) {
+    for (const file of files) {
+      if (!file.startsWith('hooks/') || !/\.(?:[cm]?js|sh)$/.test(file)) continue;
+      for (const [, path] of read(file).toString('utf8').matchAll(ENTRY_REFERENCE)) hookPaths.add(posix.normalize(path));
+    }
+  }
   for (const file of instructionFiles) {
     if (!/\.(?:md|mjs|cjs|js|sh)$/.test(file)) continue;
-    scanInstructions(file, read(file).toString('utf8'), bySource[file.split('/')[0]], proseOnly, relativeImports);
+    scanInstructions(file, read(file).toString('utf8'), bySource[file.split('/')[0]], { proseOnly, relativeImports, bundledSkills, hookPaths });
   }
   const candidates = new Set(Object.values(manifestSources).flat());
   for (const paths of Object.values(bySource)) {

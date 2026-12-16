@@ -230,6 +230,10 @@ export function classifyTargetSize({ width, height } = {}) {
  *
  * An associated label within 8 CSS px can enlarge a checkbox or radio target
  * when hit testing finds a contiguous square that activates that control.
+ * Hit testing cannot see below the fold; there the square counts by geometry
+ * alone (#2464), for labels and for pseudo hit areas alike. An overlay or an
+ * interactive descendant that takes the click goes unseen there; a host that
+ * clips its overflow still cuts its pseudo boxes.
  *
  * The covered/off-screen/1×1 trio excludes only `select`/`input` targets
  * themselves (for a label it decides whether its control is the target) on
@@ -380,11 +384,14 @@ export const TARGET_SIZE_EVAL = `(() => {
     return false;
   };
 
+  // Left, above and right of the viewport count as hidden; below the bottom
+  // edge is scroll content (as for labels and selects, #2382/#2386), so the
+  // bounds do not stop at innerHeight (#2464).
   const visibleBounds = (boxes) => ({
     left: Math.max(0, Math.min(...boxes.map(b => b.left))),
     top: Math.max(0, Math.min(...boxes.map(b => b.top))),
     right: Math.min(innerWidth, Math.max(...boxes.map(b => b.right))),
-    bottom: Math.min(innerHeight, Math.max(...boxes.map(b => b.bottom))),
+    bottom: Math.max(...boxes.map(b => b.bottom)),
   });
 
   const reachableSquare = (boxes, owners, { left, top, right, bottom }, limit) => {
@@ -394,12 +401,21 @@ export const TARGET_SIZE_EVAL = `(() => {
     const row = new Uint8Array(Math.max(0, Math.floor(right - left)) + 1);
     let best = 0;
     for (let y = top; y + 1 <= bottom; y++) {
+      // BV-004: elementFromPoint only answers inside the viewport, so a cell
+      // at or below the bottom edge counts by geometry alone (#2464). Below the
+      // fold, a label or pseudo box under an overlay, or one whose click an
+      // interactive descendant takes, is therefore still credited (overflow
+      // clipping is checked geometrically in pseudoSquareSize). Each row costs
+      // one pass over the union width, so a very tall union below the fold
+      // costs time in proportion to its height. Revisit when a run misses a
+      // covered target below the fold or a target-size eval gets slow.
+      const inView = y + 0.5 < innerHeight;
       let diagonal = 0;
       for (let i = 1; i < row.length; i++) {
         const x = left + i - 1;
         const above = row[i];
         const inside = boxes.some(b => x >= b.left && x + 1 <= b.right && y >= b.top && y + 1 <= b.bottom);
-        row[i] = inside && hitOwner(x + 0.5, y + 0.5, owners) ? 1 + Math.min(diagonal, above, row[i - 1]) : 0;
+        row[i] = inside && (!inView || hitOwner(x + 0.5, y + 0.5, owners)) ? 1 + Math.min(diagonal, above, row[i - 1]) : 0;
         diagonal = above;
         best = Math.max(best, row[i]);
         if (best === limit) return best;
@@ -437,13 +453,23 @@ export const TARGET_SIZE_EVAL = `(() => {
   };
   /**
    * A reachable 24 px square near the target centre sets exempt.hit_area.
-   * The 44 px check searches the full visible union of host and pseudo boxes.
+   * The 44 px check searches the full union of host and pseudo boxes, cut at the
+   * left, top and right viewport edges and, if the host clips, at its padding box.
    * If only the 24 px check passes, target-size-target remains a finding.
    */
   const pseudoSquareSize = (el, rect) => {
     const host = getComputedStyle(el);
     if (!['relative', 'absolute', 'fixed', 'sticky'].includes(host.position)) return 0;
     const boxes = [rect];
+    const padLeft = rect.left + px(host.borderLeftWidth);
+    const padRight = rect.right - px(host.borderRightWidth);
+    const padTop = rect.top + px(host.borderTopWidth);
+    const padBottom = rect.bottom - px(host.borderBottomWidth);
+    // A host that clips its overflow cuts the pseudo at its padding box. This
+    // is geometry, so it also holds below the fold, where no hit test runs (#2464).
+    const clips = (axis) => (axis || host.overflow || 'visible') !== 'visible';
+    const clipX = clips(host.overflowX);
+    const clipY = clips(host.overflowY);
     for (const name of ['::before', '::after']) {
       const ps = getComputedStyle(el, name);
       if (!ps.content || ps.content === 'none' || ps.content === 'normal' ||
@@ -451,12 +477,14 @@ export const TARGET_SIZE_EVAL = `(() => {
           ps.pointerEvents === 'none' || ps.transform !== 'none') continue;
       const extra = (a, b, c, d) => ps.boxSizing === 'border-box' ? 0 :
         px(ps[a]) + px(ps[b]) + px(ps[c]) + px(ps[d]);
-      const [left, right] = pseudoAxis(rect.left + px(host.borderLeftWidth), rect.right - px(host.borderRightWidth),
+      let [left, right] = pseudoAxis(padLeft, padRight,
         px(ps.left) + px(ps.marginLeft), px(ps.right) + px(ps.marginRight),
         px(ps.width) + extra('paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'));
-      const [top, bottom] = pseudoAxis(rect.top + px(host.borderTopWidth), rect.bottom - px(host.borderBottomWidth),
+      let [top, bottom] = pseudoAxis(padTop, padBottom,
         px(ps.top) + px(ps.marginTop), px(ps.bottom) + px(ps.marginBottom),
         px(ps.height) + extra('paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'));
+      if (clipX) { left = Math.max(left, padLeft); right = Math.min(right, padRight); }
+      if (clipY) { top = Math.max(top, padTop); bottom = Math.min(bottom, padBottom); }
       if (right > left && bottom > top) boxes.push({ left, top, right, bottom });
     }
     if (boxes.length === 1) return 0;

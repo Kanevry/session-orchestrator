@@ -4,10 +4,12 @@
  * CLAUDE.md (or AGENTS.md on Codex CLI) "Critical Gotchas"
  * + .claude/rules/parallel-sessions.md.
  *
- * The `SO_WAVE_AGENT` env-var is set to '1' by the wave-executor
- * harness when dispatching subagents. Agents check this guard before
- * calling memory.propose() — coordinator-thread invocations must NOT
- * succeed (use /evolve instead). See #548 A4.
+ * The `SO_WAVE_AGENT` env-var is set to '1' by the dispatched wave
+ * agent itself, as a prefix on the memory-propose call, following the
+ * Memory Proposal block the wave-executor puts into its prompt
+ * (skills/wave-executor/SKILL.md). No process sets it (#2479). The CLI
+ * checks this guard before memory.propose() — coordinator-thread
+ * invocations must NOT succeed (use /evolve instead). See #548 A4.
  *
  * Strict equality semantics (=== '1') are intentional: leading
  * whitespace, trailing newline, '01', 'true', '0', undefined, and

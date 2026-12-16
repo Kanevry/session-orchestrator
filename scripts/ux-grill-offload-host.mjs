@@ -30,6 +30,7 @@ import { commandOnPath, execFile as execFileCb, spawn } from './lib/native-comma
 import { existsSync, readFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -128,8 +129,9 @@ async function runToEnd(argv, cwd, timeout) {
 async function waitForServer(url, child, spawnError) {
   // Only ever probes the loopback server this job started (same check as the manifest).
   if (!isLoopbackUrl(url)) throw new OffloadGrillError('base-url-not-loopback', 'base-url must be loopback');
-  const deadline = Date.now() + READY_TIMEOUT_MS;
-  while (Date.now() < deadline) {
+  // #2463 A: monotonic, a wall-clock jump must not end or stretch the wait.
+  const deadline = performance.now() + READY_TIMEOUT_MS;
+  while (performance.now() < deadline) {
     if (spawnError.error) {
       throw new OffloadGrillError('server-spawn-failed', `start command could not run: ${spawnError.error.code ?? spawnError.error.message}`);
     }

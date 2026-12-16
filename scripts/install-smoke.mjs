@@ -48,6 +48,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { spawnNativeSync } from './lib/native-command.mjs';
+import { envCopyRisk } from './lib/runtime-readiness.mjs';
 import { codexInstallRoot } from './runtime-readiness.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -492,10 +493,6 @@ function parseJson(text) {
   }
 }
 
-function isLocalDir(source) {
-  return existsSync(source);
-}
-
 function pickPath(entry) {
   if (!entry || typeof entry !== 'object') return null;
   for (const k of ['installPath', 'installedPath', 'path', 'root']) if (typeof entry[k] === 'string') return entry[k];
@@ -515,9 +512,8 @@ function makeRecorder(steps, log) {
 
 function installClaude(ctx) {
   const { opts, env, root, record } = ctx;
-  let source = opts.source;
-  if (isLocalDir(source)) source = path.resolve(source);
-  else if (opts.ref !== 'main') source = `https://github.com/${source}.git#${opts.ref}`;
+  let source = ctx.localSource ?? opts.source;
+  if (!ctx.localSource && opts.ref !== 'main') source = `https://github.com/${source}.git#${opts.ref}`;
   let r = run('claude', ['plugin', 'marketplace', 'add', source], { cwd: root, env, timeoutMs: INSTALL_TIMEOUT_MS });
   if (r.rc !== 0) return record('marketplace-add', 'failed', r, failDetail(r)) && false;
   record('marketplace-add', 'ok', r, source);
@@ -534,9 +530,8 @@ function installClaude(ctx) {
 
 function installCodex(ctx) {
   const { opts, env, root, record } = ctx;
-  const local = isLocalDir(opts.source);
-  const args = ['plugin', 'marketplace', 'add', local ? path.resolve(opts.source) : opts.source];
-  if (!local) args.push('--ref', opts.ref);
+  const args = ['plugin', 'marketplace', 'add', ctx.localSource ?? opts.source];
+  if (!ctx.localSource) args.push('--ref', opts.ref);
   let r = run('codex', args, { cwd: root, env, timeoutMs: INSTALL_TIMEOUT_MS });
   if (r.rc !== 0) return record('marketplace-add', 'failed', r, failDetail(r)) && false;
   record('marketplace-add', 'ok', r, args.slice(3).join(' '));
@@ -552,9 +547,9 @@ function installCodexClone(ctx) {
   const { opts, env, root, record } = ctx;
   const dir = path.join(root, 'clone');
   let r;
-  if (isLocalDir(opts.source)) {
+  if (ctx.localSource) {
     const started = Date.now();
-    const src = path.resolve(opts.source);
+    const src = ctx.localSource;
     cpSync(src, dir, { recursive: true, filter: (p) => !/[\\/](node_modules|\.git)$/.test(p) });
     r = { rc: 0, ms: Date.now() - started };
     record('clone', 'ok', r, `copied ${src}`);
@@ -1048,7 +1043,12 @@ export function runSmoke(opts, { env: parentEnv = process.env, log = () => {} } 
         codexConfigToml({ model: opts.model, baseUrl: credentials.baseUrl, wireApi: credentials.wireApi }));
     }
     const installers = { claude: installClaude, codex: installCodex, 'codex-clone': installCodexClone };
-    if (toolVersion(ctx) && installers[opts.harness](ctx)) {
+    // All three installers must use the same local source we inspected.
+    ctx.localSource = path.isAbsolute(opts.source) || existsSync(opts.source) ? path.resolve(opts.source) : null;
+    const risk = ctx.localSource && envCopyRisk(ctx.localSource);
+    if (risk) {
+      ctx.record('source-check', 'failed', null, risk);
+    } else if (toolVersion(ctx) && installers[opts.harness](ctx)) {
       readiness(ctx);
       if (scratch(ctx)) {
         modelPhase(ctx, skipReason);

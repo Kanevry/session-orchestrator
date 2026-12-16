@@ -15,6 +15,7 @@
  *   GIT_INDEX_FILE=<tmp> read-tree <source>^{tree}
  *   → update-index --force-remove (paths matched by the SAME matcher the leakage
  *     checker uses, so the two can never disagree on what "not exported" means)
+ *   → hash-object and update-index --cacheinfo for the public CHANGELOG.md
  *   → write-tree → commit-tree -p <verified github main> (trailer `Source-Commit: <sha>`)
  *   → update-ref refs/heads/github-export <new> <old-or-zero>   (compare-and-swap)
  *
@@ -42,6 +43,7 @@ import {
 import { scanSkillScriptPaths } from './validate/check-skill-script-paths.mjs';
 import { checkSkillLinks } from './validate/check-skill-links.mjs';
 import { spawnSync } from './native-command.mjs';
+import { publicChangelog, unreleasedHeadings } from './public-changelog.mjs';
 
 export const EXPORT_REF = 'refs/heads/github-export';
 export const MIRROR_REMOTE = 'github';
@@ -49,6 +51,7 @@ export const MIRROR_REF = 'refs/remotes/github/main';
 export const SOURCE_COMMIT_TRAILER = 'Source-Commit';
 
 const LEAKAGE_SCRIPT = fileURLToPath(new URL('./validate/check-owner-leakage.mjs', import.meta.url));
+const CHANGELOG = 'CHANGELOG.md';
 const PARSE_CONFIG_SCRIPT = fileURLToPath(new URL('../parse-config.mjs', import.meta.url));
 const MIRROR_VALUES = ['none', 'github', 'curated'];
 
@@ -354,8 +357,8 @@ export function readSourcePolicy(git, sourceSha) {
 /**
  * Write the curated snapshot TREE of a source commit: the source tree minus every path
  * the policy does not export (excluded, or outside the `include` allow-list), via a temp index (`read-tree` → `update-index --force-remove` →
- * `write-tree`). Writes loose tree objects only — no commit, no ref; the real index is
- * untouched. The written tree is post-checked independently of the removal step.
+ * `write-tree`). Only the root CHANGELOG gets a replacement blob. No commit, ref
+ * or real index is touched. The written tree is checked independently of removal.
  * Shared by `buildGithubExport` and the snapshot probe (#1712), so the tree the probe
  * tests is by construction the tree the export publishes.
  * @param {{ git: GitRunner, sourceSha: string, excludes: string[], includes: string[]|null }} opts `includes` required (null = deny-only)
@@ -380,6 +383,26 @@ export function writeSnapshotTree({ git, sourceSha, excludes, includes }) {
       const rm = git(['update-index', '--force-remove', '-z', '--stdin'], { env, input: removed.join('\0') + '\0' });
       if (rm.status !== 0) return fail('removing excluded paths from the temp index failed');
     }
+    if (all.includes(CHANGELOG) && !removed.includes(CHANGELOG)) {
+      // Read the committed blob, never a dirty worktree or a symlink target.
+      const entry = git(['ls-files', '--stage', '--', CHANGELOG], { env });
+      const mode = /^(100644|100755) /.exec(entry.stdout)?.[1];
+      if (entry.status !== 0 || !mode) return fail('CHANGELOG.md is not a regular file');
+      const blob = git(['cat-file', 'blob', `${sourceSha}:${CHANGELOG}`]);
+      if (blob.status !== 0) return fail('source CHANGELOG.md unreadable');
+      let input;
+      try {
+        input = publicChangelog(blob.stdout);
+      } catch {
+        return fail('could not rewrite CHANGELOG.md');
+      }
+      if (input !== blob.stdout) {
+        const hash = git(['hash-object', '-w', '--stdin'], { env, input });
+        if (hash.status !== 0) return fail('writing the public CHANGELOG.md blob failed');
+        const update = git(['update-index', '--cacheinfo', mode, hash.stdout.trim(), CHANGELOG], { env });
+        if (update.status !== 0) return fail('replacing CHANGELOG.md in the temp index failed');
+      }
+    }
     const wt = git(['write-tree'], { env });
     if (wt.status !== 0) return fail('write-tree failed');
     tree = wt.stdout.trim();
@@ -391,6 +414,52 @@ export function writeSnapshotTree({ git, sourceSha, excludes, includes }) {
   const survivors = listTree(git, tree).filter((p) => isPublicExportExcluded(p, excludes, includes));
   if (survivors.length > 0) return fail(`${survivors.length} non-exported path(s) survived in the snapshot tree`);
   return { ok: true, tree, sourceFiles, removed };
+}
+
+/**
+ * Read the new titles from the curated blob so an excluded changelog can never
+ * supply public text. The comparison base is the last published SOURCE commit,
+ * even when its mirror predates the reference rewrite.
+ * @param {GitRunner} git @param {string} tree @param {string|null} parentSource
+ */
+function snapshotBody(git, tree, parentSource) {
+  const current = git(['cat-file', 'blob', `${tree}:${CHANGELOG}`]);
+  if (current.status !== 0) return '';
+  const headings = unreleasedHeadings(current.stdout);
+  if (!headings.length) return '';
+  const previous = parentSource && git(['cat-file', 'blob', `${parentSource}:${CHANGELOG}`]);
+  const seen = new Set(previous?.status === 0 ? unreleasedHeadings(publicChangelog(previous.stdout)) : []);
+  const added = headings.filter((heading) => !seen.has(heading));
+  const lines = added.slice(0, 8).map((heading) => `- ${heading}`);
+  if (added.length > 8) lines.push(`- and ${added.length - 8} more (see CHANGELOG.md)`);
+  return lines.join('\n');
+}
+
+/**
+ * Scan exactly what commit-tree will receive, including the overflow line.
+ * The scanner resolves CP11 asynchronously, so the synchronous export uses its
+ * stdin mode. Never forward the body, arbitrary scanner output or stderr.
+ * @param {GitRunner} git @param {string} tree @param {string} sourceSha @param {string|null} parentSource
+ * @returns {{ ok: true, message: string } | { ok: false, reason: string }}
+ */
+function checkedSnapshotMessage(git, tree, sourceSha, parentSource) {
+  let body;
+  try {
+    body = snapshotBody(git, tree, parentSource);
+  } catch {
+    return { ok: false, reason: 'could not read snapshot headings' };
+  }
+  if (body) {
+    const scan = spawnSync(process.execPath, [LEAKAGE_SCRIPT, '--public-text'], { input: body, encoding: 'utf8' });
+    const verdict = scan.stdout?.trim();
+    if (scan.status !== 0 || verdict !== 'OK') {
+      const detail = /^CP\d+ (?:line \d+|disabled)$/.test(verdict) ? ` (${verdict})` : '';
+      return { ok: false, reason: `snapshot body leakage check failed${detail}` };
+    }
+  }
+  const subject = `Public snapshot of ${sourceSha.slice(0, 12)}`;
+  const trailer = `${SOURCE_COMMIT_TRAILER}: ${sourceSha}`;
+  return { ok: true, message: [subject, body, trailer].filter(Boolean).join('\n\n') + '\n' };
 }
 
 /**
@@ -455,6 +524,15 @@ export function verifyExportCommit({ git, sha, source, remote = MIRROR_REMOTE, m
   if (!policy.ok) return bad(policy.reason);
   const survivors = listTree(git, commit).filter((p) => isPublicExportExcluded(p, policy.excludes, policy.includes));
   if (survivors.length > 0) return bad(`${survivors.length} non-exported path(s) in the export commit`);
+  const snap = writeSnapshotTree({ git, sourceSha, excludes: policy.excludes, includes: policy.includes });
+  if (!snap.ok) return bad(snap.reason);
+  const tree = git(['rev-parse', `${commit}^{tree}`]);
+  if (tree.status !== 0 || tree.stdout.trim() !== snap.tree) return bad('the export tree differs from the curated source tree');
+  const parent = git(['cat-file', 'commit', main.sha]);
+  if (parent.status !== 0) return bad('parent commit unreadable');
+  const expected = checkedSnapshotMessage(git, snap.tree, sourceSha, parseSourceCommitTrailer(parent.stdout));
+  if (!expected.ok) return bad(expected.reason);
+  if (body.stdout.slice(body.stdout.indexOf('\n\n') + 2) !== expected.message) return bad('the export message differs from the checked snapshot message');
   return { ok: true };
 }
 
@@ -540,8 +618,9 @@ export function buildGithubExport({
     return { status: 'unchanged', sha: parentSha, stats };
   }
 
-  const message = `Public snapshot of ${sourceSha.slice(0, 12)}\n\n${SOURCE_COMMIT_TRAILER}: ${sourceSha}\n`;
-  const ct = git(['commit-tree', newTree, '-p', parentSha, '-F', '-'], { input: message });
+  const checked = checkedSnapshotMessage(git, newTree, sourceSha, parentSource);
+  if (!checked.ok) return refuse(checked.reason);
+  const ct = git(['commit-tree', newTree, '-p', parentSha, '-F', '-'], { input: checked.message });
   if (ct.status !== 0) return refuse('commit-tree failed');
   const newCommit = ct.stdout.trim();
 

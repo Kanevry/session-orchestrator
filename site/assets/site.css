@@ -803,3 +803,31 @@ html:not(.js) .home .pane + .pane { margin-top: 26px; padding-top: 20px; border-
 .home .pane code.i .nw { white-space: nowrap; }
 @media (max-width: 359px) { .top-install { display: none; } }
 @media print { .thread-svg, .top-install, .home .tool-list { display: none; } .home .pane[hidden] { display: block; } }
+
+/* ---- #2472 w2-1: one header on every page, hero with canon text and the install line. */
+/* Same header inset everywhere: the home page widens .wrap to 1440px, so the header does too. */
+.top > .wrap { max-width: 1440px; }
+.nav-menu .menu-de { margin-top: 6px; border-top: 1px solid var(--line); }
+@media (max-width: 959px) { .commands-page .top > .wrap > .lang { display: none; } }
+@media (max-width: 600px) { .top-install { padding: 0 12px; font-size: .82rem; } }
+
+/* Hero: headline left, subline + install line + button right, all in the flow. */
+.home .hero-top { display: grid; grid-template-columns: minmax(0, 1fr) 412px; column-gap: 48px; align-items: end; }
+.home .h1 { font-size: clamp(2.8rem, 5.2vw, 5.2rem); }
+.home .act { position: static; width: auto; }
+.home .act-k { margin: 0 0 8px; font-size: .86rem; color: var(--fg-2); }
+.home .act .cmd-row { margin: 0 0 20px; border: 1px solid var(--line); }
+.home .act .what { margin-bottom: 18px; }
+/* Step 3 now carries a mono label like steps 1, 2 and 4; no reserved space needed. */
+.home .lab-rounds { padding-top: 0; font-size: 1.42rem; }
+@media (max-width: 1180px) { .home .hero-top { grid-template-columns: minmax(0, 1fr) 320px; column-gap: 32px; } .home .lab-rounds { font-size: 1.22rem; } }
+@media (max-width: 720px) {
+  .home .hero-top { display: block; }
+  .home .h1 { font-size: clamp(2.1rem, 10.6vw, 3rem); line-height: .98; }
+  .home .h1 > span { display: inline; }
+  .home .act { margin-top: 18px; }
+  .home .act .what { font-size: 1.02rem; margin-bottom: 14px; }
+  .home .act .cmd-row { margin-bottom: 12px; }
+  .home .h-btn { min-height: 48px; }
+  .home .lab-rounds { font-size: 1.28rem; }
+}

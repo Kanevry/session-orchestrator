@@ -7,11 +7,11 @@
 
 Entered when `$ARGUMENTS` contains `--retroactive`. Writes the lock file and, per #182, optionally patches missing mandatory Session Config fields with defaults.
 
-**Purpose:** Adopt an existing repo that already has `CLAUDE.md` + `## Session Config` but was bootstrapped manually (no `bootstrap.lock`). Writes the lock so the gate passes on all future invocations, and ensures the Session Config block satisfies the validated schema defined in `scripts/lib/config-schema.mjs`.
+**Purpose:** Adopt an existing repo that already has `AGENTS.md` (or a legacy `CLAUDE.md`) + `## Session Config` but was bootstrapped manually (no `bootstrap.lock`). Writes the lock so the gate passes on all future invocations, and ensures the Session Config block satisfies the validated schema defined in `scripts/lib/config-schema.mjs`.
 
 **Steps:**
 
-1. **Verify preconditions.** Confirm `CLAUDE.md` (or `AGENTS.md`) exists and contains `## Session Config`. If not, abort: `Error: CLAUDE.md with Session Config required for retroactive bootstrap.`
+1. **Verify preconditions.** Confirm `AGENTS.md` (or a legacy `CLAUDE.md`) exists and contains `## Session Config`. If not, abort: `Error: AGENTS.md with Session Config required for retroactive bootstrap.`
 
 2. **Check lock not already present.** If `.orchestrator/bootstrap.lock` already exists and has valid `version` + `tier` fields, report: `bootstrap.lock already present (tier: <tier>). Nothing to do.` and exit 0 (idempotent).
 
@@ -54,8 +54,10 @@ Entered when `$ARGUMENTS` contains `--retroactive`. Writes the lock file and, pe
    Presence is read from the FILE, not from the validator: `parseSessionConfig()` fills every mandatory field with its default, so `parse-config.mjs` / `validate-config.mjs` never report an ABSENT field (a pnpm repo without `test-command` would silently run `npm test`). `missingStarterKeys()` (`scripts/lib/config/template-keys.mjs`) compares the template's starter keys against `collectTopLevelKeyLines()` — the top-level keys the runtime reads, in every accepted spelling (`key:`, `- key:`, `- **key:**`).
 
    ```bash
-   CONFIG_FILE="CLAUDE.md"
-   [[ -f "AGENTS.md" ]] && CONFIG_FILE="AGENTS.md"
+   # AGENTS.md is canonical; a legacy CLAUDE.md is used only when AGENTS.md is absent.
+   # Both present: see skills/_shared/instruction-file-resolution.md (never both).
+   CONFIG_FILE="AGENTS.md"
+   [[ -s "AGENTS.md" ]] || { [[ -s "CLAUDE.md" ]] && CONFIG_FILE="CLAUDE.md"; }
 
    MISSING_FIELDS="$(node --input-type=module -e "
      import { readFileSync } from 'node:fs';
@@ -103,7 +105,7 @@ Entered when `$ARGUMENTS` contains `--retroactive`. Writes the lock file and, pe
    ```bash
    mkdir -p .orchestrator
    git add .orchestrator/bootstrap.lock
-   # Also stage CLAUDE.md/AGENTS.md if step 6 patched it.
+   # Also stage AGENTS.md (or a legacy CLAUDE.md) if step 6 patched it.
    git diff --name-only --cached CLAUDE.md AGENTS.md 2>/dev/null | head -1 >/dev/null || {
      [[ -f CLAUDE.md ]] && git diff --quiet CLAUDE.md || git add CLAUDE.md
      [[ -f AGENTS.md ]] && git diff --quiet AGENTS.md || git add AGENTS.md

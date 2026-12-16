@@ -46,6 +46,17 @@
 ### First Real Use / Kill
 {{The first use outside tests, who triggers it and by when (e.g. "first committed manifest in a consumer repo by YYYY-MM-DD"). If it has not happened by then: re-shape or kill (mvp-scope Circuit Breaker), never silent carry-over.}}
 
+### Wiring
+> One row per new or changed piece that something else has to reach: route, page, component, endpoint, handler, job, hook, event, env var, config key, migration, flag, export. A piece that is built but not reachable is not done. A piece with no row is either out of scope or not needed. Fill this table from the caller census of the first Explore agent, not from memory.
+
+| Piece | Wired into (file) | Anchor (text that must appear there) | Reached by | Issue |
+|-------|-------------------|--------------------------------------|------------|-------|
+| {{piece}} | `{{path where it is registered, mounted, imported or read}}` | `{{identifier, route path, key name}}` | {{user action or system trigger on the production path}} | {{sub-issue, filled in Phase 3}} |
+
+Proof per row: `grep -nF '<anchor>' <file>` finds the line after implementation; an acceptance contract drafted from this PRD runs it per row (`plan/SKILL.md` § 5.2a). A row that needs more than that names its own check, which travels as `check: <command>` into the issue checklist and the agent's `Wiring:` line.
+
+The wiring belongs to the same sub-issue as the piece. A trailing "connect everything" issue is not allowed.
+
 ## User Stories
 
 > Optional intent layer — emitted only when the Wave-1 story toggle is "yes". Leave blank or delete this section if §3/§3.A acceptance criteria already capture the intent. Stories are the "who/why"; acceptance criteria are the "verify".

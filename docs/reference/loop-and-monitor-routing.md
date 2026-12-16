@@ -300,7 +300,7 @@ read-only consumer (a dashboard that never runs `check.argv`) can show it withou
 | `run_id`, `sha8`, `finished_at` | the `run=`, hash prefix and `at=` of the summary line of the same run |
 | `started_at`, `finished_at` | UTC, ISO 8601 |
 | `approval_commit` | `approval.commit` of the contract, or `null` (approved before #2315, or no commit at approval) |
-| `checkout` | where the run measured (#2352): `{ "kind": "worktree", "name": <folder name of the linked worktree> }` or `{ "kind": "main", "name": null }`; `main` also covers a checkout the tool could not verify as a linked worktree. Absent in files written before #2352 — read absence as unknown, not as `main` |
+| `checkout` | where the run measured (#2352): `{ "kind": "worktree", "name": <folder name of the linked worktree> }`, `{ "kind": "main", "name": null }` (a checkout whose `.git` is a directory) or `{ "kind": "unverified", "name": null }` (a directory without git, a submodule, or a worktree the tool could not verify, e.g. one with relative back-pointers; #2355). Files written before #2355 carry `main` for both cases. Absent in files written before #2352 — read absence as unknown, not as `main` |
 | `head` | full HEAD commit of the measuring checkout, or `null` (not readable). Absent before #2352 |
 | `verdict` | `MET`, `NOT-MET`, `EXTERNAL-PENDING`, or `REFUSED` when nothing ran |
 | `refused` | `null`, or why nothing ran: `not-approved`, `changed-after-approval`, `invalid` (approved but no longer a valid contract) |

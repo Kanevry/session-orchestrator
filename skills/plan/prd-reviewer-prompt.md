@@ -38,7 +38,8 @@ Evaluate the PRD against these 8 criteria. For each, report **PASS** or **FAIL**
 - In-scope list is achievable within the stated appetite
 - Out-of-scope list exists and is explicit
 - No feature creep disguised as "nice-to-haves" in scope
-- **FAIL if:** scope is unbounded, missing out-of-scope, or appetite/scope mismatch
+- § Wiring has a row for every in-scope piece that something else has to reach, and each row names a real file (check it exists, or that its directory does for a new file), an anchor and what reaches it on the production path. A full PRD names its Walking Skeleton.
+- **FAIL if:** scope is unbounded, missing out-of-scope, or appetite/scope mismatch; or an in-scope piece has no wiring row, a row lacks its file or anchor, or the wiring is left to a separate trailing issue
 
 ### 5. YAGNI (You Ain't Gonna Need It)
 - No speculative features ("we might need X later")

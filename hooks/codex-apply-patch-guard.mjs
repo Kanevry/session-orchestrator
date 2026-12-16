@@ -99,6 +99,7 @@
 
 import { readFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
 import { shouldRunHook } from './_lib/profile-gate.mjs';
@@ -122,8 +123,9 @@ const EDIT_GUARD_STDIN_LIMITS = new Map([
 export const EDIT_GUARDS = Object.freeze([...EDIT_GUARD_STDIN_LIMITS.keys()]);
 
 /**
- * Shared wall-clock budget for all guard children, counted from THIS process's
- * start (see {@link guardDeadline}), not from main(). The Codex manifest gives
+ * Shared budget for all guard children, counted from THIS process's start
+ * (see {@link guardDeadline}), not from main(), on the monotonic clock
+ * (#2458). The Codex manifest gives
  * the PreToolUse entries 15 s, counted by Codex from the moment it starts the
  * hook (CODEX_PRE_TOOL_USE_TIMEOUT_S in scripts/lib/codex/plugin-contract.mjs).
  * A Codex kill at that ceiling counts as Failed and the patch runs unguarded,
@@ -137,15 +139,17 @@ export const EDIT_GUARDS = Object.freeze([...EDIT_GUARD_STDIN_LIMITS.keys()]);
 export const BUDGET_MS = 12_000;
 
 /**
- * Absolute `Date.now()` deadline for the guard children: process start plus
- * {@link BUDGET_MS}. Node's bootstrap and the module imports before main()
+ * Absolute `performance.now()` deadline for the guard children: process start
+ * plus {@link BUDGET_MS}. Node's bootstrap and the module imports before main()
  * already spent part of the Codex timeout; counting from main() hid that.
+ * #2458: monotonic, so a wall-clock jump neither denies a patch early for an
+ * exhausted budget nor lets the guards run past the Codex kill.
  *
- * @param {number} [nowMs]     current wall clock (test seam)
+ * @param {number} [nowMs]     current monotonic time, `performance.now()` (test seam)
  * @param {number} [uptimeMs]  ms since this process started (test seam)
  * @returns {number}
  */
-export function guardDeadline(nowMs = Date.now(), uptimeMs = process.uptime() * 1000) {
+export function guardDeadline(nowMs = performance.now(), uptimeMs = process.uptime() * 1000) {
   // Floored: process.uptime() is fractional, and spawnSync rejects a
   // non-integer `timeout` (the guard would then fail closed on every patch).
   return Math.floor(nowMs - uptimeMs + BUDGET_MS);
@@ -253,7 +257,7 @@ function invokesApplyPatch(blocker, command, depth = 0) {
     }
     // #2003 point 4: literal data a stdin-reading shell runs (`printf 'S' | sh`,
     // `sh <<< 'S'`, `printf 'S' | xargs -0 sh -c`), read by the blocker's
-    // pipedShellData as the ledger guard and the staging fence read it (#1999).
+    // pipedShellData as in the sessions-ledger guard (#1999).
     // Data it marks unreadable fails closed: this level already may name
     // apply_patch (mayNameApplyPatch before every recursion).
     const piped = blocker.pipedShellData(segment);
@@ -391,7 +395,7 @@ export function toToolCalls(file, cwd, applyHunksToText) {
 
 /**
  * Run one guard child on one synthesized payload. Exported for the budget
- * deny test; `deadline` is an absolute `Date.now()` value.
+ * deny test; `deadline` is an absolute `performance.now()` value (#2458).
  *
  * @param {string} guard
  * @param {object} payload
@@ -401,7 +405,7 @@ export function toToolCalls(file, cwd, applyHunksToText) {
  */
 export function runGuard(guard, payload, cwd, deadline) {
   const budget = `time budget of ${BUDGET_MS} ms since hook start exhausted`;
-  if (Date.now() >= deadline) return { verdict: 'deny', reason: `${budget} before ${guard}${SPLIT_HINT}` };
+  if (performance.now() >= deadline) return { verdict: 'deny', reason: `${budget} before ${guard}${SPLIT_HINT}` };
   const limit = EDIT_GUARD_STDIN_LIMITS.get(guard);
   // A disabled child exits without reading. Check that deliberate skip here,
   // where it is still possible to distinguish it from a broken stdin pipe.
@@ -410,7 +414,7 @@ export function runGuard(guard, payload, cwd, deadline) {
   if (typeof limit === 'number' && Buffer.byteLength(input, 'utf8') > limit) {
     return { verdict: 'deny', reason: `${guard} cannot read payload: stdin limit of ${limit} bytes exceeded` };
   }
-  const remaining = deadline - Date.now();
+  const remaining = Math.floor(deadline - performance.now());
   if (remaining <= 0) return { verdict: 'deny', reason: `${budget} before ${guard}${SPLIT_HINT}` };
   const result = spawnSync(process.execPath, [path.join(HOOKS_DIR, guard)], {
     cwd,
@@ -420,12 +424,21 @@ export function runGuard(guard, payload, cwd, deadline) {
     timeout: remaining,
     maxBuffer: 4 * 1024 * 1024,
   });
+  let earlyExit = false;
   if (result.error) {
     const code = result.error.code ?? result.error.message;
-    if (code === 'ETIMEDOUT' || (code === 'EPIPE' && result.signal && Date.now() >= deadline)) {
+    if (code === 'ETIMEDOUT' || (code === 'EPIPE' && result.signal && performance.now() >= deadline)) {
       return { verdict: 'deny', reason: `${budget} while running ${guard}${SPLIT_HINT}` };
     }
-    return { verdict: 'deny', reason: `${guard} could not run: ${code}` };
+    // #2427: EPIPE without a signal and with exit 0 means the child closed its
+    // stdin and finished before the payload was fully written — a fail-open
+    // guard ending early (its own skip, a read timeout, an internal error). That
+    // exit is the child's decision: its stdout is read below like any other run,
+    // so a deny it printed before exiting still denies. Only the error is dropped.
+    if (!(code === 'EPIPE' && !result.signal && result.status === 0)) {
+      return { verdict: 'deny', reason: `${guard} could not run: ${code}` };
+    }
+    earlyExit = true;
   }
   if (result.status !== 0) return { verdict: 'deny', reason: `${guard} exited ${result.status ?? result.signal}` };
   let warning;
@@ -440,6 +453,7 @@ export function runGuard(guard, payload, cwd, deadline) {
     if (parsed?.hookSpecificOutput?.permissionDecision === 'deny') return { verdict: 'deny', envelope: parsed, reason: '' };
     if (typeof parsed?.systemMessage === 'string' && warning === undefined) warning = parsed.systemMessage;
   }
+  if (warning === undefined && earlyExit) warning = `${guard} exited 0 before reading the whole payload (EPIPE); its decision was taken as given`;
   return { verdict: 'allow', warning };
 }
 

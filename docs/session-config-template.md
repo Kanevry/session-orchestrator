@@ -299,7 +299,7 @@ memory:
     confidence-floor: 0.5        # proposals below this are rejected (exit 2 / rejected-low-confidence)
 ```
 
-Agents invoke via `SO_WAVE_AGENT=1 node scripts/memory-propose.mjs …`. The `SO_WAVE_AGENT=1` env-var is set automatically by the wave-executor boilerplate; direct CLI calls without it exit `3` (`rejected-wrong-context`).
+Agents invoke via `SO_WAVE_AGENT=1 node scripts/memory-propose.mjs …`. The agent writes the `SO_WAVE_AGENT=1` prefix itself, as the wave-executor boilerplate's Memory Proposal block shows it; direct CLI calls without it exit `3` (`rejected-wrong-context`).
 
 Read by: `scripts/lib/memory-proposals/{schema,store,collector,sink}.mjs`, `scripts/memory-propose.mjs`, `docs/memory-proposal-flow.md`, `hooks/pre-bash-memory-propose-audit.mjs`, `skills/session-end/SKILL.md` Phase 3.6.3.
 
@@ -710,7 +710,7 @@ Explicit role-to-agent binding. Without this block, session-plan auto-matches ta
 agent-mapping: { impl: code-implementer, test: test-writer, ui: ui-developer, db: db-specialist, security: security-reviewer, docs: docs-writer, perf: code-implementer }
 ```
 
-Only the inline form above is read; a multi-line YAML block under `agent-mapping:` is ignored (#2422). A value may carry a channel prefix: `session-orchestrator:<plugin-agent>`, `cursor:<model>`, `agy:<model>` or `ssh:<alias>` (see [docs/session-config-reference.md § `agent-mapping` values](./session-config-reference.md)).
+The inline form above and a YAML block under `agent-mapping:` (one `role: value` per indented line) give the same mapping and meet the same checks (#2422). A value may carry a channel prefix: `session-orchestrator:<plugin-agent>`, `cursor:<model>`, `agy:<model>` or `ssh:<alias>` (see [docs/session-config-reference.md § `agent-mapping` values](./session-config-reference.md)).
 
 Read by: `skills/session-plan/SKILL.md`, `skills/wave-executor/wave-loop.md`.
 

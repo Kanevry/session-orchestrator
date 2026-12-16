@@ -205,6 +205,8 @@ const CLOSING_DIAGNOSTIC_EVENTS = new Map([
   // same way so a future mid-session emitter stays counted by default.
   ['orchestrator.wave.completed', 'on-session-end'],
   ['orchestrator.wave.final_refused', 'on-session-end'],
+  // Only emitter: hooks/on-session-end.mjs — the #2442 learning-loop report record.
+  ['orchestrator.learning_loop.reported', null],
 ]);
 
 /**

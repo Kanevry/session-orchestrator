@@ -182,7 +182,9 @@ oder scheitert:
 erkennt (letzte 600 Zeichen ohne Code-Blöcke, kein `?` am Ende des letzten Absatzes, Muster wie
 unter Übergabe Punkt 3): `Bereit zum Schließen.`, wenn die Übergabe unten gilt, sonst
 `Ich warte auf den nächsten Auftrag.` Eine Meldung oder Statuszeile allein (etwa
-`/go: kein Plan vorhanden – nichts ausgeführt`) erkennt er nicht.
+`/go: kein Plan vorhanden – nichts ausgeführt`) erkennt er nicht. Liegt im Checkout ein fremder offener
+Plan, wählt `/close` den Satz nach `without_plan.owner` (`skills/close/SKILL.md`, #2451): Nur ein
+nachweislich beendeter Besitzer sperrt `Bereit zum Schließen.` nicht.
 
 **Flotten-Ordner und Session-Name.** Beide stehen im eigenen Eintrag `<pid>.json` der
 Claude-Session-Registry mit `sessionId` gleich `$CLAUDE_CODE_SESSION_ID`. Ist `CLAUDE_CONFIG_DIR`

@@ -20,6 +20,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { serializeProposal } from './schema.mjs';
 import { validatePathInsideProject } from '../path-utils.mjs';
 import { tryAcquireFileLock, releaseFileLock } from '../file-lock.mjs';
@@ -387,7 +388,8 @@ function summaryPathFor(repoRoot, waveId) {
  * @returns {Promise<{ ok: true } | { ok: false, reason: 'timeout' | 'fs-error', error?: string }>}
  */
 async function acquireProposalsLock(lockFile, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
+  // #2458: Use monotonic time for the deadline, wall time for lock age.
+  const deadline = performance.now() + timeoutMs;
 
   for (;;) {
     const result = tryAcquireFileLock(lockFile, {
@@ -408,7 +410,7 @@ async function acquireProposalsLock(lockFile, timeoutMs) {
 
     // reason === 'vanished' (concurrent release race) OR 'held' (live holder /
     // cross-host). Both defer to the next poll iteration without overriding.
-    if (Date.now() >= deadline) {
+    if (performance.now() >= deadline) {
       return { ok: false, reason: 'timeout', error: 'lock-timeout' };
     }
     await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));

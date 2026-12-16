@@ -70,6 +70,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { hashCommand as sharedHashCommand } from './_lib/command-hash.mjs';
 import { pathToFileURL } from 'node:url';
 
@@ -1796,7 +1797,8 @@ function execFileSync(file, args, options) {
     throw err;
   }
   const timeout = Math.min(options?.timeout ?? left, left);
-  const started = Date.now();
+  // #2458: monotonic, a wall-clock jump must not spend or stretch this budget.
+  const started = performance.now();
   try {
     return nativeExecFileSync(file, args, { ...options, timeout });
   } catch (err) {
@@ -1805,7 +1807,7 @@ function execFileSync(file, args, options) {
     throw err;
   } finally {
     // Only a wait inside the window counts: before the first charge the clock is not running.
-    if (hookRead.startedAt !== 0) hookRead.waitedMs += Date.now() - started;
+    if (hookRead.startedAt !== 0) hookRead.waitedMs += performance.now() - started;
   }
 }
 
@@ -1852,9 +1854,9 @@ function withoutBraceExpansion(command) {
  * @param {number} n
  */
 function chargeHookRead(n) {
-  if (hookRead.startedAt === 0) hookRead.startedAt = Date.now();
+  if (hookRead.startedAt === 0) hookRead.startedAt = performance.now();
   hookRead.work += n;
-  if (hookRead.work > HOOK_READ_WORK || Date.now() - hookRead.startedAt - hookRead.waitedMs > HOOK_READ_MS || hookTimeLeft() <= 0) {
+  if (hookRead.work > HOOK_READ_WORK || performance.now() - hookRead.startedAt - hookRead.waitedMs > HOOK_READ_MS || hookTimeLeft() <= 0) {
     throw new HookReadBudgetError('command not readable within the guard\'s read budget');
   }
 }
@@ -2210,7 +2212,8 @@ function timedOut(err) {
 
 /** ms left on a path-reset budget, capped at the 3 s single-call timeout. */
 function budgetLeft(budget) {
-  return Math.min(3000, budget.deadline - Date.now());
+  // #2458: monotonic, a wall-clock jump must not spend or stretch this budget.
+  return Math.min(3000, Math.floor(budget.deadline - performance.now()));
 }
 
 /** `HEAD`/`@` with reflog or peel suffixes: `HEAD@{0}`, `HEAD^{commit}`, `@^{tree}` (#1834 review). */
@@ -2779,7 +2782,7 @@ function pathResetVerdict(command, cwd, pattern) {
   const notices = [];
   let deny = null;
   let unmeasurable = null;
-  const budget = { deadline: Date.now() + PATH_RESET_BUDGET_MS };
+  const budget = { deadline: performance.now() + PATH_RESET_BUDGET_MS };
   const resets = findPathResets(command, cwd, budget);
   for (const reset of resets) {
     // A list-file reset names its paths in a file the hook does not read (#1937).

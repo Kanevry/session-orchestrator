@@ -94,6 +94,8 @@ export const LIFECYCLE_EVENTS = Object.freeze(new Set([
   'orchestrator.session.backfill_completed',
   'orchestrator.probes.completed',
   'orchestrator.wave.final_refused',
+  // #2442 — on-session-end.mjs, at every session end: bookkeeping, not work.
+  'orchestrator.learning_loop.reported',
 ]));
 
 /** `native_source` values of a `session.started` that open a new raw id. */

@@ -25,7 +25,8 @@
  *                plugin cache — 7557 files instead of 1164, `.env.local`
  *                (NPM_TOKEN) and `.orchestrator/` included (#1515, measured
  *                2026-10-03). The step refuses, naming the remove + add
- *                commands, while ANY directory marketplace reads this clone;
+ *                commands, while ANY directory marketplace reads this clone
+ *                or the installed source risks copying environment files (#2452).
  *                GitHub/npm sources update as before, with a one-line hint.
  *   3. codex   — only if the plugin is already installed in Codex (under any
  *                marketplace): re-run scripts/codex-install.mjs, which
@@ -48,6 +49,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveClaudeConfigDir } from './lib/claude-config-dir.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { resolveStageDir, stagePackage } from './lib/plugin-package-stage.mjs';
+import { envCopyRisk } from './lib/runtime-readiness.mjs';
 
 const SO_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 // Codex install id; the Claude id is read from the installed entry, because
@@ -290,8 +292,7 @@ export function updateClaude({ run, log }, opts, ctx = {}) {
   if (!before.entry) return { step: 'claude', status: 'skipped', detail: `${PLUGIN_NAME} not installed` };
 
   const known = readKnownMarketplaces(knownMarketplacesFile);
-  const leaking = directoryMarketplacesOn(known, soRoot);
-  if (leaking.length > 0) {
+  const refuseSource = (leaking, reason) => {
     // Stage first so the `add` target named below exists.
     const staged = stage();
     const packedName = packedMarketplaceName(soRoot);
@@ -303,11 +304,15 @@ export function updateClaude({ run, log }, opts, ctx = {}) {
     const removes = [...leaking, ...(nameTaken ? [packedName] : [])]
       .map((n) => `claude plugin marketplace remove ${n}`).join(' && ');
     return fail(
-      `directory marketplace ${leaking.map((n) => `'${n}'`).join(', ')} reads this clone — the plugin cache `
-      + `becomes a full copy incl. .env.local (#1515). Re-register once: ${removes} && `
+      `directory marketplace ${leaking.map((n) => `'${n}'`).join(', ')} ${reason}. Re-register once: ${removes} && `
       + `claude plugin marketplace add ${stageDir} && claude plugin install ${PLUGIN_NAME}@${packedName}`
-      + (staged.ok ? '' : ` (staging failed: ${staged.detail})`),
+      + (staged.ok ? '' : ` (staging failed: ${staged.detail})`)
+      + '\nAlternatively, use scripts/load-worktree.mjs to prepare a clean load worktree and register it.',
     );
+  };
+  const leaking = directoryMarketplacesOn(known, soRoot);
+  if (leaking.length > 0) {
+    return refuseSource(leaking, 'reads this clone — the plugin cache becomes a full copy incl. .env.local (#1515)');
   }
 
   const pluginId = before.entry.id;
@@ -326,6 +331,11 @@ export function updateClaude({ run, log }, opts, ctx = {}) {
 
   log(`claude: refreshing marketplace '${marketplace}' and plugin ${pluginId}`);
   for (const args of [['plugin', 'marketplace', 'update', marketplace], ['plugin', 'update', pluginId]]) {
+    // The installed source can be another checkout. Recheck after the marketplace refresh.
+    if (!fromStage && reg?.source === 'directory') {
+      const risk = reg.path ? envCopyRisk(reg.path) : 'has no readable source path';
+      if (risk) return refuseSource([marketplace], `is unsafe — ${risk}`);
+    }
     const r = run('claude', args);
     if (!r.ok) return fail(r.detail);
   }

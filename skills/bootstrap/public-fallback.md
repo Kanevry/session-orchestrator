@@ -45,7 +45,7 @@ private baseline supplies selected rules locally.
 
 ## Public Path
 
-When `PATH_TYPE = public`, no `projects-baseline` is available. Use the plugin-bundled templates and platform-appropriate CLAUDE.md generation described below.
+When `PATH_TYPE = public`, no `projects-baseline` is available. Use the plugin-bundled templates and platform-appropriate instruction-file generation described below. The only instruction file bootstrap writes is `AGENTS.md`, on every platform (Claude Code reads it directly from v2.1.277; v2.1.281 for Amazon Bedrock and telemetry-disabled sessions). Never write a `CLAUDE.md` or a symlink to one.
 
 For each file newly created by these steps, append its relative filename to the
 existing `BOOTSTRAP_FILES` array. This includes instruction files, minimal
@@ -63,29 +63,33 @@ Use the active harness to choose the platform branch below. Use `PLATFORM = code
 
 #### If `PLATFORM = claude`
 
-Run `claude init` to generate `CLAUDE.md`, **but only if `CLAUDE.md` does not already exist**.
-Skipping when the file is present prevents `claude init` from overwriting project-specific
-customisations on bootstrap re-runs or Upgrade Flow passes (issue #108):
+Run `claude init` to generate a base file, **but only if neither `AGENTS.md` nor a legacy `CLAUDE.md` already exists**.
+Skipping when a file is present prevents `claude init` from overwriting project-specific
+customisations on bootstrap re-runs or Upgrade Flow passes (issue #108). `claude init` writes
+`CLAUDE.md`; bootstrap then renames it to `AGENTS.md` (the file-move is the only step that
+touches the name, the content stays):
 
 ```bash
 cd "$REPO_ROOT"
-if [[ ! -f "$REPO_ROOT/CLAUDE.md" ]]; then
+if [[ ! -s "$REPO_ROOT/AGENTS.md" ]] && [[ ! -f "$REPO_ROOT/CLAUDE.md" ]]; then
   claude init 2>/dev/null
+  CLAUDE_INIT_STATUS=$?
+  # canonical name is AGENTS.md; no CLAUDE.md is left behind
+  [[ -s "$REPO_ROOT/CLAUDE.md" ]] && mv "$REPO_ROOT/CLAUDE.md" "$REPO_ROOT/AGENTS.md"
 fi
-CLAUDE_INIT_STATUS=$?
 ```
 
-If `claude init` exits 0 and produces a non-empty `CLAUDE.md`, it is the base. Proceed to inject the Hard Rules block, then the Session Config block.
+If `claude init` exits 0 and produces a non-empty file, the renamed `AGENTS.md` is the base. Proceed to inject the Hard Rules block, then the Session Config block. A repo that already has only a legacy `CLAUDE.md` is left as is and gets the migration hint `git mv CLAUDE.md AGENTS.md` (see `skills/_shared/instruction-file-resolution.md`).
 
 **Inject `## Hard Rules` section** — append the canonical hard-rules content BEFORE the Session Config block, if neither title is present. `## Hard Rules` is current; `## Harte Regeln` is the pre-#2246 German title that existing consumer repos still carry, so accept both (a re-bootstrap must not duplicate the section):
 
 ```bash
-if ! grep -qE "^## (Hard Rules|Harte Regeln)" "$REPO_ROOT/CLAUDE.md" 2>/dev/null; then
-  cat "${CLAUDE_PLUGIN_ROOT}/templates/_shared/harte-regeln.md" >> "$REPO_ROOT/CLAUDE.md"
+if ! grep -qE "^## (Hard Rules|Harte Regeln)" "$REPO_ROOT/AGENTS.md" 2>/dev/null; then
+  cat "${CLAUDE_PLUGIN_ROOT}/templates/_shared/harte-regeln.md" >> "$REPO_ROOT/AGENTS.md"
 fi
 ```
 
-**Inject `## Session Config` section** — append after the last line of the generated CLAUDE.md if the section is absent:
+**Inject `## Session Config` section** — append after the last line of the generated AGENTS.md if the section is absent:
 
 ```markdown
 ## Session Config
@@ -105,13 +109,13 @@ stale-branch-days: 7
 
 Note: `plan-baseline-path` is intentionally omitted on the Public path. The 7 mandatory fields enforced by the Session Config validator (`scripts/lib/config-schema.mjs`, issue #182) are: `test-command`, `typecheck-command`, `lint-command`, `agents-per-wave`, `waves`, `persistence`, `enforcement`.
 
-If `claude init` fails (non-zero exit or empty output), fall through to the Codex/Cursor path below.
+If `claude init` fails (non-zero exit or empty output), fall through to the template path below.
 
-#### If `PLATFORM = codex` or `PLATFORM = cursor`
+#### If `PLATFORM = codex` or `PLATFORM = cursor` (also the fallback for Claude Code)
 
-Use the minimal template to synthesize `CLAUDE.md` (for Claude Code/Cursor) or `AGENTS.md` (for Codex):
+Use the minimal template to synthesize `AGENTS.md` on every platform:
 
-1. Read `templates/_minimal/CLAUDE.md.tmpl` from the plugin root.
+1. Read `templates/_minimal/CLAUDE.md.tmpl` from the plugin root (the template file keeps its historical name; its output is written as `AGENTS.md`).
 2. Substitute the following placeholders using repo context:
 
    | Placeholder | Source |
@@ -135,14 +139,12 @@ Use the minimal template to synthesize `CLAUDE.md` (for Claude Code/Cursor) or `
    | `{{TYPECHECK_COMMAND}}` | `pnpm build` for TS, `false` otherwise |
    | `{{LINT_COMMAND}}` | Same as `{{CMD_LINT}}` |
 
-3. Write the substituted output to:
-   - `CLAUDE.md` for Claude Code and Cursor
-   - `AGENTS.md` for Codex CLI
+3. Write the substituted output to `AGENTS.md` (Claude Code, Cursor, Codex CLI, Pi).
 
    Create the file with the harness's file-writing tool (Write), or append with
    `>>` when it already exists. Never build it with a truncating shell redirect
-   (`… > CLAUDE.md`): the destructive guard denies `>` onto `CLAUDE.md` and
-   `AGENTS.md` even when the file does not exist yet, and the denied call costs a
+   (`… > AGENTS.md`): the destructive guard denies `>` onto `AGENTS.md` and
+   a legacy `CLAUDE.md` even when the file does not exist yet, and the denied call costs a
    turn (#2246).
 
 **VCS detection:**

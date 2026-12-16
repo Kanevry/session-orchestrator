@@ -14,7 +14,7 @@
  */
 
 import { spawn } from './native-command.mjs';
-import { accessSync, constants, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 
@@ -202,23 +202,90 @@ function killGroup(child) {
  *
  * @returns {Promise<{ ok: true, critique: object, role_fallback?: string } | { ok: false, error: string }>}
  */
-export async function runCritique({ command, image, viewport, context = null, value = null, role = null, timeoutMs = DEFAULT_CRITIQUE_TIMEOUT_MS, now = Date.now }) {
+async function runCritiqueInner({ command, image, viewport, context = null, value = null, role = null, timeoutMs = DEFAULT_CRITIQUE_TIMEOUT_MS, now = Date.now, cwd = undefined }) {
   if (!VIEWPORT.test(String(viewport))) return { ok: false, error: `invalid viewport "${viewport}" (want WxH)` };
   if (!existsSync(image)) return { ok: false, error: `screenshot not found: ${image}` };
   if (role !== null && !CRITIQUE_ROLES.includes(role)) return { ok: false, error: `invalid role "${role}" (want ${CRITIQUE_ROLES.join('|')})` };
   const deadline = now() + timeoutMs;
   const plain = ({ roleRejected: _, ...rest }) => rest;
-  const first = await critiqueOnce({ command, image, viewport, context, value, role, timeoutMs });
+  const first = await critiqueOnce({ command, image, viewport, context, value, role, timeoutMs, cwd });
   if (role === null || first.ok || !first.roleRejected) return plain(first);
   const remaining = deadline - now();
   if (remaining <= 0) return { ok: false, error: `${first.error}; no time left to rerun without --role` };
-  const retry = plain(await critiqueOnce({ command, image, viewport, context, value, role: null, timeoutMs: remaining }));
+  const retry = plain(await critiqueOnce({ command, image, viewport, context, value, role: null, timeoutMs: remaining, cwd }));
   return retry.ok
     ? { ...retry, role_fallback: `designer does not know --role; ${role} shot judged without it` }
     : { ok: false, error: `${retry.error} (rerun without --role, after: ${first.error})` };
 }
 
-async function critiqueOnce({ command, image, viewport, context, value, role, timeoutMs }) {
+function runDesigner({ command, args, timeoutMs, cwd, captureFindings = false }) {
+  return new Promise((done) => {
+    let stderr = '';
+    let stdout = '';
+    let child;
+    try {
+      child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', ...(cwd ? { cwd } : {}) });
+    } catch (err) {
+      done({ error: `designer did not run: ${err.message}` });
+      return;
+    }
+    // One group kill per attempt: a second signal after the group died could hit
+    // a reused process-group ID (#2065 point 6).
+    let killed = false;
+    const cleanup = () => { if (!killed) { killed = true; killGroup(child); } };
+    // extract check needs its whole findings JSON; critique keeps only the head of
+    // its error JSON. CEILING (BV-004): findings beyond 64 KiB are cut, the JSON
+    // then fails to parse and the profile is still excluded ("no readable findings").
+    const cap = captureFindings ? 65536 : 4096;
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (d) => { if (stdout.length < cap) stdout += d; });
+    const timer = setTimeout(() => {
+      cleanup();
+      done({ error: `designer timed out after ${timeoutMs} ms` });
+    }, timeoutMs);
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (err) => { clearTimeout(timer); done({ error: `designer did not run: ${err.message}` }); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      // a failed designer may leave children behind; clean up like the timeout path
+      if (code !== 0) cleanup();
+      done({ code, stderr, stdout });
+    });
+  });
+}
+
+function summarizeFindings(stdout) {
+  try {
+    const { findings } = JSON.parse(stdout);
+    if (Array.isArray(findings) && findings.length) {
+      return findings.map((f) => typeof f === 'string' ? f : f?.message ?? JSON.stringify(f))
+        .join('; ').replace(/\s+/g, ' ').trim().slice(0, 200);
+    }
+  } catch {
+    // Exit 1 still excludes the profile when the report cannot be read.
+  }
+  return 'no readable findings';
+}
+
+/** Check a present profile once before reviewing any screenshots. Never rejects. */
+export async function checkBrandProfile({ command, repoRoot, brandProfile, timeoutMs = 30000 }) {
+  if (brandProfile?.state !== 'present') return brandProfile;
+  const path = brandProfile.brand_profile;
+  const unreadable = (reason) => ({ state: 'unreadable', brand_profile: null, reason });
+  const failed = (error) => unreadable(`designer extract check could not check "${path}": ${error}`);
+  try {
+    const exit = await runDesigner({
+      command, args: ['extract', 'check', resolve(repoRoot, path)], cwd: repoRoot, timeoutMs, captureFindings: true,
+    });
+    if (exit.code === 0) return brandProfile;
+    if (exit.code === 1) return unreadable(`designer extract check found issues in "${path}": ${summarizeFindings(exit.stdout)}`);
+    return failed(exit.error ?? (exit.code === null ? 'terminated by signal' : `exit ${exit.code}`));
+  } catch (err) {
+    return failed(err.message);
+  }
+}
+
+async function critiqueOnce({ command, image, viewport, context, value, role, timeoutMs, cwd }) {
   const dir = mkdtempSync(join(tmpdir(), 'so-critique-'));
   const out = join(dir, 'critique.json');
   const args = ['critique', '--image', image, '--viewport', viewport, '--out', out];
@@ -226,35 +293,7 @@ async function critiqueOnce({ command, image, viewport, context, value, role, ti
   if (context) args.push('--context', context);
   if (value) args.push('--value', value);
   try {
-    const exit = await new Promise((done) => {
-      let stderr = '';
-      let stdout = '';
-      let child;
-      try {
-        child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
-      } catch (err) {
-        done({ error: `designer did not run: ${err.message}` });
-        return;
-      }
-      // One group kill per attempt: a second signal after the group died could hit
-      // a reused process-group ID (#2065 point 6).
-      let killed = false;
-      const cleanup = () => { if (!killed) { killed = true; killGroup(child); } };
-      // designer prints its error JSON on stdout; keep only the head of it
-      child.stdout.on('data', (d) => { if (stdout.length < 4096) stdout += d; });
-      const timer = setTimeout(() => {
-        cleanup();
-        done({ error: `designer timed out after ${timeoutMs} ms` });
-      }, timeoutMs);
-      child.stderr.on('data', (d) => { stderr += d; });
-      child.on('error', (err) => { clearTimeout(timer); done({ error: `designer did not run: ${err.message}` }); });
-      child.on('close', (code) => {
-        clearTimeout(timer);
-        // a failed designer may leave children behind; clean up like the timeout path
-        if (code !== 0) cleanup();
-        done({ code, stderr, stdout });
-      });
-    });
+    const exit = await runDesigner({ command, args, timeoutMs, cwd });
     if (exit.error) return { ok: false, error: exit.error };
     if (exit.code !== 0) {
       return { ok: false, error: `designer exited ${exit.code}: ${String(exit.stderr || exit.stdout).trim().slice(0, 200)}`, roleRejected: role !== null && rejectsRoleFlag(exit.code, exit.stdout) };
@@ -269,5 +308,62 @@ async function critiqueOnce({ command, image, viewport, context, value, role, ti
     return critique ? { ok: true, critique } : { ok: false, error: 'designer output has no ship|fix|rebuild|recapture verdict' };
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Brand profile for one critique run (issue #2415). `designer critique` has no
+ * flag of its own for it: it reads `brandProfile` from the frontmatter of the
+ * `--context` file, and resolves that path against its working directory. So:
+ *   - `present`    — the run starts in `repoRoot`, so the relative path resolves.
+ *   - `absent`     — nothing changes: the context is passed as given.
+ *   - `unreadable` — the context is passed as a temporary copy without the
+ *                    `brandProfile:` line, so the critique runs without the brand,
+ *                    and the run reports `brand_profile_warning`.
+ *
+ * A finding or error from `designer extract check` makes the profile `unreadable`.
+ *
+ * @returns {{ context: string|null, cwd: string|undefined, warning: string|null, cleanup: () => void }}
+ */
+function brandContext({ context, repoRoot, brandProfile }) {
+  const none = { context, cwd: undefined, warning: null, cleanup: () => {} };
+  if (!brandProfile || brandProfile.state === 'absent') return none;
+  if (brandProfile.state === 'present') return { ...none, cwd: repoRoot || undefined };
+  const reason = brandProfile.reason || 'brand profile unreadable';
+  const warning = `brand profile not used: ${reason}`;
+  if (!context || !existsSync(context)) return { ...none, warning };
+  let text;
+  try {
+    text = readFileSync(context, 'utf8');
+  } catch {
+    return { context: null, cwd: undefined, warning: `${warning}; design context unreadable, critique run without it`, cleanup: () => {} };
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'so-brand-'));
+  const copy = join(dir, 'context.md');
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  // slice, not String#replace: the context text may hold `$` sequences.
+  const stripped = m
+    ? `${text.slice(0, m.index)}---\n${m[1].split(/\r?\n/).filter((l) => !/^brandProfile\s*:/.test(l)).join('\n')}\n---${text.slice(m.index + m[0].length)}`
+    : text;
+  writeFileSync(copy, stripped, 'utf8');
+  return { context: copy, cwd: undefined, warning, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+/**
+ * Run `designer critique` with the brand profile handled as described at
+ * `brandContext`. Never rejects. Without `brandProfile` this is exactly
+ * `runCritiqueInner`. `repoRoot` is needed for state `present`.
+ *
+ * Pass the result of `checkBrandProfile` to every screenshot in the same review.
+ *
+ * @returns {Promise<object>} the `runCritiqueInner` result, plus `brand_profile_warning` when the brand was not used
+ */
+export async function runCritique({ repoRoot = null, brandProfile = null, ...opts }) {
+  const brand = brandContext({ context: opts.context ?? null, repoRoot, brandProfile });
+  try {
+    const result = await runCritiqueInner({ ...opts, context: brand.context, cwd: brand.cwd });
+    return brand.warning ? { ...result, brand_profile_warning: brand.warning } : result;
+  } finally {
+    brand.cleanup();
   }
 }

@@ -56,6 +56,8 @@ export const DEFAULT_CHECK_TIMEOUT_S = 300;
  * reports a GATES timeout under such a setting.
  */
 export const DEFAULT_GATE_TIMEOUT_S = 900;
+/** Timeout of a drafted § Wiring grep (#2467): it runs in milliseconds, and 300 s each would push a few rows past {@link FOREGROUND_BUDGET_S}. */
+export const WIRING_CHECK_TIMEOUT_S = 10;
 /** The built-in gate check: the project's full quality gate (test, typecheck, lint). */
 export const GATE_CHECK = 'full-gate';
 export const GATES_CRITERION_ID = 'GATES';
@@ -268,6 +270,118 @@ export function criteriaFromPrd(markdown) {
   return out;
 }
 
+/**
+ * Criteria from the `### Wiring` table of a PRD (#2467; `skills/plan/prd-feature-template.md`
+ * under § 2, `prd-full-template.md` under § 4): one criterion per row whose check is `grep -nF -e <anchor> -- <file>`, so `verify` proves without a
+ * shell that the piece got connected. Columns are read by position: Piece,
+ * Wired into (file), Anchor, Reached by, Issue. The Issue column is left out of
+ * text and id: `/plan` § 6.4 fills it after review, and it must not count as
+ * drift. Ids come from the piece (`wiring-<slug>`), so an inserted row does not
+ * renumber the others; a slug already taken gets the next free suffix (`-2`, …)
+ * in row order. A row is the template's own only when Piece, file and anchor
+ * are all whole `{{placeholder}}`s; a real `{{ t('x') }}` anchor stays a row. The
+ * file and anchor cells take their first code span when they carry more text.
+ * The grep runs in milliseconds, so it gets {@link WIRING_CHECK_TIMEOUT_S}.
+ *
+ * A row gets no check (level `unset`, for the approver) when grep cannot prove
+ * it: an empty anchor (`grep ''` matches every line), a file that is absolute
+ * or leaves the repository, or a row that names its own `check: <command>`.
+ * Ceiling (BV-004): such a command is not turned into argv, because that would
+ * need a shell parser; the approver writes its argv by hand. Revisit when a
+ * real PRD carries such rows often enough to make that toil.
+ * @returns {{id: string, text: string, wiring: true, check?: {argv: string[], timeout_s: number}}[]}
+ */
+export function wiringFromPrd(markdown) {
+  const section = sectionBody(markdown, /^###\s+Wiring\s*$/im, /^#{1,3}\s/m);
+  if (section === null) return [];
+  const out = [];
+  const ids = new Set();
+  // Everything up to the separator row is the header, so a piece named "Piece" is a row like any other.
+  let body = false;
+  for (const line of section.split(/\r?\n/)) {
+    if (!/^\s*\|/.test(line)) continue;
+    const raw = line.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, '|').trim());
+    if (raw.every((c) => /^:?-+:?$/.test(c) || c === '')) {
+      body = true;
+      continue;
+    }
+    if (!body || raw.length < 3) continue;
+    const piece = unticked(raw[0]);
+    const file = codeSpan(raw[1]);
+    const anchor = codeSpan(raw[2]);
+    const reachedBy = unticked(raw[3] ?? '');
+    if ([piece, file, anchor].every((c) => /^\{\{[^}]*\}\}$/.test(c))) continue;
+    if (!piece && !file) continue;
+    const base = `wiring-${slugify(piece || file)}`;
+    let id = base;
+    for (let n = 2; ids.has(id); n += 1) id = `${base}-${n}`;
+    ids.add(id);
+    // Own checks are named after the anchor (Reached by or a later note column), never in it.
+    // `check:` opens the cell or follows `;`, `,` or `(`, so "Health check: GET /health" is no own check.
+    const ownCheck = raw.slice(3).some((c) => /(?:^|[;,(]\s*)`?check:\s*\S/i.test(c));
+    const text = `Wiring: ${piece} → ${file} (anchor: ${anchor}${reachedBy ? `; reached by: ${reachedBy}` : ''})`;
+    // Not provable by grep in the repo: stdin (`-`), an option, absolute, drive (`C:x`) or UNC paths, `..`.
+    const greppable = anchor !== '' && file !== '' && !ownCheck && !file.startsWith('-') && !isAbsolute(file)
+      && !/^[A-Za-z]:/.test(file) && !/^[\\/]{2}/.test(file) && !file.split(/[\\/]/).includes('..');
+    out.push({
+      id,
+      text,
+      wiring: true,
+      ...(greppable ? { check: { argv: ['grep', '-nF', '-e', anchor, '--', file], timeout_s: WIRING_CHECK_TIMEOUT_S } } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * Is this the grep check `draft` wrote for a § Wiring row? Only that shape is
+ * exempt from path drift in `verify` (its file is meant to change after
+ * approval). A check the approver wrote by hand for a wiring row keeps the
+ * `changed-since-approval` mark like any other check.
+ */
+export function isDraftedWiringCheck(criterion) {
+  const argv = criterion?.check?.argv;
+  return Boolean(criterion?.wiring) && Array.isArray(argv) && argv.length === 6
+    && argv[0] === 'grep' && argv[1] === '-nF' && argv[2] === '-e' && argv[4] === '--';
+}
+
+// A GFM code span: a run of backticks, content, the same run (`` a`b `` keeps its inner backtick).
+const CODE_SPAN_RE = /^(`+)(?!`)([\s\S]*?[^`])\1(?!`)/;
+
+/** A table cell without the code span the PRD template puts around it; GFM strips one space each side. */
+function unticked(cell) {
+  const s = cell.trim();
+  const m = CODE_SPAN_RE.exec(s);
+  if (!m || m[0].length !== s.length) return s;
+  const inner = m[2];
+  return /^ .* $/s.test(inner) && inner.trim() ? inner.slice(1, -1) : inner;
+}
+
+/**
+ * A file or anchor cell: its leading code span, also when a note follows
+ * (`` `src/a.ts` (new) ``). A cell that does not start with one is taken whole,
+ * so a code span inside a note never becomes the file.
+ */
+function codeSpan(cell) {
+  const s = cell.trim();
+  const m = CODE_SPAN_RE.exec(s);
+  return m ? unticked(m[0]) : s;
+}
+
+/**
+ * Today's criteria of a source document: MVP items when it has any, else the
+ * PRD's § 3 scenarios plus its § Wiring rows. `kind` pins the reading of a
+ * source whose acceptance contract already exists. Shared by `draft` and the
+ * drift check, so a wiring criterion is never reported as "no longer in the source".
+ * @param {string} markdown
+ * @param {'mvp'|'prd'} [kind]
+ */
+export function sourceCriteriaOf(markdown, kind) {
+  const mvp = kind === 'prd' ? [] : criteriaFromMvp(markdown);
+  if (mvp.length || kind === 'mvp') return { kind: 'mvp', criteria: mvp };
+  return { kind: 'prd', criteria: [...criteriaFromPrd(markdown), ...wiringFromPrd(markdown)] };
+}
+
 function slugify(text) {
   const s = text
     .normalize('NFKD')
@@ -294,7 +408,9 @@ function sectionBody(markdown, startRe, endRe) {
  * A fresh, unapproved v001. Every source criterion starts at level `unset`: no
  * source format carries a required/optional marker, so classification belongs
  * to whoever approves. The built-in GATES criterion (the project's full quality
- * gate) is added as required; the approver may lower it to optional.
+ * gate) is added as required; the approver may lower it to optional. A
+ * § Wiring row with a grep check (#2467, {@link wiringFromPrd}) also starts as
+ * required: its check is already concrete.
  */
 export function draftContract({ id, sourcePath, sourceKind, criteria }) {
   return {
@@ -309,7 +425,7 @@ export function draftContract({ id, sourcePath, sourceKind, criteria }) {
         level: 'required',
         check: { gate: GATE_CHECK, timeout_s: DEFAULT_GATE_TIMEOUT_S },
       },
-      ...criteria.map((c) => ({ ...c, level: 'unset' })),
+      ...criteria.map((c) => ({ ...c, level: c.wiring && c.check ? 'required' : 'unset' })),
     ],
     bound: { ...DEFAULT_BOUND },
     approval: null,

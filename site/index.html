@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Session Orchestrator | Claude Code plugin · Codex CLI · Cursor</title>
-<meta name="description" content="This free Claude Code plugin also runs in Codex CLI, Cursor and Pi. Plan your session, check each round with your tests and pick up where you left off.">
+<title>Session Orchestrator | Claude Code plugin · Codex CLI · Cursor · Pi</title>
+<meta name="description" content="It agrees on a plan with you, runs your tests after each round of changes, and writes notes in your repo so the next session can continue.">
 <link rel="canonical" href="https://session-orchestrator.com/">
 <link rel="alternate" hreflang="en" href="https://session-orchestrator.com/">
 <link rel="alternate" hreflang="de" href="https://session-orchestrator.com/de">
@@ -14,16 +14,16 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Session Orchestrator">
 <meta property="og:url" content="https://session-orchestrator.com/">
-<meta property="og:title" content="Session Orchestrator | Claude Code plugin · Codex CLI · Cursor">
-<meta property="og:description" content="This free Claude Code plugin also runs in Codex CLI, Cursor and Pi. Plan your session, check each round with your tests and pick up where you left off.">
+<meta property="og:title" content="Session Orchestrator | Claude Code plugin · Codex CLI · Cursor · Pi">
+<meta property="og:description" content="It agrees on a plan with you, runs your tests after each round of changes, and writes notes in your repo so the next session can continue.">
 <meta property="og:image" content="https://session-orchestrator.com/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Session Orchestrator: From your task to checked work. The commands /session, /go and /close beside an illustration of an agent workshop under human direction.">
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Session Orchestrator | Claude Code plugin · Codex CLI · Cursor">
-<meta name="twitter:description" content="This free Claude Code plugin also runs in Codex CLI, Cursor and Pi. Plan your session, check each round with your tests and pick up where you left off.">
+<meta name="twitter:title" content="Session Orchestrator | Claude Code plugin · Codex CLI · Cursor · Pi">
+<meta name="twitter:description" content="It agrees on a plan with you, runs your tests after each round of changes, and writes notes in your repo so the next session can continue.">
 <meta name="twitter:image" content="https://session-orchestrator.com/og.png">
 <meta name="twitter:image:alt" content="Session Orchestrator: From your task to checked work. The commands /session, /go and /close beside an illustration of an agent workshop under human direction.">
 
@@ -40,7 +40,7 @@
       "@type": "WebPage",
       "@id": "https://session-orchestrator.com/",
       "url": "https://session-orchestrator.com/",
-      "name": "Session Orchestrator | Claude Code plugin · Codex CLI · Cursor",
+      "name": "Session Orchestrator | Claude Code plugin · Codex CLI · Cursor · Pi",
       "inLanguage": "en",
       "isPartOf": {
         "@id": "https://session-orchestrator.com/#website"
@@ -82,7 +82,7 @@
       "url": "https://session-orchestrator.com/",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "macOS, Linux",
-      "description": "This free Claude Code plugin also runs in Codex CLI, Cursor and Pi. Plan your session, check each round with your tests and pick up where you left off.",
+      "description": "It agrees on a plan with you, runs your tests after each round of changes, and writes notes in your repo so the next session can continue.",
       "license": "https://opensource.org/licenses/MIT",
       "codeRepository": "https://github.com/Kanevry/session-orchestrator",
       "downloadUrl": "https://www.npmjs.com/package/session-orchestrator",
@@ -124,13 +124,13 @@
 <link rel="preload" as="font" type="font/woff2" href="/fonts/source-sans-3-var.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/ibm-plex-mono-400.woff2" crossorigin>
 <script src="/assets/thread.js?v=20261113"></script>
-<link rel="stylesheet" href="/assets/site.css?v=20261118">
+<link rel="stylesheet" href="/assets/site.css?v=20261214">
 </head>
 <body class="home">
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.23.0</span></span></a>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.24.0</span></span></a>
     <nav class="nav" aria-label="Main"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide">Guide</a><a href="/lead">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a></nav>
     <p class="lang"><a href="/" aria-current="page" lang="en">EN</a><a href="/de" lang="de">DE</a></p>
     <details class="nav-menu"><summary>Menu</summary><nav class="nav" aria-label="Mobile navigation"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide">Guide</a><a href="/lead">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a><a class="menu-de" href="/de" lang="de" hreflang="de">Deutsch</a></nav></details>
@@ -143,10 +143,12 @@
 
   <section class="hero" id="top" aria-labelledby="h1" data-group="hero">
     <div class="wrap hero-top">
-      <h1 class="h1" id="h1"><span><span class="nw">Your AI agent,</span> <span class="nw">with a plan</span></span> <span>and a memory.</span></h1>
+      <h1 class="h1" id="h1"><span>Your AI coding agent,</span> <span>with a plan, a check</span> <span>and a memory.</span></h1>
       <div class="act">
-        <p class="what">Your coding tool writes the code: Claude Code, Codex, Cursor or Pi. <b>This free plugin keeps the work in order.</b></p>
-        <a class="h-btn" href="#install">Install the plugin <svg viewBox="0 0 14 14" aria-hidden="true" focusable="false"><path d="M2.5 5l4.5 4.5L11.5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+        <p class="what">It agrees on a plan with you, runs your tests after each round of changes, and writes notes in your repo so the next session can continue.</p>
+        <p class="act-k">In the Claude Code chat, after adding the marketplace:</p>
+        <div class="cmd-row"><code><b>/plugin</b> install <span class="nw">session-orchestrator</span><wbr>@kanevry</code><button class="copy" type="button" data-copy="/plugin install session-orchestrator@kanevry">Copy</button></div>
+        <a class="h-btn" href="#install">All install steps <svg viewBox="0 0 14 14" aria-hidden="true" focusable="false"><path d="M2.5 5l4.5 4.5L11.5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
       </div>
     </div>
 
@@ -159,7 +161,7 @@
         <span class="yes-card" id="yes-card" role="note"><span class="ck">Real run, shortened</span><code>Ready to execute? Use /go to begin&nbsp;…</code></span>
       </div>
       <div class="st st-rounds" id="rounds-st">
-        <p class="lab lab-rounds run" data-t="1.0">Rounds, checked with your tests.</p>
+        <p class="lab lab-rounds run" data-t="1.0"><code class="h-cmd">round 1 · 2 · 3</code>Rounds, checked with your tests.</p>
       </div>
       <div class="st st-done"><span class="dot dot-done run" data-t="1.88"></span><p class="lab lab-done run" data-t="1.9"><code class="h-cmd">/close</code>Noted for<br> next time.</p></div>
     </div>
@@ -191,13 +193,13 @@
         <div class="job-line" data-n="5" data-ghost="1"></div>
       </div>
     </div>
-    <div class="cap-row"><p class="cap">Real lines from one run on a demo project, shortened. Claude Code, plugin 5.19.0, 13 Nov 2026.</p><a class="all" href="/commands">All commands</a></div><!-- site-numbers:historical: the version of that one dated run, not the current release -->
+    <div class="cap-row"><p class="cap">Real lines from one run on a demo project, shortened. “Fix pass” is the second try that repairs what the check found. Claude Code, plugin 5.19.0, 13 Nov 2026.</p><a class="all" href="/commands">All commands</a></div><!-- site-numbers:historical: the version of that one dated run, not the current release -->
   </section>
 
   <section class="h-sec wrap" id="next" aria-labelledby="next-h" data-group="s2">
     <div class="sec-head">
-      <h2 class="h2" id="next-h">Next time picks up the thread.</h2>
-      <p class="h-lede">Its memory is plain text in your project: what's done, what's next, and the rules you said yes to. <code>/close</code> leaves the thread where your next <code>/session</code> picks it up.</p>
+      <h2 class="h2" id="next-h">The next session continues here.</h2>
+      <p class="h-lede">Its memory is notes in your repo, in plain text: what's done, what's next, and the rules you said yes to. <code>/close</code> writes them, and your next <code>/session</code> reads them.</p>
     </div>
     <div class="h-proof" id="proof">
       <div class="said">
@@ -245,7 +247,7 @@
           <p><strong>Type these two lines in the Claude Code chat</strong>, one after the other.</p>
           <div class="cmd-row"><code><b>/plugin</b> marketplace add Kanevry/<span class="nw">session-orchestrator</span></code><button class="copy" type="button" data-copy="/plugin marketplace add Kanevry/session-orchestrator">Copy</button></div>
           <div class="cmd-row"><code><b>/plugin</b> install <span class="nw">session-orchestrator</span><wbr>@kanevry</code><button class="copy" type="button" data-copy="/plugin install session-orchestrator@kanevry">Copy</button></div>
-          <p class="then">Once per project: <code class="i">/bootstrap <span class="nw">--fast</span> <span class="nw">--no-interview</span></code>. Then <code class="i">/session</code> gives you a plan, and nothing in your code changes until you answer <code class="i">/go</code>.</p>
+          <p class="then">Once per project: <code class="i">/bootstrap <span class="nw">--fast</span> <span class="nw">--no-interview</span></code> (skips the setup questions). Then <code class="i">/session</code> gives you a plan, and nothing in your code changes until you answer <code class="i">/go</code>.</p>
         </div>
         <div class="pane" id="p-codex">
           <h3 class="pane-h">Codex</h3>
@@ -293,7 +295,7 @@
     <ul class="limits" id="limits">
       <li>It writes no code itself.<span>Your coding tool does.</span></li>
       <li>It trains no model.</li>
-      <li>Windows is best effort.<span>macOS and Linux are checked before every release; Windows runs a smoke test in CI but has no native acceptance, and reported Windows bugs get fixed.</span></li>
+      <li>Windows gets less testing.<span>macOS and Linux are checked before every release; Windows runs a smoke test in CI but has no native acceptance, and reported Windows bugs get fixed.</span></li>
     </ul>
   </section>
 
@@ -319,7 +321,7 @@
 </main>
 
 <footer class="foot"><div class="wrap"><div class="footer-main"><a class="brand" href="/">session-orchestrator</a><p>An open-source project by <a href="https://www.gotzendorfer.at/?utm_source=session-orchestrator&amp;utm_medium=footer&amp;utm_campaign=cross-promo" rel="author">Bernhard Götzendorfer</a>.</p>
-<p>Also by the author · WalkAITalkie for dictation on the Mac</p></div><div class="footer-links"><nav aria-label="More links"><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a><a href="https://www.npmjs.com/package/session-orchestrator">npm</a><a href="/guide">Guide</a><a href="/lead">Lead session</a><a href="/llms.txt">llms.txt</a><a href="/impressum">Imprint</a><a href="/datenschutz">Privacy</a></nav><a class="support-link" href="https://paypal.me/Kanevry">Buy me a coffee, if this helped.</a></div></div></footer>
+<p>Also by the author · WalkAITalkie for dictation on the Mac</p></div><div class="footer-links"><nav aria-label="More links"><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a><a href="https://www.npmjs.com/package/session-orchestrator">npm</a><a href="/guide">Guide</a><a href="/lead">Lead session</a><a href="/llms.txt">llms.txt</a><a href="/impressum">Imprint</a><a href="/datenschutz">Privacy</a><a href="/trust">Trust</a></nav><a class="support-link" href="https://paypal.me/Kanevry">Buy me a coffee, if this helped.</a></div></div></footer>
 <script src="/_vercel/insights/script.js" defer></script>
 <script src="/assets/ui.js?v=20261118" defer></script>
 </body>

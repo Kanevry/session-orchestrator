@@ -4,7 +4,7 @@ user-invocable: false
 tags: [orchestration, execution, agents, waves]
 model: inherit
 model-preference: opus
-model-preference-codex: gpt-6.2-sol
+model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-sonnet-4-6
 description: >
   Use this skill when executing the agreed session plan in waves with role-based execution and parallel subagents. Handles inter-wave
@@ -125,7 +125,7 @@ Store this value for use throughout the session — it is needed by the simplifi
 
 ## Pre-Wave 1b: Initialize STATE.md
 
-> Skip entirely if `persistence: false`. Otherwise, before dispatching Wave 1, write `<state-dir>/STATE.md` (YAML frontmatter + Markdown body), then VALIDATE `total-waves` against the resolved shape — do not skip this step, a plan whose wave count the shape does not produce must never be dispatched silently. Full template, the shape-mismatch AUQ procedure, and the Docs Tasks Persistence extension (A3 / #230): [references/wave-executor-state-init.md](references/wave-executor-state-init.md).
+> Skip entirely if `persistence: false`, or if session-start Phase 1.5 left a foreign plan in place ("Not released", #2451). Otherwise, before dispatching Wave 1, write `<state-dir>/STATE.md` (YAML frontmatter + Markdown body), then VALIDATE `total-waves` against the resolved shape — do not skip this step, a plan whose wave count the shape does not produce must never be dispatched silently. Full template, the shape-mismatch AUQ procedure, and the Docs Tasks Persistence extension (A3 / #230): [references/wave-executor-state-init.md](references/wave-executor-state-init.md).
 
 **Read WHEN:** before the first wave dispatches, every session with `persistence: true`; the VALIDATE step must not be skipped.
 
@@ -195,7 +195,7 @@ Each agent prompt MUST include:
 
 1. **Clear scope boundary**: "You are working on [X]. Do NOT modify files outside [paths]."
 2. **Full context**: file paths, current code structure, issue description. If a bite-sized executable plan exists at `docs/plans/<feature>.md` for the wave's tasks (see `skills/write-executable-plan/SKILL.md`), include the path in each agent's prompt and instruct the agent to follow the plan's 5-step structure verbatim.
-3. **Acceptance criteria**: measurable definition of done
+3. **Acceptance criteria**: measurable definition of done, plus the task's `Wiring:` lines from the plan (`skills/session-plan/wave-template.md`), copied verbatim with this sentence: "A piece counts as done only when it is connected at the named file. Report `WIRED: <piece> → <file>:<line>` for each line, or `UNWIRED: <piece> — <reason>` when you could not connect it." A task with `Wiring: none` gets no sentence.
 4. **Rule references**: the wave's applicable rules are injected automatically as the `<APPLICABLE-RULES>` block produced by `scripts/print-applicable-rules.mjs` (see `wave-loop.md` § "Pre-Dispatch: Glob-Scoped Rule Injection (#336/#694)"). The block is computed once per wave from the wave's `allowedPaths` and prepended to every agent prompt — do not hand-copy rule paths into the prompt. Past **learnings** arrive separately as the `<LEARNINGS-INDEX>` block from `scripts/print-learnings-index.mjs` (see `wave-loop.md` § "Pre-Dispatch: Learnings-Index Injection (#1014)"), computed **per agent** from its own file scope rather than once per wave.
 5. **Testing expectation** (need-gated): "Before writing any test, name the concrete bug a NEW test would catch that the existing suite does not. No nameable bug → write NO test and report `no-tests-needed: <reason>` — that is a SUCCESS outcome, not a gap. With a nameable bug: exactly one test for it. Running existing tests is always mandatory."
 6. **Commit instruction**: "Do NOT commit. The coordinator handles commits. Never `git stash`, `git add`, `git checkout --` or `git reset` either (PSA-007) — to compare against the pre-change state, read `git show HEAD:<path>` (or `git show <sha>:<path>`); it never touches the shared index." Measured 2026-09-02: two agents in one wave reached for `git stash` to build a baseline; both recovered, both were the same shape.

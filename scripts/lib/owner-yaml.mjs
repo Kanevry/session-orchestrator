@@ -11,7 +11,7 @@
  *
  *   owner:
  *     name: string                           (required, non-empty)
- *     language: 'de' | 'en'                  (required)
+ *     language: BCP-47 tag                   (required; e.g. 'en', 'de', 'pt-BR'; stored canonical)
  *   tone:
  *     style: 'direct' | 'neutral' | 'friendly'  (required)
  *     tonality: string                           (optional, free text)
@@ -242,7 +242,36 @@ export function resolveOwnerYamlPath(env = process.env) {
   return join(resolvePrivateConfigDir({ env }), OWNER_YAML_FILE);
 }
 
-const VALID_LANGUAGES = /** @type {const} */ (['de', 'en']);
+/**
+ * Canonical BCP-47 form of `value`, or `null` when it is not a well-formed tag.
+ * `Intl.getCanonicalLocales` throws RangeError on malformed input and TypeError
+ * on non-strings; both map to `null`. Empty and whitespace-padded values are
+ * malformed. Canonical form, e.g. 'pt-br' -> 'pt-BR'.
+ *
+ * BCP-47 also allows a 5–8 letter language subtag, so Intl alone accepts plain
+ * words ('english', 'deutsch', 'other'). The primary subtag must therefore be
+ * 2–3 letters (ISO 639), and 'und' (undetermined) is no language choice.
+ *
+ * CEILING (BV-004): a syntax check only. It does not know which languages
+ * exist, so 'xx' or 'qqq' pass. Built-in fixed texts exist in de/en only
+ * and fall back to en (docs/owner-config-schema.md).
+ *
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+export function canonicalizeLanguageTag(value) {
+  if (typeof value !== 'string' || value.length === 0) return null;
+  let canonical;
+  try {
+    canonical = Intl.getCanonicalLocales(value)[0];
+  } catch {
+    return null;
+  }
+  if (typeof canonical !== 'string') return null;
+  const primary = canonical.split('-')[0];
+  if (!/^[a-z]{2,3}$/.test(primary) || primary === 'und') return null;
+  return canonical;
+}
 const VALID_TONE_STYLES = /** @type {const} */ (['direct', 'neutral', 'friendly']);
 const VALID_OUTPUT_LEVELS = /** @type {const} */ (['lite', 'full', 'ultra']);
 const VALID_PREAMBLE_LEVELS = /** @type {const} */ (['minimal', 'verbose']);
@@ -433,9 +462,9 @@ export function validateOwnerSections(obj) {
       if (typeof owner.name !== 'string' || owner.name.trim().length === 0) {
         errors.push('owner.name is required and must be a non-empty string');
       }
-      if (!VALID_LANGUAGES.includes(owner.language)) {
+      if (canonicalizeLanguageTag(owner.language) === null) {
         errors.push(
-          `owner.language must be one of ${VALID_LANGUAGES.join(', ')}, got: ${JSON.stringify(owner.language)}`,
+          `owner.language must be a BCP-47 language tag (e.g. en, de, pt-BR), got: ${JSON.stringify(owner.language)}`,
         );
       }
     }
@@ -1142,6 +1171,9 @@ function loadOwnerConfigUnredacted(opts) {
   // of discarding the whole file (#820).
   const defaults = getDefaults();
   const config = { ...parsed };
+  // owner.language is stored in canonical BCP-47 form on read too (DE -> de, pt-br -> pt-BR),
+  // so consumers that compare it (hooks/on-session-start.mjs) see the canonical tag.
+  config.owner = { ...parsed.owner, language: canonicalizeLanguageTag(parsed.owner.language) };
   const droppedSections = [];
   const sectionWarnings = [];
 
@@ -1201,6 +1233,22 @@ function describeYamlError(err) {
     return `YAML parse error at line ${mark.line + 1}, column ${mark.column + 1}`;
   }
   return 'YAML parse error';
+}
+
+/**
+ * Shallow copy of `config` with `owner.language` in canonical BCP-47 form, so
+ * the file always holds the canonical tag ('pt-br' is written as 'pt-BR').
+ * Returns `config` unchanged when the tag is already canonical or malformed
+ * (validateOwnerConfig rejects malformed tags before this point).
+ *
+ * @param {object} config
+ * @returns {object}
+ */
+function withCanonicalLanguage(config) {
+  const owner = config.owner;
+  const canonical = canonicalizeLanguageTag(owner?.language);
+  if (canonical === null || canonical === owner.language) return config;
+  return { ...config, owner: { ...owner, language: canonical } };
 }
 
 /**
@@ -1280,7 +1328,7 @@ export function writeOwnerConfig(config, opts = {}) {
 
   let yamlStr;
   try {
-    yamlStr = yaml.dump(withEnumerableHashSalt(config), { lineWidth: 120, noRefs: true });
+    yamlStr = yaml.dump(withEnumerableHashSalt(withCanonicalLanguage(config)), { lineWidth: 120, noRefs: true });
   } catch (err) {
     return { written: false, errors: [`failed to serialise config to YAML: ${err.message}`] };
   }

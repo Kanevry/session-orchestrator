@@ -3,14 +3,8 @@
  * (STATE.md write-lock + staging-fence commit-mutex) split out of
  * session-lock.mjs in #630 (A1 barrel-preserving split).
  *
- * This is a PURE leaf: it imports NOTHING (Node stdlib only used inline). Both
- * scripts/lib/locks/state-md-lock.mjs and staging-fence-lock.mjs import these
- * three helpers so the previously-shared `nowIso` / `delay` / `parseLockBody`
- * live in exactly one place instead of being duplicated across the two modules.
- *
- * It does NOT import session-lock.mjs (which re-exports the two protocol
- * modules) — the dependency edge points locks/* → lock-body, never the reverse,
- * so there is no import cycle.
+ * Both state-md-lock.mjs and staging-fence-lock.mjs import `nowIso` and `delay`.
+ * Keep this module independent of the session-lock barrel to avoid a cycle.
  */
 
 /**
@@ -33,11 +27,8 @@ export function delay(ms) {
 
 /**
  * Parse a lock-file body shared by the state-lock and staging-fence-lock.
- * Both locks use identical { pid, host, acquiredAt, holder } shape so a single
- * parser serves both. Returns null on any malformed input.
- *
- * Moved verbatim from session-lock.mjs in #630 — behaviour preserved exactly
- * (renamed from parseStateLock in #558 M4 because it serves both locks).
+ * Both locks use the same { pid, host, acquiredAt, holder } fields.
+ * Returns null on any malformed input.
  *
  * @param {string} raw
  * @returns {{ pid: number, host: string, acquiredAt: string, holder: string }|null}

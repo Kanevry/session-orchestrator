@@ -1040,6 +1040,7 @@ export const SITEMAP_PAGES = Object.freeze([
   { page: 'impressum/index.html', loc: 'https://session-orchestrator.com/impressum' },
   { page: 'datenschutz/index.html', loc: 'https://session-orchestrator.com/datenschutz' },
   { page: 'terms/index.html', loc: 'https://session-orchestrator.com/terms' },
+  { page: 'trust/index.html', loc: 'https://session-orchestrator.com/trust' },
 ]);
 
 const URL_BLOCK_RE = /<url>([\s\S]*?)<\/url>/g;

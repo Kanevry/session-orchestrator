@@ -663,7 +663,7 @@ function note(msg) {
  *
  * Reuses the repo's own POSIX lock primitive (`tryAcquireFileLock`) rather than
  * hand-rolling one — the same `linkSync` create-or-fail skeleton the state-lock
- * and staging-fence locks use. `staleCheck: 'pid'` is the correct policy HERE
+ * uses. `staleCheck: 'pid'` is the correct policy HERE
  * (unlike on `session.lock`, where the recorded pid is the ephemeral hook's):
  * the tailer records its OWN long-lived pid, so a dead pid means a crashed
  * tailer whose lock must be reclaimed.

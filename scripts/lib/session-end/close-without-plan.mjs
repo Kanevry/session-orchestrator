@@ -43,6 +43,8 @@ const EVENT_LOCK_ACQUIRED = 'orchestrator.session.lock.acquired';
  * leaves that event unread: the started time then falls back to the registry
  * entry, else to now, and the record lists `started_at` among
  * `_backfill_incomplete_fields` — never a guessed time.
+ * {@link readRealEnd} likewise reads back to the owner's own end, however old.
+ * A pruned end answers `no-session-end-event`.
  */
 export const REQUIRED_EVENTS_WINDOW_DAYS = null;
 
@@ -82,6 +84,52 @@ function readOwnEvents(repoRoot, rawId) {
     /* unreadable events ledger → fall through to the registry / now */
   }
   return { startedAt, label };
+}
+
+/**
+ * When did session `id` really end (#2451)? A `sessions.jsonl` record does not
+ * prove it: the SessionStart backfill also writes `abandoned` for a long silent
+ * session whose tab is still open. The proof is the id's own
+ * `orchestrator.session.ended` with a reason other than `clear` (the tab works
+ * on under a new id) or `resume`, as its LAST lifecycle event: a later
+ * `session.started` or `turn.stopped` means it goes on. A `compact` start is the
+ * same running process and no sign. The other events of the id are none either:
+ * `session.backfill_completed`, `session.lock.released` and the rest of the
+ * SessionEnd tail follow the end, a backfill even hours later.
+ *
+ * Reading stops at that event, so an archive missing before it does not matter;
+ * one missing after it could hide a return.
+ * CEILING (BV-004): a crashed session, or one whose end was already pruned
+ * (`events-rotation.max-backups`), has no such event, and its plan stays for a
+ * person to drop. Revisit when such leftovers are counted.
+ *
+ * @param {string} repoRoot
+ * @param {string} id  native id of the owner
+ * @returns {{ endedMs: number }|{ reason: 'last-event-not-an-end'|'no-session-end-event'
+ *   |'events-ledger-unreadable'|'events-history-incomplete' }}  `endedMs` is NaN without a usable time
+ */
+export function readRealEnd(repoRoot, id) {
+  let last = null;
+  const scan = scanEventsBackwards({
+    filePath: eventsFilePath(repoRoot),
+    filter: id,
+    budgetMs: EVENTS_SCAN_BUDGET_MS,
+    onRecord: (ev) => {
+      if (ev?.session_id !== id) return false;
+      const lifecycle = ev.event === 'orchestrator.session.ended' || ev.event === 'orchestrator.turn.stopped'
+        || (ev.event === 'orchestrator.session.started' && ev.native_source !== 'compact');
+      if (lifecycle) last = ev;
+      return lifecycle;
+    },
+  });
+  // A matching line that does not parse may be the return itself.
+  if (scan.truncated || scan.unreadable.length > 0 || scan.malformed_lines > 0) return { reason: 'events-ledger-unreadable' };
+  if (!last) return { reason: 'no-session-end-event' };
+  if (last.event !== 'orchestrator.session.ended' || typeof last.reason !== 'string' || ['clear', 'resume'].includes(last.reason)) {
+    return { reason: 'last-event-not-an-end' };
+  }
+  if (scan.gaps.length > 0) return { reason: 'events-history-incomplete' };
+  return { endedMs: Date.parse(last.timestamp) };
 }
 
 /** `started_at` of this session's own registry entry, or null. */

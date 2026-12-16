@@ -48,6 +48,7 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -575,9 +576,10 @@ const LOOP_BLOCKED_SAMPLE_MS = 20;
  */
 function startLoopBlockedMeter() {
   let blockedMs = 0;
-  let last = Date.now();
+  // #2458: monotonic, so a wall-clock jump never reads as a blocked loop.
+  let last = performance.now();
   const timer = setInterval(() => {
-    const now = Date.now();
+    const now = performance.now();
     blockedMs += Math.max(0, now - last - LOOP_BLOCKED_SAMPLE_MS);
     last = now;
   }, LOOP_BLOCKED_SAMPLE_MS);
@@ -585,7 +587,7 @@ function startLoopBlockedMeter() {
   return {
     // The in-progress gap counts too: after a long block the interval callback
     // may not have run yet when a probe callback asks.
-    read: () => blockedMs + Math.max(0, Date.now() - last - LOOP_BLOCKED_SAMPLE_MS),
+    read: () => blockedMs + Math.max(0, performance.now() - last - LOOP_BLOCKED_SAMPLE_MS),
     stop: () => clearInterval(timer),
   };
 }
@@ -890,15 +892,26 @@ export const PROBES = [
     // #1848: do the runtime deps of the plugin install THIS code runs from
     // resolve? Install-level, not repo-scoped — no repoRoot arg; the module
     // defaults to its own plugin root. node:* only, no process, installs
-    // nothing. `null` means every dependency resolves (missing: 0); an
-    // unreadable package.json is `degraded`, persisted as missing: null —
-    // a check that could not run is not a zero (absent is not zero).
+    // nothing. #2452: each measurement is null only if its own check failed.
     id: 'runtime-readiness',
     spec: local('./runtime-readiness.mjs'),
     fn: 'checkRuntimeReadinessBanner',
     network: false,
-    args: () => ({}),
-    telemetry: (r) => ({ missing: r === null ? 0 : (r?.degraded ? null : (r?.missing?.length ?? null)) }),
+    args: ({ env }) => ({ env }),
+    telemetry: (r) => {
+      if (r === null) return { missing: 0, env_copies: 0 };
+      return {
+        missing: r.depsUnreadable ? null : r.missing.length,
+        env_copies: r.envUnreadable ? null : r.envCopies.reduce((n, f) => n + f.files.length, 0),
+      };
+    },
+    // #2196: only the environment finding repeats weekly; one key per file, so
+    // a new copy in a known directory is news. Missing dependencies break
+    // skills now and stay visible at every start: no facts = always reported.
+    repeatFacts: (r) => (r?.depsUnreadable || r?.missing?.length > 0 ? [] : [
+      ...(r?.envCopies ?? []).flatMap(({ kind, dir, files }) => files.map((f) => ({ key: `${kind}:${dir}:${f}` }))),
+      ...(r?.envUnreadable ?? []).map((file) => ({ key: `unreadable:${file}` })),
+    ]),
   },
   {
     id: 'moc-staleness',
@@ -1017,6 +1030,24 @@ export const PROBES = [
           refresh_spawned: r.refresh === 'spawned' ? 1 : 0,
         }
       : undefined),
+  },
+  {
+    // #2387: nudge toward AGENTS.md as the one instruction file. Silent for
+    // AGENTS.md alone or a byte-identical pair.
+    id: 'instruction-file',
+    spec: local('./claude-md-budget-lint.mjs'),
+    fn: 'checkInstructionFile',
+    network: false,
+    args: ({ repoRoot }) => ({ repoRoot }),
+    // HR-101: every state is a standing state (nearly every fleet repo has only
+    // CLAUDE.md today; some repos keep a deliberately split pair, one file per
+    // harness), so the repeat gate shows each at most once per
+    // REPEAT_INTERVAL_DAYS per repo. `differ`/`pointer` key on the content
+    // hash: an edit to either file is a new fact and reports at once.
+    repeatFacts: (r) => (r?.state ? [{ key: r.contentHash ? `${r.state}:${r.contentHash}` : r.state }] : []),
+    // 0 clean/none, 1 claude-only, 2 differ, 3 pointer — the firing rate stays
+    // measurable while the line is suppressed (HR-105).
+    telemetry: (r) => ({ state: { 'claude-only': 1, differ: 2, pointer: 3 }[r?.state] ?? 0 }),
   },
 ];
 
@@ -1142,9 +1173,10 @@ async function withWorkDeadline(promise, budgetMs, meter) {
     return v;
   });
 
-  const t0 = Date.now();
+  // #2458: work time on the monotonic clock, the same clock as the meter.
+  const t0 = performance.now();
   const blocked0 = meter.read();
-  const workElapsed = () => Date.now() - t0 - (meter.read() - blocked0);
+  const workElapsed = () => performance.now() - t0 - (meter.read() - blocked0);
 
   for (;;) {
     const remaining = budgetMs - workElapsed();

@@ -41,7 +41,7 @@
 
 import { isShellCommandTool, readStdin, emitAllow, emitDeny } from '../scripts/lib/io.mjs';
 import { resolveProjectDir, resolveConfigFile } from '../scripts/lib/platform.mjs';
-import { readJson } from '../scripts/lib/common.mjs';
+import { readJson, resolveInstructionFile } from '../scripts/lib/common.mjs';
 import { readProcessLocalSessionIds } from '../scripts/lib/session-identity/own-session.mjs';
 import { hasReadInSession } from './_lib/transcript-history.mjs';
 import { resolveHost, matchesBypass } from './_lib/vcs-create-matcher.mjs';
@@ -90,13 +90,9 @@ import path from 'node:path';
  * This file already truncates `command` twice (bypass-matched and
  * no-templates-found), both at `slice(0, 80)`. Those are one-line **stderr log**
  * lines, where 80 is the terminal-width convention — a different consumer class.
- * The repo's precedent for bounding a bash command inside a **structured record
- * field** is `hooks/pre-bash-staging-fence.mjs` (`staged_paths[].command`,
- * `slice(0, 512)`), and `permissionDecisionReason` is exactly that: a structured
- * field, not a log line. Reusing 512 follows the matching house convention
- * instead of inventing a third number. Reusing 80 would clip a realistic
- * `gh pr create --title … --body …` mid-flag, defeating the recognisability the
- * line exists to provide.
+ * The structured `permissionDecisionReason` field has room for 512 characters.
+ * An 80-character limit would clip a realistic `gh pr create --title … --body …`
+ * mid-flag and make the command harder to recognise.
  *
  * Bound check: the fixed part of this reason measures 348 chars (see the
  * call-site table in `scripts/lib/io.mjs`), so the worst case is 348 + 512 +
@@ -249,7 +245,13 @@ async function main() {
   try {
     const { _parseTemplatesFirst } = await import('../scripts/lib/config/templates-first.mjs');
     const { readFile } = await import('node:fs/promises');
-    const config = _parseTemplatesFirst(await readFile(path.join(projectDir, resolveConfigFile()), 'utf8'));
+    // #2387: read the instruction file that EXISTS — the platform's own name
+    // first (CLAUDE.md on Claude Code/Cursor, AGENTS.md on Codex/Pi), the other
+    // one only when it is missing or empty. None at all → throw → enforce.
+    const prefer = resolveConfigFile() === 'AGENTS.md' ? 'agents' : 'claude';
+    const instr = resolveInstructionFile(projectDir, { prefer });
+    if (!instr) throw new Error('no instruction file');
+    const config = _parseTemplatesFirst(await readFile(instr.path, 'utf8'));
     if (!config.enabled) {
       process.stderr.write('ℹ pre-bash-templates-first: templates-first.enabled is false — allowing\n');
       return emitAllow();

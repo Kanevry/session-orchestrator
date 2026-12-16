@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Befehle: Welchen tippst du, und was passiert danach</title>
-<meta name="description" content="Alle 34 Befehle von session-orchestrator nach Situation: wann du welchen nutzt, was du bekommst, wie du ihn in Claude Code, Codex, Cursor und Pi tippst und was er ändert.">
+<meta name="description" content="Alle 34 Befehle von session-orchestrator nach Situation. So nutzt du sie in Claude Code, Codex, Cursor und Pi und siehst, was sie liefern und ändern.">
 <link rel="canonical" href="https://session-orchestrator.com/de/commands">
 <link rel="alternate" hreflang="en" href="https://session-orchestrator.com/commands">
 <link rel="alternate" hreflang="de" href="https://session-orchestrator.com/de/commands">
@@ -13,7 +13,7 @@
 <meta property="og:site_name" content="Session Orchestrator">
 <meta property="og:url" content="https://session-orchestrator.com/de/commands">
 <meta property="og:title" content="Befehle: Welchen tippst du, und was passiert danach">
-<meta property="og:description" content="Alle 34 Befehle von session-orchestrator nach Situation: wann du welchen nutzt, was du bekommst, wie du ihn in Claude Code, Codex, Cursor und Pi tippst und was er ändert.">
+<meta property="og:description" content="Alle 34 Befehle von session-orchestrator nach Situation. So nutzt du sie in Claude Code, Codex, Cursor und Pi und siehst, was sie liefern und ändern.">
 <meta property="og:image" content="https://session-orchestrator.com/de/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -21,7 +21,7 @@
 <meta property="og:locale" content="de_DE">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Befehle: Welchen tippst du, und was passiert danach">
-<meta name="twitter:description" content="Alle 34 Befehle von session-orchestrator nach Situation: wann du welchen nutzt, was du bekommst, wie du ihn in Claude Code, Codex, Cursor und Pi tippst und was er ändert.">
+<meta name="twitter:description" content="Alle 34 Befehle von session-orchestrator nach Situation. So nutzt du sie in Claude Code, Codex, Cursor und Pi und siehst, was sie liefern und ändern.">
 <meta name="twitter:image" content="https://session-orchestrator.com/de/og.png">
 <meta name="twitter:image:alt" content="Session Orchestrator: Aus deiner Aufgabe wird geprüfte Arbeit. Die Befehle /session, /go und /close neben einer illustrierten Agentenwerkstatt unter menschlicher Leitung.">
 <link rel="icon" href="/favicon.svg">
@@ -83,7 +83,7 @@
 <link rel="preload" as="font" type="font/woff2" href="/fonts/space-grotesk-latin.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/source-sans-3-var.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/ibm-plex-mono-400.woff2" crossorigin>
-<link rel="stylesheet" href="/assets/site.css?v=20261118">
+<link rel="stylesheet" href="/assets/site.css?v=20261214">
 <link rel="stylesheet" href="/assets/commands.css?v=20261113">
 </head>
 <body class="guide-page commands-page">
@@ -91,11 +91,10 @@
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/de"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.23.0</span></span></a>
+    <a class="brand" href="/de"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.24.0</span></span></a>
     <nav class="nav" aria-label="Hauptnavigation">
       <a href="/guide#how-it-works" hreflang="en">Ablauf</a>
       <a href="/de/commands" aria-current="page">Befehle</a>
-      <a href="/de#install">Installieren</a>
       <a href="/guide" hreflang="en">Anleitung</a>
       <a href="/lead" hreflang="en">Lead</a>
       <a href="https://github.com/Kanevry/session-orchestrator">GitHub</a>
@@ -104,11 +103,12 @@
     <details class="nav-menu"><summary>Menü</summary><nav class="nav" aria-label="Mobile Navigation">
       <a href="/guide#how-it-works" hreflang="en">Ablauf</a>
       <a href="/de/commands" aria-current="page">Befehle</a>
-      <a href="/de#install">Installieren</a>
       <a href="/guide" hreflang="en">Anleitung</a>
       <a href="/lead" hreflang="en">Lead</a>
       <a href="https://github.com/Kanevry/session-orchestrator">GitHub</a>
+      <a class="menu-de" href="/commands" lang="en" hreflang="en">English</a>
     </nav></details>
+    <a class="top-install" href="/de#install">Installieren</a>
   </div>
 </header>
 
@@ -203,7 +203,7 @@
       <dt>Du bekommst</dt><dd>Es liest dein Repository (Git-Stand, Issues, CI, Umgebung) und schlägt vor, woran du arbeitest. Nichts ändert sich, bis du zustimmst.</dd>
       <dt>Modi</dt><dd><ul class="modes"><li><code>housekeeping</code> aufräumen und pflegen</li><li><code>feature</code> eine klare Funktion bauen (am besten für die erste Session)</li><li><code>deep</code> große oder unklare Änderung: erst untersuchen, dann bauen (der Standard)</li><li><code>ultradeep</code> ein optionales, längeres Profil von deep für eine benannte Forschungsfrage; kein vierter Typ</li></ul></dd>
       <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session [housekeeping|feature|deep|ultradeep] [task]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:session deep</code></dd><dt>Cursor</dt><dd><code>/session deep</code></dd><dt>Pi</dt><dd><code>/session</code></dd></dl></dd>
-      <dt>Wirkung</dt><dd><span class="touch touch-files">Ändert Dateien</span> <span class="asks">fragt vorher</span> <span class="touch-note">nur den Session-Stand (STATE.md, Session-Sperre); Code wartet auf /go</span></dd>
+      <dt>Wirkung</dt><dd><span class="touch touch-files">Ändert Dateien</span> <span class="asks">fragt vorher</span> <span class="touch-note">nur die Session-Notizen (STATE.md, eine Textdatei in deinem Repo) und eine Sperre, damit zwei Sessions sich nicht stören; Code wartet auf /go</span></dd>
       <dt>Braucht</dt><dd>/bootstrap ist erledigt. Gibt es noch keinen Session-Verlauf, fragt ein einfaches /session zuerst nach Aufgabe und Modus.</dd>
       <dt>Danach</dt><dd>Stimme dem Plan mit <code>/go</code> zu.</dd>
       </dl>
@@ -213,10 +213,10 @@
       <h3><a class="cmd-name" href="#go"><code>/go</code></a> <span class="start-badge">Hier anfangen</span></h3>
       <dl class="cmd-facts">
       <dt>Wann</dt><dd>Du hast den Session-Plan gelesen und bist einverstanden.</dd>
-      <dt>Du bekommst</dt><dd>Die vereinbarte Arbeit, erledigt in Runden (Waves). Jede Runde wird mit deinen Tests geprüft, und du bekommst eine Zusammenfassung des Fortschritts.</dd>
+      <dt>Du bekommst</dt><dd>Die vereinbarte Arbeit, erledigt in Runden. Jede Runde wird mit deinen Tests geprüft, und du bekommst eine Zusammenfassung des Fortschritts.</dd>
       <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/go [instructions]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:go</code></dd><dt>Cursor</dt><dd><code>/go</code></dd><dt>Pi</dt><dd><code>/go</code></dd></dl></dd>
       <dt>Wirkung</dt><dd><span class="touch touch-files">Ändert Dateien</span> <span class="touch-note">ändert Code nach dem Plan; ohne Plan tut es nichts</span></dd>
-      <dt>Braucht</dt><dd>Einen Plan aus /session in diesem Chat, oder die pausierte STATE.md dieser Session.</dd>
+      <dt>Braucht</dt><dd>Einen Plan aus /session in diesem Chat, oder die Notizen, die diese Session beim Pausieren hinterlassen hat (STATE.md).</dd>
       <dt>Danach</dt><dd>Tippe <code>/close</code>, wenn die Runden fertig sind.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/go/SKILL.md">Quelle: skills/go/SKILL.md</a></p>
@@ -227,7 +227,7 @@
       <dt>Wann</dt><dd>Die Arbeit dieser Session ist fertig und du willst sie abschließen.</dd>
       <dt>Du bekommst</dt><dd>Die volle Prüfung, einen sauberen Commit, Issues für das, was offen bleibt, und eine Zusammenfassung der Session.</dd>
       <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/close</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:close</code></dd><dt>Cursor</dt><dd><code>/close</code></dd><dt>Pi</dt><dd><code>/close</code></dd></dl></dd>
-      <dt>Wirkung</dt><dd><span class="touch touch-commits">Committet</span> <span class="touch-note">legt auch Issues an und pusht, wenn das so eingestellt ist; verweigert sich, wenn die STATE.md einer anderen Session gehört</span></dd>
+      <dt>Wirkung</dt><dd><span class="touch touch-commits">Committet</span> <span class="touch-note">legt auch Issues an und pusht, wenn das so eingestellt ist; verweigert sich, wenn gerade eine andere Session im selben Repo arbeitet</span></dd>
       <dt>Braucht</dt><dd>Eine aktive Session von dir. Argumente werden ignoriert.</dd>
       <dt>Danach</dt><dd>Starte die nächste Session mit <code>/session</code>.</dd>
       </dl>
@@ -368,7 +368,7 @@
       <h3><a class="cmd-name" href="#autopilot"><code>/autopilot</code></a></h3>
       <dl class="cmd-facts">
       <dt>Wann</dt><dd>Mehrere volle Sessions sollen von selbst laufen, während du weg bist.</dd>
-      <dt>Du bekommst</dt><dd>Wiederholte Schleifen aus Start, Plan, Bauen und Abschluss. 10 Notbremsen stoppen es; jeder Lauf steht in autopilot.jsonl.</dd>
+      <dt>Du bekommst</dt><dd>Wiederholte Schleifen aus Start, Plan, Bauen und Abschluss. 10 eingebaute Abbruchbedingungen können es beenden; jeder Lauf steht in autopilot.jsonl.</dd>
       <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/autopilot [--headless] [--max-sessions=N] [--max-hours=H] [--dry-run]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:autopilot</code></dd><dt>Cursor</dt><dd><code>/autopilot</code></dd><dt>Pi</dt><dd><code>/autopilot</code></dd></dl></dd>
       <dt>Wirkung</dt><dd><span class="touch touch-commits">Committet</span> <span class="touch-note">ändert und committet wie /go und /close; --dry-run führt nichts aus</span></dd>
       <dt>Braucht</dt><dd>Starte es auf oberster Ebene, nie in einer laufenden Session. --headless braucht eine Anmeldung bei <code>claude -p</code>.</dd>
@@ -632,7 +632,7 @@ expires-at: 2027-01-12</code></pre></li>
       <h3><a class="cmd-name" href="#portfolio"><code>/portfolio</code></a> <span class="start-badge start-badge--maint">Für Maintainer</span></h3>
       <dl class="cmd-facts">
       <dt>Wann</dt><dd>Du betreust viele Repositories und willst eine Übersicht über ihre Issues, MRs und ihr Alter.</dd>
-      <dt>Du bekommst</dt><dd>Eine Dashboard-Datei in deinem Vault: 01-projects/_PORTFOLIO.md.</dd>
+      <dt>Du bekommst</dt><dd>Eine Dashboard-Datei in deinem Notizordner (dem Vault aus deiner Session Config): 01-projects/_PORTFOLIO.md.</dd>
       <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/portfolio [--dry-run] [--repo &lt;name&gt;]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:portfolio</code></dd><dt>Cursor</dt><dd><code>/portfolio</code></dd><dt>Pi</dt><dd><code>/portfolio</code></dd></dl></dd>
       <dt>Wirkung</dt><dd><span class="touch touch-files">Ändert Dateien</span> <span class="touch-note">schreibt das Dashboard; --dry-run druckt nur den Diff</span></dd>
       <dt>Braucht</dt><dd><code>gitlab-portfolio.enabled: true</code> und einen Vault-Ordner in deiner Session Config; glab oder gh angemeldet.</dd>
@@ -698,7 +698,7 @@ expires-at: 2027-01-12</code></pre></li>
     <article class="cmd-card" id="tmux-layout" data-command="tmux-layout">
       <h3><a class="cmd-name" href="#tmux-layout"><code>/tmux-layout</code></a></h3>
       <dl class="cmd-facts">
-      <dt>Wann</dt><dd>In einer langen Session willst du STATE.md, CI und Ereignisse nebeneinander sehen.</dd>
+      <dt>Wann</dt><dd>In einer langen Session willst du die Session-Notizen (STATE.md), CI und Ereignisse nebeneinander sehen.</dd>
       <dt>Du bekommst</dt><dd>Ein tmux-Layout mit 4 Bereichen zum Zuschauen. Der Chat bleibt in deinem Terminal.</dd>
       <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/tmux-layout [--layout debug]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:tmux-layout</code></dd><dt>Cursor</dt><dd><code>/tmux-layout</code></dd><dt>Pi</dt><dd><code>/tmux-layout</code></dd></dl></dd>
       <dt>Wirkung</dt><dd><span class="touch touch-read">Liest nur</span> <span class="touch-note">öffnet Bereiche nur zum Zuschauen</span></dd>
@@ -771,6 +771,7 @@ expires-at: 2027-01-12</code></pre></li>
         <ul class="stack">
           <li><a href="/impressum">Impressum</a></li>
           <li><a href="/datenschutz">Datenschutz</a></li>
+          <li><a href="/trust" hreflang="en">Sicherheit (Englisch)</a></li>
         </ul>
       </div>
     </div>

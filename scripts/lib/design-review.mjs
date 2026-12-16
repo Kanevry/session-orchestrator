@@ -30,7 +30,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { eventsFilePath, sessionAttribution } from './events.mjs';
 import { readLock } from './session-lock.mjs';
@@ -90,12 +90,85 @@ export function probeRenderedTarget(repoRoot, uiPaths = []) {
   };
 }
 
+/** Files a brand profile directory (`designer extract`, agentic-designer#193) must hold. */
+export const BRAND_PROFILE_FILES = Object.freeze(['brand.candidate.json', 'taste.md']);
+
+/**
+ * Pure: the `brandProfile:` value in the YAML frontmatter (first `---` block)
+ * of a design context, or `null` when there is none or it is empty.
+ *
+ * @param {string} text
+ * @returns {string|null}
+ */
+export function readBrandProfileValue(text) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(text ?? ''));
+  if (!m) return null;
+  const line = m[1].split(/\r?\n/).find((l) => /^brandProfile\s*:/.test(l));
+  if (line === undefined) return null;
+  const value = line.replace(/^brandProfile\s*:/, '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+  return value === '' ? null : value;
+}
+
+/**
+ * The brand profile a design context refers to, in three states that are never
+ * conflated (issue #2415):
+ *   - `present`    — the context names a directory inside the repo that holds
+ *                    `brand.candidate.json` and `taste.md`; `brand_profile` is its
+ *                    repo-relative path (POSIX separators).
+ *   - `absent`     — no context file, or no `brandProfile` in its frontmatter.
+ *   - `unreadable` — named, but the context cannot be read, the path is absolute
+ *                    or leaves the repo (also through a symlink), or the directory
+ *                    or one of its files is missing. `reason` says which.
+ *
+ * @param {string} repoRoot
+ * @param {string|null} contextPath absolute path of the design context, or null
+ * @returns {{ state: 'present'|'absent'|'unreadable', brand_profile: string|null, reason: string|null }}
+ */
+export function resolveBrandProfile(repoRoot, contextPath) {
+  const absent = { state: 'absent', brand_profile: null, reason: null };
+  const unreadable = (reason) => ({ state: 'unreadable', brand_profile: null, reason });
+  if (!contextPath || !existsSync(contextPath)) return absent;
+  let text;
+  try {
+    text = readFileSync(contextPath, 'utf8');
+  } catch (err) {
+    return unreadable(`design context unreadable (${err.code ?? 'read error'})`);
+  }
+  const declared = readBrandProfileValue(text);
+  if (declared === null) return absent;
+  if (isAbsolute(declared)) return unreadable(`brandProfile "${declared}" is absolute; use a path relative to the repo root`);
+  const root = resolve(repoRoot);
+  const dir = resolve(root, declared);
+  const rel = relative(root, dir);
+  if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    return unreadable(`brandProfile "${declared}" leaves the repo root`);
+  }
+  let realDir;
+  let realRoot;
+  try {
+    realDir = realpathSync(dir);
+    realRoot = realpathSync(root);
+  } catch {
+    return unreadable(`brandProfile directory "${declared}" does not exist`);
+  }
+  const realRel = relative(realRoot, realDir);
+  if (realRel === '' || realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
+    return unreadable(`brandProfile "${declared}" resolves through a symlink outside the repo root`);
+  }
+  if (!statSync(realDir).isDirectory()) return unreadable(`brandProfile "${declared}" is not a directory`);
+  const missing = BRAND_PROFILE_FILES.filter((f) => !existsSync(join(realDir, f)));
+  if (missing.length > 0) return unreadable(`brandProfile "${declared}" lacks ${missing.join(', ')}`);
+  return { state: 'present', brand_profile: rel.split(sep).join('/'), reason: null };
+}
+
 /**
  * Optional design inputs, detected defensively. Each is a path or `null`.
+ * `brand_profile` is set only in state `present` (see `resolveBrandProfile`);
+ * `brand_profile_state` and `brand_profile_reason` carry the other two states.
  *
  * @param {string} repoRoot
  * @param {{ homeDir?: string }} [opts]
- * @returns {{ design_context: string|null, review_contract: string|null }}
+ * @returns {{ design_context: string|null, review_contract: string|null, brand_profile: string|null, brand_profile_state: 'present'|'absent'|'unreadable', brand_profile_reason: string|null }}
  */
 export function findDesignInputs(repoRoot, opts = {}) {
   const home = opts.homeDir ?? homedir();
@@ -109,9 +182,13 @@ export function findDesignInputs(repoRoot, opts = {}) {
     join(home, '.codex', 'skills', contractRel),
     join(home, '.agents', 'skills', contractRel),
   ];
+  const brand = resolveBrandProfile(repoRoot, existsSync(contextPath) ? contextPath : null);
   return {
     design_context: existsSync(contextPath) ? contextPath : null,
     review_contract: contractCandidates.find((p) => existsSync(p)) ?? null,
+    brand_profile: brand.brand_profile,
+    brand_profile_state: brand.state,
+    brand_profile_reason: brand.reason,
   };
 }
 

@@ -56,6 +56,7 @@ import {
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { StringDecoder } from 'node:string_decoder';
 import { getProjectDir, resolveEventsLedgerRoot, SO_SHARED_DIR } from './platform.mjs';
 import { readLock } from './session-lock.mjs';
@@ -546,7 +547,9 @@ export async function emitEvent(type, payload = {}, opts = {}) {
  * emits. With `opts.onceFile`, that file's mtime and size join the key, so a
  * rewritten (e.g. rebound) manifest is reported again. Any marker failure other
  * than EEXIST still emits: over-reporting beats a silent gap. Markers live in
- * gitignored `.orchestrator/tmp/` and are never cleaned here.
+ * gitignored `.orchestrator/tmp/`. CEILING (BV-004): nothing cleans them — one
+ * 25-byte file per key, and an age-based cleanup would let an old key report
+ * again. Revisit when one type's directory passes 10,000 files.
  *
  * @param {string} type
  * @param {object} payload
@@ -1015,7 +1018,7 @@ export function listEventSourcesNewestFirst(opts = {}) {
  *   7.9 MB ledger to answer one question is the cost that made it do so.
  *   NOTE: with a filter set, `malformed_lines` counts only unreadable lines
  *   AMONG THE MATCHING ones — the rest are never parsed.
- * @param {number} [opts.budgetMs] — wall-clock budget. When it runs out before
+ * @param {number} [opts.budgetMs] — budget, on the monotonic clock (#2458). When it runs out before
  *   a stop, the walk ends with `truncated: true` — which is NOT "not found":
  *   the caller must report undeterminable, never a clean negative.
  * @returns {{stopped: boolean, truncated: boolean, malformed_lines: number,
@@ -1034,8 +1037,9 @@ export function scanEventsBackwards(opts = {}) {
   }
   const chunkBytes =
     Number.isInteger(opts.chunkBytes) && opts.chunkBytes > 0 ? opts.chunkBytes : SCAN_CHUNK_BYTES;
-  const deadline = Number.isFinite(budgetMs) ? Date.now() + budgetMs : null;
-  const outOfTime = () => deadline !== null && Date.now() > deadline;
+  // #2458: Use monotonic time for the in-process scan budget.
+  const deadline = Number.isFinite(budgetMs) ? performance.now() + budgetMs : null;
+  const outOfTime = () => deadline !== null && performance.now() > deadline;
 
   const scanned = [];
   const unreadable = [];

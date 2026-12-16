@@ -1,9 +1,9 @@
 {
   "name": "session-orchestrator",
-  "version": "5.23.0",
-  "description": "A repeatable Plan, Go, Close workflow for AI coding sessions: /session reads your repo and agrees the scope, /go runs the work in waves with a quality gate between each, /close verifies and commits. Runs on Claude Code, Codex CLI, Cursor and Pi.",
+  "version": "5.24.0",
+  "description": "Your AI coding agent, with a plan, a check and a memory. Free and open source (MIT license). For Claude Code, Codex CLI, Cursor and Pi.",
   "author": {
-    "name": "Bernhard Goetzendorfer"
+    "name": "Bernhard Götzendorfer"
   },
   "homepage": "https://session-orchestrator.com",
   "repository": "https://github.com/Kanevry/session-orchestrator",

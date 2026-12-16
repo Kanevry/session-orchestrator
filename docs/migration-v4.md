@@ -308,7 +308,8 @@ git clone https://github.com/Kanevry/session-orchestrator ~/so-3.24.0
 cd ~/so-3.24.0 && git checkout v3.24.0 && npm install
 ```
 
-Then, inside Claude Code, remove the marketplace-installed copy and add the clone as the
+Keep this clone for the rollback only: Claude Code copies every file in it, ignored ones
+such as `.env.local` included. Then, inside Claude Code, remove the marketplace-installed copy and add the clone as the
 plugin source (`/plugin marketplace add ~/so-3.24.0`, then install from it) and restart the
 editor. If you are unsure of the exact `/plugin` subcommands on your build, run `/plugin`
 with no arguments — it lists them.

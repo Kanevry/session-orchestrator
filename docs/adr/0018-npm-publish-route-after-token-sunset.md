@@ -99,3 +99,15 @@ Supersedes "the rehearsal is a real patch version" (Decision) and the matching i
 ## Implementation note (2026-11-11, evening): no required reviewer
 
 Supersedes "bound to a GitHub environment with required reviewers" (Option B, How and Risk) and, in the implementation note of 2026-11-02, "required reviewer: the owner" (job `publish`) and "has a required reviewer (the owner)" (environment `npm-publish`). On the owner's word (2026-11-11 19:5x, recorded in #1906 notes 297304/297308; queue #9856: releases end to end without a step in between), the required reviewer of the environment `npm-publish` was removed; its deployment policy still admits only `v*` tags. Releases and the probe now publish unattended. What stands in for the click: the tag rule, the `guard` job (tag equals `v` + `package.json` version, registry lookup), `npm audit signatures`, npm's trusted-publisher binding to repository, workflow and environment, and `.husky/pre-push`, which lets a tag reach `github` only on a proven curated snapshot or on a version-only probe on one (`scripts/lib/mirror-probe.mjs`, #1906). Residual risk (named in the decision request, queue #10056): anyone who can push a `v*` tag to the mirror from a checkout without the hook publishes without a further human step.
+
+## Implementation note (2026-12-14): route B is the default (#1923)
+
+The revisit trigger of #1923 is met. 5.23.0 was published through route B: GitHub Actions run 48876486867 finished the jobs `guard`, `publish` and **Verify public npm install** successfully, and `npm view session-orchestrator@5.23.0 dist.attestations` shows the SLSA provenance. Route B has carried real releases since 5.21.0.
+
+- `release.mjs --publish` now takes route B by default (`resolvePublishMode`). Route C is the explicit switch `--publish --stage` (and `--check --stage` for its preflight); `--trusted` stays accepted as a no-op alias. `--stage` is refused beside `--direct` or `--trusted`, and with `--reconcile`, `--resume-tail`, `--set-version` or alone.
+- A plain `release --check` runs the route B preflight, because it checks the route `--publish` would take.
+- `--direct` stays for now, marked as ending with the classic token route on 2027-01-01, when npm stops accepting a direct publish with a granular token. It is removed after that date (#1923).
+- New advisory preflight row `release-followups`: open GitLab issues labelled `area:release` and open issues whose title names the next release, read with `glab issue list`. It never fails `--check`, and "not measurable" (glab missing, unauthenticated, timed out, no GitLab remote) is reported as such, never as zero.
+- New advisory preflight row `security-advisories` (#2472): repository security reports on the GitHub mirror still in triage or draft after more than 7 days, the time `SECURITY.md` promises, read with `gh api`. It never blocks a release, so a release that ships the security fix stays possible. "Not measurable" (gh missing, unauthenticated, no access, timed out) is reported as such, never as "none".
+
+The earlier notes stay as history; where they call Option C the default of `--publish`, this note supersedes them.

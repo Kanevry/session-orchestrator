@@ -31,6 +31,7 @@ When your prompt names a diff, branch, commit range or MR but no wave plan or se
 ### 1. Implementation Correctness
 - Read each changed file and verify the implementation matches the task description
 - Check for incomplete implementations (TODO comments, placeholder values, hardcoded data)
+- Check that every new piece is reachable: for each planned `Wiring:` line, grep the anchor in the named file. For a new export, route, handler, hook, env var or config key without a plan line, count its non-test hits (`rg -nw '<name>' --glob '!*test*' --glob '!*spec*'`) and subtract its own definition line(s). Zero remaining callers is a finding: built, not wired.
 - Verify error handling follows project patterns (typed errors, no generic throws)
 - Check that new code follows existing patterns in the codebase
 - Flag diff-size vs. value mismatches: >20 LoC added or a new abstraction introduced for a marginal/single-use gain. Simplicity is a quality attribute — hacky complexity for small wins is a finding, not a tradeoff

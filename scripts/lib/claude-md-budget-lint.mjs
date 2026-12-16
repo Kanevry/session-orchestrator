@@ -61,6 +61,7 @@
  * - skills/bootstrap/SKILL.md § Phase 4.5 (bootstrap wiring)
  */
 
+import { createHash } from 'node:crypto';
 import { readFileSync, existsSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { basename, resolve, sep } from 'node:path';
@@ -534,6 +535,121 @@ function main() {
   }
 
   process.exit(result.violations.length > 0 && args.mode === 'hard' ? 1 : 0);
+}
+
+// ---------------------------------------------------------------------------
+// Probe `instruction-file` (#2387) — lives here, not in its own module, because
+// every extra shipped file counts toward the claude-full edition's 505-file
+// limit (#2299/#2410); this module already reads the instruction file.
+// ---------------------------------------------------------------------------
+
+/*
+ * AGENTS.md is the canonical project-instruction file on every platform.
+ * Claude Code reads AGENTS.md alone from v2.1.277 on; when BOTH files exist it
+ * loads only CLAUDE.md, so an AGENTS.md that differs from it never reaches the
+ * model there. The probe reports the states the operator can fix:
+ *
+ *   - both present, contents differ → `state: 'differ'`      (warn, rate-limited per content)
+ *   - CLAUDE.md is a pure `@AGENTS.md` pointer → `state: 'pointer'` (warn, rate-limited
+ *     per content): Claude Code follows the import, our own readers do not.
+ *   - only CLAUDE.md present        → `state: 'claude-only'` (warn, rate-limited)
+ *
+ * Silent (`null`): only AGENTS.md; both byte-identical (a generated copy).
+ * `warn` is the softest severity that renders: the runner's `severityOf` maps
+ * every other value to `ok`.
+ *
+ * Stateless by design: the once-per-7-days limit is the runner's repeat gate
+ * (`repeatFacts` on the registry entry in `session-start-probes.mjs`), keyed
+ * on `state` and, for `differ`/`pointer`, on `contentHash` — a deliberately
+ * split pair (one file per harness) repeats weekly, a changed pair reports at
+ * once. The repeat state sits beside the events ledger, which a linked
+ * worktree maps to its main checkout, so the limit holds per repo.
+ */
+
+const INSTRUCTION_FILE_VERSION_NOTE = 'Claude Code v2.1.277+, v2.1.281+ for Bedrock or telemetry-off sessions';
+
+/** Read a file as a Buffer; `null` when it cannot be read. */
+function readBufferOrNull(p) {
+  try {
+    return readFileSync(p);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Is CLAUDE.md a pure import pointer to AGENTS.md? First non-empty line is
+ * `@AGENTS.md` (or `@./AGENTS.md`) and the file carries no Session Config of
+ * its own. Mirror of `isPointerOnly()` in skills/claude-md-drift-check/checker.mjs,
+ * opposite direction.
+ *
+ * @param {Buffer} claude
+ * @returns {boolean}
+ */
+function isAgentsPointer(claude) {
+  const text = claude.toString('utf8');
+  const first = text.split(/\r?\n/).find((l) => l.trim() !== '');
+  if (!first || !/^@(?:\.\/)?AGENTS\.md\s*$/.test(first.trim())) return false;
+  return !/^##\s+Session Config\b/m.test(text);
+}
+
+/**
+ * Check which project-instruction file(s) the repo carries.
+ *
+ * @param {object} opts
+ * @param {string} opts.repoRoot — absolute repo root
+ * @returns {{severity: 'warn', state: 'differ'|'pointer'|'claude-only', contentHash?: string, message: string}|null}
+ *   `null` when nothing is to be done (only AGENTS.md, both identical, neither
+ *   file, or the files could not be read).
+ */
+export function checkInstructionFile({ repoRoot } = {}) {
+  if (typeof repoRoot !== 'string' || repoRoot.length === 0) return null;
+  let found;
+  try {
+    found = resolveInstructionFile(repoRoot);
+  } catch {
+    return null;
+  }
+  if (!found || found.kind !== 'claude') return null; // none, or AGENTS.md alone
+
+  if (found.other) {
+    const claude = readBufferOrNull(found.path);
+    const agents = readBufferOrNull(found.other);
+    // Unreadable → cannot tell; never claim a divergence that was not measured.
+    if (!claude || !agents || claude.equals(agents)) return null;
+    const contentHash = createHash('sha256').update(claude).update('\0').update(agents).digest('hex').slice(0, 16);
+    if (isAgentsPointer(claude)) {
+      // Claude Code follows the import, but our own readers (resolveInstructionFile,
+      // parse-config) take the non-empty CLAUDE.md first and find no Session Config.
+      return {
+        severity: 'warn',
+        state: 'pointer',
+        contentHash,
+        message:
+          '⚠ instruction-file: CLAUDE.md only imports AGENTS.md — Claude Code follows the import, but '
+          + 'session-orchestrator reads CLAUDE.md first when both exist and finds no Session Config there. '
+          + 'Delete CLAUDE.md. Repeats at most once per 7 days while the files stay unchanged.',
+      };
+    }
+    return {
+      severity: 'warn',
+      state: 'differ',
+      contentHash,
+      message:
+        `⚠ instruction-file: ${basename(found.path)} and ${basename(found.other)} differ — `
+        + 'Claude Code loads only CLAUDE.md when both exist, so AGENTS.md is ignored there. '
+        + 'Consolidate the content into AGENTS.md and delete CLAUDE.md. '
+        + 'Repeats at most once per 7 days while the files stay unchanged.',
+    };
+  }
+
+  return {
+    severity: 'warn',
+    state: 'claude-only',
+    message:
+      '⚠ instruction-file: only CLAUDE.md found — AGENTS.md is the canonical instruction file on every platform. '
+      + `Run \`git mv CLAUDE.md AGENTS.md\` (needs ${INSTRUCTION_FILE_VERSION_NOTE}). Repeats at most once per 7 days.`,
+  };
 }
 
 const __filename = fileURLToPath(import.meta.url);

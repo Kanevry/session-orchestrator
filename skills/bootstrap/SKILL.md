@@ -6,11 +6,11 @@ argument-hint: "[--fast|--standard|--deep] [--no-interview] [--upgrade <tier>]"
 tags: [bootstrap, setup, scaffold, init]
 model: sonnet
 model-preference: sonnet
-model-preference-codex: gpt-6.2-sol
+model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-sonnet-4-6
 description: >
   Use this skill when scaffolding the minimum repository structure required by session-orchestrator.
-  Invoked automatically by the Bootstrap Gate when CLAUDE.md, Session Config,
+  Invoked automatically by the Bootstrap Gate when AGENTS.md, Session Config,
   or bootstrap.lock is missing. Also available as /bootstrap for manual invocation.
   Three intensity tiers: fast (demos/spikes), standard (MVPs), deep (production/team).
 ---
@@ -30,7 +30,7 @@ continue into any other skill.
 
 The flags below cover special cases (re-adopting an existing repo, upgrading a tier, syncing rules). If you don't recognize the case in the description, you don't need the flag.
 
-> **Instruction file alias:** Bootstrap creates and reads `CLAUDE.md` (or `AGENTS.md` on Codex CLI). The two are transparent aliases — pick one, never both. Resolution rule: see `skills/_shared/instruction-file-resolution.md`.
+> **Instruction file:** Bootstrap writes ONLY `AGENTS.md`, on every platform (Claude Code, Codex CLI, Cursor, Pi) — no `CLAUDE.md`, no symlink. Claude Code reads `AGENTS.md` directly from v2.1.277 (v2.1.281 for Amazon Bedrock and telemetry-disabled sessions). A repo with only a legacy `CLAUDE.md` is still read; recommend `git mv CLAUDE.md AGENTS.md` once. Never both, never merged. Resolution rule: see `skills/_shared/instruction-file-resolution.md`.
 
 ### Standard usage (no flags)
 
@@ -59,7 +59,7 @@ skill without dispatching to a tier template.
 | Flag | When to use it |
 |------|----------------|
 | `--upgrade <tier>` | You bootstrapped `fast` earlier and now need `standard` or `deep`. Idempotent — writes only the delta. Refuses downgrade. Valid: `fast → standard`, `fast → deep`, `standard → deep`. |
-| `--retroactive` | The repo already has `CLAUDE.md` (or `AGENTS.md` on Codex CLI) + `## Session Config` but no `bootstrap.lock` (manually bootstrapped before the gate existed). Writes the lock based on file inventory; **makes no scaffolding changes**. Commit: `chore: bootstrap lock (retroactive)`. |
+| `--retroactive` | The repo already has `AGENTS.md` (or a legacy `CLAUDE.md`) + `## Session Config` but no `bootstrap.lock` (manually bootstrapped before the gate existed). Writes the lock based on file inventory; **makes no scaffolding changes**. Commit: `chore: bootstrap lock (retroactive)`. |
 | `--refresh-lock` | Your `bootstrap.lock` already has valid `version`/`tier` fields but the freshness probe flags it as stale or plugin-version-drifted — `--retroactive` is a no-op here. Acknowledges the current plugin version and resets the freshness clock (`refreshed-at` + `refreshed-plugin-version`) without touching the lock's original bootstrap provenance. Also appends missing runtime and hook-log `.gitignore` lines. No scaffolding, no auto-commit. |
 | `--sync-rules` | Pull canonical rules from the plugin's `rules/` library into `.claude/rules/`. Preserves local rules (files without the plugin source header). Standalone — does not touch `bootstrap.lock`. |
 | `--ecosystem-health` | Run the ecosystem-health wizard: detects CI provider + package manager, prompts for health endpoints, pipelines, and critical issue labels. Writes the config block + `.orchestrator/policy/ecosystem.json`. No scaffolding, no auto-commit. |
@@ -70,7 +70,7 @@ All flag-driven flows are idempotent — running twice with no upstream change i
 
 ## Overview
 
-This skill runs when the Bootstrap Gate is closed (missing CLAUDE.md, Session Config, or `.orchestrator/bootstrap.lock`) or when the user invokes `/bootstrap` directly. It scaffolds the minimum structure required by all session-orchestrator skills, commits it, and writes the lock file that opens the gate for all future invocations.
+This skill runs when the Bootstrap Gate is closed (missing AGENTS.md, Session Config, or `.orchestrator/bootstrap.lock`) or when the user invokes `/bootstrap` directly. It scaffolds the minimum structure required by all session-orchestrator skills, commits it, and writes the lock file that opens the gate for all future invocations.
 
 **Anti-bureaucracy contract:** On a first-time full bootstrap (no tier flags, no `--no-interview`), expect **7–9** `AskUserQuestion` prompts in three fixed blocks — not an open-ended wizard. (1) **Tier/stack** (Phase 2): one tier-confirmation question, plus an optional second archetype question when `PATH_TYPE = public` and archetype confidence is low (Standard/Deep only). (2) **Owner persona** (Phase 3.5): five questions from `scripts/lib/owner-interview.mjs` (first-run only). (3) **Dispatcher autonomy** (Phase 3.5.1): one question from `scripts/lib/config/dispatcher-autonomy-capture.mjs`. Flagged flows (`--upgrade`, `--retroactive`, `--sync-rules`, `--ecosystem-health`) and `--no-interview` skip some or all of these blocks. In a headless run (`codex exec`, `claude -p`) a question is a failed bootstrap, not a pause: measured 2026-11-02 under `codex exec`, 2 of 4 `--fast --no-interview` runs stopped on the tier question and wrote no `bootstrap.lock`.
 
@@ -99,7 +99,7 @@ Store `INVOCATION_MODE = transitive | direct`.
 - `public`: the resolved baseline is absent, empty, or points to a missing directory. Use plugin-bundled templates.
 - Existing but invalid configured baseline: abort before dispatch; report the reader's sanitized error reason; for `producer-missing` also surface the `message` and the migrate-or-unconfigure choice (see `public-fallback.md` § Step 1).
 
-Pass `PATH_TYPE` into Phase 1 and all subsequent phases. All tier templates (`fast-template.md`, `standard-template.md`, `deep-template.md`) must consult `public-fallback.md` for CLAUDE.md generation and archetype file sourcing when `PATH_TYPE = public`.
+Pass `PATH_TYPE` into Phase 1 and all subsequent phases. All tier templates (`fast-template.md`, `standard-template.md`, `deep-template.md`) must consult `public-fallback.md` for instruction-file generation and archetype file sourcing when `PATH_TYPE = public`.
 
 ## Phase 1: Detect Tier + Archetype
 
@@ -130,7 +130,7 @@ Present exactly one `AskUserQuestion` unless:
 - `$ARGUMENTS` includes `--no-interview` → `CONFIRMED_TIER = RECOMMENDED_TIER`, a tier flag wins (contract: SKILL.md § Invocation flag table)
 - `--retroactive` flag (no scaffolding at all, skip to Phase 4)
 
-**Language (#1562).** The question texts in this skill are written in German. Render every question, option description and report line in the operator's language: `owner.language` from `~/.config/session-orchestrator/owner.yaml` when that file exists (`de` or `en`), otherwise the language the operator writes in this session. Tier labels (`fast`, `standard`, `deep`) and archetype ids stay verbatim, because they are values; `(Empfohlen)` and `Abbrechen` follow the language (`(Recommended)`, `Cancel`).
+**Language (#1562).** The question texts in this skill are written in German. Render every question, option description and report line in the operator's language: `owner.language` from `~/.config/session-orchestrator/owner.yaml` when that file exists (any BCP-47 language tag, e.g. `de`, `en`, `fr`, `pt-BR`; default `en`), otherwise the language the operator writes in this session. Tier labels (`fast`, `standard`, `deep`) and archetype ids stay verbatim, because they are values; `(Empfohlen)` and `Abbrechen` follow the language (`(Recommended)`, `Cancel`).
 
 ```
 AskUserQuestion({
@@ -138,7 +138,7 @@ AskUserQuestion({
     question: "Leeres Repo erkannt. Basierend auf '<HEURISTIC_REASON>' empfehle ich **<RECOMMENDED_TIER>**. Passt das?",
     header: "Bootstrap",
     options: [
-      { label: "fast", description: "Nur CLAUDE.md + .gitignore + README. Für Demos, Spikes, Playgrounds." },
+      { label: "fast", description: "Nur AGENTS.md + .gitignore + README. Für Demos, Spikes, Playgrounds." },
       { label: "standard", description: "Fast + package.json/Manifest + TypeScript + Linting + Tests. Für MVPs und echte Produkte." },
       { label: "deep", description: "Standard + CI + CODEOWNERS + CHANGELOG. Für Production, Team, Langlebige Repos." },
       { label: "Abbrechen", description: "Bootstrap abbrechen. Das ursprüngliche Kommando wird ebenfalls abgebrochen." }
@@ -243,7 +243,7 @@ Entered when `$ARGUMENTS` contains `--upgrade <tier>`. No scaffolding questions 
 
 ## Retroactive Flow (`--retroactive`)
 
-Adopts an existing repo that already has `CLAUDE.md`/`AGENTS.md` + `## Session Config` but no `bootstrap.lock` — infers tier from file inventory and patches missing mandatory Session Config fields with defaults.
+Adopts an existing repo that already has `AGENTS.md` (or a legacy `CLAUDE.md`) + `## Session Config` but no `bootstrap.lock` — infers tier from file inventory and patches missing mandatory Session Config fields with defaults.
 
 See [references/bootstrap-retroactive-flow.md](references/bootstrap-retroactive-flow.md).
 
@@ -339,8 +339,8 @@ Pass the following context into the template execution:
 
 Follow the template's instructions precisely. The template is responsible for creating all files and the initial git commit.
 
-**Platform note for CLAUDE.md generation:**
-When `PATH_TYPE = public`, read `skills/bootstrap/public-fallback.md` for the full platform-specific CLAUDE.md generation logic (claude init path for Claude Code; `_minimal` template synthesis for Codex/Cursor). When `PATH_TYPE = private`, use the validated, staged flow in `private-contract.md`.
+**Platform note for instruction-file generation (always `AGENTS.md`):**
+When `PATH_TYPE = public`, read `skills/bootstrap/public-fallback.md` for the full platform-specific instruction-file generation logic (claude init path for Claude Code, output renamed to `AGENTS.md`; `_minimal` template synthesis for Codex/Cursor). When `PATH_TYPE = private`, use the validated, staged flow in `private-contract.md`.
 
 ## Phase 3.4: Vault-Registration Prompt (#190)
 
@@ -380,17 +380,17 @@ if (probe.status === 'pending') {
 
 > Closes session-orchestrator issue #681 (Epic #673 P3 — one-time per-repo dispatcher-autonomy capture). Cross-reference `.claude/rules/ask-via-tool.md` (AUQ via tool, not prose).
 
-**WHEN:** Runs after Phase 3.5 (Owner Persona Interview) and after the tier template has scaffolded `CLAUDE.md` (Phase 3 / Phase 3.3). A new project's CLAUDE.md never contains the committed `dispatcher-autonomy:` block, so bootstrap **always asks unless `--no-interview` is set**; then it writes `autonomy: off` without asking — the presence guard below is belt-and-suspenders for re-runs.
+**WHEN:** Runs after Phase 3.5 (Owner Persona Interview) and after the tier template has scaffolded `AGENTS.md` (Phase 3 / Phase 3.3). A new project's AGENTS.md never contains the committed `dispatcher-autonomy:` block, so bootstrap **always asks unless `--no-interview` is set**; then it writes `autonomy: off` without asking — the presence guard below is belt-and-suspenders for re-runs.
 
 **WHY (one-time guard):** The committed `## Dispatcher Autonomy` block is the never-re-ask marker. Detect "block absent" via `isDispatcherAutonomyBlockPresent($CLAUDE_MD_CONTENT)` — a raw `/^dispatcher-autonomy:\s*$/m` presence check on the file content. Do NOT use the resolved autonomy value from `$CONFIG` (it returns `'off'` for BOTH "absent" AND "present-with-off" and cannot distinguish first-run from a deliberate `off`).
 
-> **The guard is gated purely on committed-block PRESENCE, never on the resolved value.** A machine whose effective autonomy differs from the committed default — because `SO_DISPATCHER_AUTONOMY` or `owner.yaml` `dispatcher.autonomy` overrides it — STILL counts as "captured" the moment the committed block exists, and is never re-asked. Conversely a host with `owner.yaml` `dispatcher.autonomy` set but NO committed block is still asked once: a host-local override does NOT satisfy the migration guard; only the committed CLAUDE.md / AGENTS.md block does. Even a header-present-but-body-malformed block counts as PRESENT (a malformed block is the operator's to fix, not a re-prompt trigger).
+> **The guard is gated purely on committed-block PRESENCE, never on the resolved value.** A machine whose effective autonomy differs from the committed default — because `SO_DISPATCHER_AUTONOMY` or `owner.yaml` `dispatcher.autonomy` overrides it — STILL counts as "captured" the moment the committed block exists, and is never re-asked. Conversely a host with `owner.yaml` `dispatcher.autonomy` set but NO committed block is still asked once: a host-local override does NOT satisfy the migration guard; only the committed AGENTS.md (or legacy CLAUDE.md) block does. Even a header-present-but-body-malformed block counts as PRESENT (a malformed block is the operator's to fix, not a re-prompt trigger).
 
 **WHAT:** The coordinator dispatches ONE `AskUserQuestion` using the definition from `scripts/lib/config/dispatcher-autonomy-capture.mjs`:
 
 - **Dispatcher autonomy** — `off` (Recommended, fail-closed) | `advisory` | `autonomous-gated`
 
-On **any** answer (including `off`) the committed block is written, presented, and never re-asked. The writer persists ONLY the committed default — host-local overrides (`SO_DISPATCHER_AUTONOMY` env, `owner.yaml` `dispatcher.autonomy`) stay host-local and NEVER land in CLAUDE.md.
+On **any** answer (including `off`) the committed block is written, presented, and never re-asked. The writer persists ONLY the committed default — host-local overrides (`SO_DISPATCHER_AUTONOMY` env, `owner.yaml` `dispatcher.autonomy`) stay host-local and NEVER land in the instruction file.
 
 > **Capture writes the committed default; the runtime value flows through `resolveDispatcherAutonomy`.** This phase only persists the operator's one-time choice as the committed baseline. The EFFECTIVE autonomy at run time is resolved separately by `resolveDispatcherAutonomy()` in `scripts/lib/config/dispatcher-autonomy.mjs` with host-local precedence `SO_DISPATCHER_AUTONOMY` env > `owner.yaml` `dispatcher.autonomy` > committed > `off` (#653 pattern). Capture never reads or writes those override tiers — it writes the committed tier only.
 
@@ -406,7 +406,14 @@ import {
 } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/config/dispatcher-autonomy-capture.mjs';
 import { readFileSync } from 'node:fs';
 
-const claudeMdPath = `${REPO_ROOT}/CLAUDE.md`;
+// Write where the runtime reads: resolveInstructionFile() picks AGENTS.md when it is
+// the only file; with both present it picks CLAUDE.md on Claude Code / Cursor (that is
+// what Claude Code loads) and AGENTS.md on Codex / Pi (`prefer: 'agents'`). A fresh
+// bootstrap has written AGENTS.md just above. (`claudeMdPath` is the historical
+// parameter name of the writer API.)
+import { resolveInstructionFile } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/common.mjs';
+const prefer = ['codex', 'pi'].includes(process.env.SO_PLATFORM) ? 'agents' : 'claude';
+const claudeMdPath = resolveInstructionFile(REPO_ROOT, { prefer })?.path ?? `${REPO_ROOT}/AGENTS.md`;
 const content = readFileSync(claudeMdPath, 'utf8');
 if (!isDispatcherAutonomyBlockPresent(content)) {
   const q = getDispatcherAutonomyQuestion(); // option 1 = 'off' (Recommended, fail-closed)
@@ -421,7 +428,7 @@ if (!isDispatcherAutonomyBlockPresent(content)) {
 }
 ```
 
-**WHERE:** Appended as a standalone `## Dispatcher Autonomy` H2 in the repo's committed `CLAUDE.md` (NOT a key inside `## Session Config` — the standalone-H2 placement keeps `claude-md-drift-check` Check-6 parity green).
+**WHERE:** Appended as a standalone `## Dispatcher Autonomy` H2 in the repo's committed `AGENTS.md` (NOT a key inside `## Session Config` — the standalone-H2 placement keeps `claude-md-drift-check` Check-6 parity green).
 
 ## Phase 3.6: (Optional) Rules-Fetch Bridge
 
@@ -477,7 +484,7 @@ The template's initial git commit includes `bootstrap.lock`. If the template alr
 Non-blocking, informational — never gates Phase 5. Runs two probes against the just-scaffolded instruction file and folds both results into the Phase 5 summary:
 
 1. **Directive-count baseline.** Call `checkInstructionBudget({ repoRoot: REPO_ROOT })` from `scripts/lib/instruction-budget-guard.mjs`. It returns a banner string or `null`. On a fresh scaffold there is no `.claude/rules/` directory yet, so this returns `null`/empty — expected, not an error. The probe becomes meaningful only after `--sync-rules` populates `.claude/rules/`.
-2. **Raw-file budget lint.** Run the same lint Step 2c of `fast-template.md` already ran once (idempotent to re-run here for tiers that skip Step 2c, e.g. Standard/Deep archetype copies that don't go through the Fast-tier CLAUDE.md path):
+2. **Raw-file budget lint.** Run the same lint Step 2c of `fast-template.md` already ran once (idempotent to re-run here for tiers that skip Step 2c, e.g. Standard/Deep archetype copies that don't go through the Fast-tier instruction-file path):
 
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/lib/claude-md-budget-lint.mjs" --repo-root "$REPO_ROOT" --require-provenance --mode warn --json
@@ -498,7 +505,7 @@ If invoked directly via `/bootstrap`: report the created files list and stop.
 
 ## Critical Rules
 
-- **NEVER create application code during bootstrap** — only structural files (CLAUDE.md, .gitignore, README.md, manifests, CI). The feature that follows brings its own implementation.
+- **NEVER create application code during bootstrap** — only structural files (AGENTS.md, .gitignore, README.md, manifests, CI). The feature that follows brings its own implementation.
 - **NEVER skip the lock file write** — `.orchestrator/bootstrap.lock` is the gate's mechanical truth. Bootstrap without a lock file is incomplete.
 - **Fixed question budget, no ad-hoc prompts** — tier/stack (1–2), owner interview (5, Phase 3.5), dispatcher-autonomy capture (1, Phase 3.5.1) sum to **7–9** on a first-run full bootstrap; flag short-circuits reduce this, and `--no-interview` reduces the budget to 0 questions. A headless run (`codex exec`, `claude -p`) that cannot ask must default or abort and must never end its turn on a question. Make a best-effort tier recommendation and let the user correct via `/bootstrap --upgrade` later — do not add prompts beyond these blocks.
 - **ALWAYS commit** — bootstrap ends with a git commit. The lock file is part of that commit.

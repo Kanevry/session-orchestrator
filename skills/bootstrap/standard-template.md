@@ -878,7 +878,7 @@ After the commit succeeds, output a concise summary of all files created (Fast +
 
 ```
 Bootstrap (standard, <archetype>) complete. Created:
-  CLAUDE.md (or AGENTS.md)             — Session Config (7 mandatory fields, validated)
+  AGENTS.md                            — Session Config (7 mandatory fields, validated)
   .gitignore                            — stack-appropriate rules
   README.md                             — expanded with Installation, Usage, Dev
   .editorconfig                         — consistent editor settings

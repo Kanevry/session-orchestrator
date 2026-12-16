@@ -11,21 +11,19 @@ import { compileEntries } from './claude-full-bundle.mjs';
 import { analyzeAssets, restoreSourceUrls } from './claude-full-assets.mjs';
 import { vendorPartitions } from './claude-full-vendor.mjs';
 import { foldPrivateChunks, groupSharedChunks } from './claude-full-chunks.mjs';
-import { copyInstructions, TEST_PATH } from './claude-full-skills.mjs';
+import { copyInstructions, sharedReferenceViolations, TEST_PATH } from './claude-full-skills.mjs';
 import { applyOutputRewrites, credentialEnvText, hookGrantViolations, mcpClosure, mcpLaunchEntries } from './claude-full-checks.mjs';
 import { bundledPackages, noticeText } from './claude-full-notice.mjs';
 
 import { smokeHooks } from './claude-full-smoke.mjs';
 
 // BV-004: the directory portal rejects more than 512 files or a text file
-// above 256 KiB (#2299). The ceiling was 480 from ce2f6e97 with no recorded
-// reason; it is 505 since the rule library and bootstrap templates ship
-// (#2399, 502 files measured 2026-12-04; 505 since #2407 ships three more
-// scripts). With --repo the output carries .claude-plugin/marketplace.json
-// itself and counts it here; folding lazy chunks whose hoisted dependencies
-// are pure returned the slot for it (#2410): 503 files without --repo and
-// 504 with it, measured 2026-12-04. The 7-file margin covers what a
-// publication repo adds beside the output (.gitignore, workflow files).
+// above 256 KiB (#2299). With --repo the output includes and counts
+// .claude-plugin/marketplace.json (#2410). After removing redundant skill
+// entries, merging shared references and avoiding calls at module load
+// (#2453), --repo ships 496 files (505 before, both measured 2026-12-12). The
+// 7-file margin between 505 and 512 covers what a publication repo adds beside
+// the output (.gitignore, workflow files).
 // Revisit when the portal changes either limit or a build exceeds 505: then
 // shrink the output, do not raise this toward 512.
 const LIMIT = 262144;
@@ -173,15 +171,15 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
   if (existsSync(outDir) && (!statSync(outDir).isDirectory() || readdirSync(outDir).length)) {
     throw new ExportRefusedError('claude-full needs an empty output directory: ' + outDir);
   }
-  const census = censusClaudeFull(repoRoot);
   const tracked = new Set(listRepoFiles(repoRoot).map((f) => relative(repoRoot, f)));
   const allowed = new Set([...tracked].filter((f) => !forbidden.test(f) && !editionExcluded.has(f)));
-  const { classes, targets, sources, relocations, dynamic, edges } = analyzeAssets(repoRoot, census, tracked);
   // Skill scripts import scripts/lib and packages relatively, and neither
   // ships unbundled. Bundle them like any other entry, at their own path.
   // BV-004: .cjs is not an entry form (no tracked one exists); it would be
   // copied verbatim and surface in bare_imports. Revisit when one is added.
-  const skillScripts = [...allowed].filter((f) => f.startsWith('skills/') && /\.m?js$/.test(f) && !TEST_PATH.test(f));
+  const skillScripts = new Set([...allowed].filter((f) => f.startsWith('skills/') && /\.m?js$/.test(f) && !TEST_PATH.test(f)));
+  const census = censusClaudeFull(repoRoot, { bundledSkills: skillScripts });
+  const { classes, targets, sources, relocations, dynamic, edges } = analyzeAssets(repoRoot, census, tracked);
   for (const file of skillScripts) targets.add(file);
   const additional = { a: [], b: [], c: [] };
   const analyzed = new Set(census.closure.files);
@@ -204,8 +202,8 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
   const copy = (file, kind) => put(file, readFileSync(join(repoRoot, file)), kind);
   const verbatim = [...allowed].filter((f) => verbatimInstructions.test(f));
   const { split_violations: reference_split_violations, backticks } =
-    copyInstructions(repoRoot, new Set([...allowed].filter((f) => !verbatim.includes(f))),
-      (file, data) => put(file, data, file.split('/')[0]), new Set(skillScripts));
+    copyInstructions(repoRoot, allowed, (file, data) => put(file, data, file.split('/')[0]),
+      new Set([...skillScripts, ...verbatim]));
   for (const file of verbatim) copy(file, 'skills');
   const editionAssets = new Set(bootstrapTemplates);
   if (allowed.has('rules/_index.md')) {
@@ -367,6 +365,7 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
         if (!files.has(target)) reference_violations.push({ file, target });
       }
     } else if (['skills', 'agents', 'commands'].includes(kind) && /\.(?:md|[cm]?js|sh)$/.test(file)) {
+      if (file.endsWith('.md')) reference_violations.push(...sharedReferenceViolations(file, body, files));
       for (const [index, { specifier, path }] of instructionReferences(body)) {
         const target = /^\.\.?\//.test(specifier) ? join(dirname(file), specifier) : path;
         if (!files.has(target)) reference_violations.push({ file, line: body.slice(0, index).split('\n').length, specifier, target });

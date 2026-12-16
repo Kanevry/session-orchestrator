@@ -498,7 +498,7 @@ function readHeredocBody(command, from, delim, stripTabs) {
  *
  * Before #1667 `(`, `$(`, `)` and backticks were word characters, so
  * `true && (rm -rf X)` resolved the verb `(rm` and every verb- or target-based
- * check (path-delete denylist, rm allowlist, issue budget, staging fence)
+ * check (path-delete denylist, rm allowlist, issue budget)
  * missed X. The ledger guard had fixed this in its own scanner (#1665); the
  * shared lexer now carries it for every consumer:
  *   - An unquoted `(` at WORD START opens a subshell: it and its `)` become
@@ -4453,9 +4453,9 @@ const DASH_C_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'ash', 'fish'
  * another user's (or group's) shell and are read by {@link suCommandStrings},
  * never by the shell grammar, which stops at their USER / GROUP word. The hook
  * copies (pre-bash-destructive-guard.mjs `SU_LIKE_SHELLS`, codex-apply-patch-guard.mjs
- * `SU_LIKE_VERBS`, pre-bash-staging-fence.mjs and pre-bash-sessions-ledger-guard.mjs
- * `SU_LIKE_SHELLS`) must list the same verbs; so must the three hook copies of
- * `DASH_C_SHELLS` the set above. tests/hooks/dash-c-shells-parity.test.mjs checks both.
+ * `SU_LIKE_VERBS`, pre-bash-sessions-ledger-guard.mjs `SU_LIKE_SHELLS`) must
+ * list the same verbs. tests/hooks/dash-c-shells-parity.test.mjs checks
+ * these sets and the hook copies of `DASH_C_SHELLS`.
  */
 const SU_LIKE_SHELLS = new Set(['su', 'runuser', 'sg']);
 
@@ -5646,11 +5646,13 @@ function addBuiltLine(out, line, ctx) {
  * @returns {T}
  */
 function readingPipe(ctx, fn) {
-  if (ctx.depth++ === 0) ctx.startedAt = Date.now();
+  // #2458: monotonic, a wall-clock jump must not spend or stretch this budget.
+  // globalThis keeps this module import-lean (see the note at the top).
+  if (ctx.depth++ === 0) ctx.startedAt = globalThis.performance.now();
   try {
     return fn();
   } finally {
-    if (--ctx.depth === 0) ctx.spentMs += Date.now() - ctx.startedAt;
+    if (--ctx.depth === 0) ctx.spentMs += globalThis.performance.now() - ctx.startedAt;
   }
 }
 
@@ -5663,7 +5665,7 @@ function readingPipe(ctx, fn) {
  */
 function chargePipeRead(ctx, n) {
   ctx.work += n;
-  const inReading = ctx.depth > 0 ? Date.now() - ctx.startedAt : 0;
+  const inReading = ctx.depth > 0 ? globalThis.performance.now() - ctx.startedAt : 0;
   if (ctx.work > PIPE_READ_WORK || ctx.spentMs + inReading > PIPE_READ_MS) {
     ctx.exhausted = true;
     throw PIPE_READ_SPENT;

@@ -20,12 +20,14 @@
 //   join a module path that require() looks up in the session directory's
 //   node_modules — a file the repository could plant.
 //
-// Contract (same as hooks/run-node.sh): set SO_PLATFORM=codex and
-// CODEX_PLUGIN_ROOT, run the handler with stdin/stdout/stderr inherited, exit
-// with the handler's exit code. Node is the running binary (process.execPath);
+// Contract (as hooks/run-node.sh without --fail-closed): set SO_PLATFORM=codex
+// and CODEX_PLUGIN_ROOT, run the handler with stdin/stdout/stderr inherited,
+// exit with the handler's exit code. Unlike `run-node.sh --fail-closed`
+// (#2430), a handler that fails to load (exit 1) is not turned into a block
+// here. Node is the running binary (process.execPath);
 // a host without `node` on PATH fails in the shell before this file loads.
 //
-// Unlike the POSIX hull's `exec`, this is a parent plus a child process. On a
+// Like the POSIX hull under --fail-closed, this is a parent plus a child process. On a
 // hook timeout Codex terminates the hook's job object, or runs `taskkill /T`,
 // which takes the child with it (command_runner.rs @26ad281f). Revisit if a
 // Windows run shows a handler outliving its timeout.

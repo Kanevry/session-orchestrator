@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What runs and what leaves your machine | Session Orchestrator</title>
+<meta name="description" content="See which hooks run locally, what goes to npm and OSV, how to turn off both checks and how to verify a Session Orchestrator release before team rollout.">
+<link rel="canonical" href="https://session-orchestrator.com/trust">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Session Orchestrator">
+<meta property="og:url" content="https://session-orchestrator.com/trust">
+<meta property="og:title" content="What runs and what leaves your machine | Session Orchestrator">
+<meta property="og:description" content="See which hooks run locally, what goes to npm and OSV, how to turn off both checks and how to verify a Session Orchestrator release before team rollout.">
+<meta property="og:image" content="https://session-orchestrator.com/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="en_US">
+
+<link rel="preload" as="font" type="font/woff2" href="/fonts/space-grotesk-latin.woff2" crossorigin>
+<link rel="preload" as="font" type="font/woff2" href="/fonts/source-sans-3-var.woff2" crossorigin>
+<link rel="preload" as="font" type="font/woff2" href="/fonts/ibm-plex-mono-400.woff2" crossorigin>
+<link rel="stylesheet" href="/assets/site.css?v=20261214">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebPage",
+  "@id": "https://session-orchestrator.com/trust",
+  "url": "https://session-orchestrator.com/trust",
+  "name": "What runs and what leaves your machine | Session Orchestrator",
+  "inLanguage": "en",
+  "isPartOf": {
+    "@id": "https://session-orchestrator.com/#website"
+  }
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span></a>
+    <nav class="nav" aria-label="Main"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide">Guide</a><a href="/lead">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a></nav>
+    <details class="nav-menu"><summary>Menu</summary><nav class="nav" aria-label="Mobile navigation"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide">Guide</a><a href="/lead">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a></nav></details>
+    <a class="top-install" href="/#install">Install</a>
+  </div>
+</header>
+<main id="main">
+  <section class="sec" id="top">
+    <div class="wrap">
+      <p class="eyebrow">Session Orchestrator · Trust</p>
+      <h1 class="h-display">What runs and what leaves your machine</h1>
+      <p class="lede">Runs on your machine. Two background checks are on by default: an update check against npm, and a security check that sends the package names and versions from your lockfile to OSV. You can switch off each one. Telemetry only with your consent.</p>
+      <nav class="actions" aria-label="On this page">
+        <a href="#hooks">Local hooks</a>
+        <a href="#network">Network settings</a>
+        <a href="#verify">Verify a release</a>
+        <a href="#maintainer">Maintenance</a>
+        <a href="#teams">For teams</a>
+      </nav>
+    </div>
+  </section>
+
+  <section class="sec" id="hooks" aria-labelledby="hooks-h">
+    <div class="wrap">
+      <h2 id="hooks-h">What runs on your machine</h2>
+      <p>Session Orchestrator reads and writes files in your repository. It also keeps a per-machine list of running sessions and your saved settings, such as telemetry consent, under <code>~/.config/session-orchestrator</code>. Your coding tool runs small scripts called hooks when events occur. The scripts use Node.js 24 or later.</p>
+      <p><strong>The hooks help catch accidents.</strong> They cannot isolate an agent or stop one that tries to bypass them. For example, a hook can check a command without inspecting the script it runs.</p>
+      <details class="technical-detail">
+        <summary>What the hooks do in Claude Code</summary>
+        <div class="detail-body">
+          <p>These are the <a href="https://github.com/Kanevry/session-orchestrator/blob/main/hooks/hooks.json">events in Claude Code</a>. <a href="https://github.com/Kanevry/session-orchestrator/blob/main/docs/install.md#platform-support">Other coding tools support different events</a>.</p>
+          <table class="kv">
+            <caption class="sr">Claude Code events and plugin actions</caption>
+            <thead><tr><th scope="col">Event</th><th scope="col">What the plugin does</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>SessionStart</code></th><td>When you start a session, the plugin identifies the project and branch and checks for other sessions on this machine.</td></tr>
+              <tr><th scope="row"><code>PreToolUse</code></th><td>Before a tool runs, hooks can block destructive commands and, in strict mode, edits outside the files assigned to an agent. With your consent, the <code>Skill</code> hook can send pending usage data in the background if no upload has succeeded in the past 24 hours.</td></tr>
+              <tr><th scope="row"><code>PostToolUse</code></th><td>After a tool runs, a hook warns the agent if it keeps repeating the same call.</td></tr>
+              <tr><th scope="row"><code>PostToolUseFailure</code></th><td>If a tool fails, the plugin saves a short error summary in the repository.</td></tr>
+              <tr><th scope="row"><code>PostToolBatch</code></th><td>After a group of tool calls, the plugin records the time and passes your pending instructions to the agent.</td></tr>
+              <tr><th scope="row"><code>CwdChanged</code></th><td>When the working directory changes, the plugin records the old and new paths.</td></tr>
+              <tr><th scope="row"><code>SubagentStart</code></th><td>When the agent starts a helper agent, the plugin records its start in a local log.</td></tr>
+              <tr><th scope="row"><code>SubagentStop</code></th><td>When the helper finishes, the plugin logs the event and counts tokens from the helper’s transcript if available.</td></tr>
+              <tr><th scope="row"><code>Stop</code></th><td>The plugin records when the main agent finishes a turn.</td></tr>
+              <tr><th scope="row"><code>SessionEnd</code></th><td>When you close the session, the plugin logs the end of the session and its duration if available. With your consent, it also tries to send the usage data it collected.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <section class="sec" id="network" aria-labelledby="network-h">
+    <div class="wrap">
+      <h2 id="network-h">What leaves your machine</h2>
+      <p>Both background checks are on by default. To turn either one off, set its environment variable before you start your coding tool.</p>
+      <div class="grid-12">
+        <div class="card col-5">
+          <h3>Update check</h3>
+          <p>At session start, the plugin asks the public npm registry for the latest version of Session Orchestrator. It caches a successful reply for 24 hours per repository. If the request or the cache write fails, it can try again at the next session.</p>
+          <p>Turn off the update check with <code>SO_DISABLE_UPDATE_CHECK=1</code>.</p>
+        </div>
+        <div class="card col-7">
+          <h3>Security check</h3>
+          <p>When the check is due at session start, the plugin reads the lockfile from the current commit. It filters out private packages before sending package names and versions to OSV. It also fetches the Node.js release index and the CISA KEV feed of known exploited vulnerabilities.</p>
+          <p>For repositories with a GitHub remote, it uses your <code>gh</code> login to check for open private vulnerability reports.</p>
+          <p>Turn off the security check with <code>SO_SECURITY_PULSE_REFRESH=off</code>.</p>
+        </div>
+      </div>
+      <p>To turn off both checks, set <code>DO_NOT_TRACK=1</code> or <code>CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1</code>.</p>
+      <h3>Optional connections</h3>
+      <p><a href="https://github.com/Kanevry/session-orchestrator/blob/main/docs/telemetry.md">Usage telemetry</a> stays off until you consent. The checks above run independently of that choice.</p>
+      <p>If you configure a webhook URL and secret, the plugin can send events to that URL. With a GitLab token, it can fetch shared rules from your GitLab project. Release and website scripts also make requests when you run them. See the <a href="https://github.com/Kanevry/session-orchestrator/blob/main/SECURITY.md#scope">security policy</a>.</p>
+    </div>
+  </section>
+
+  <section class="sec" id="verify" aria-labelledby="verify-h">
+    <div class="wrap">
+      <h2 id="verify-h">Verify a release</h2>
+      <p>Installs through <code>/plugin</code> in Claude Code, and the git clones used for Codex CLI and Cursor, come from the default branch on GitHub, not from a release. That branch can be ahead of the last release while it shows the same version number. The version tells you which release your copy is based on, not that its files match it. In a clone, <code>git describe --tags</code> shows how far it is from the last <a href="https://github.com/Kanevry/session-orchestrator/tags">release tag on GitHub</a>.</p>
+      <p>If you installed Session Orchestrator as an npm dependency, check signatures in that project.</p>
+      <p class="cmd"><code>npm audit signatures</code><button class="copy" type="button" data-copy="npm audit signatures">Copy</button></p>
+      <p>The project published <a href="https://www.npmjs.com/package/session-orchestrator/v/5.23.0">version 5.23.0</a> with npm provenance. Select your version on npm and look under <strong>Provenance</strong> for the source commit and build workflow. Compare them with the <a href="https://github.com/Kanevry/session-orchestrator/actions/workflows/publish.yml">public release runs</a>.</p><!-- site-numbers:historical: a release published with npm provenance, named as an example, not the current release -->
+    </div>
+  </section>
+
+  <section class="sec" id="maintainer" aria-labelledby="maintainer-h">
+    <div class="wrap">
+      <h2 id="maintainer-h">Who maintains it</h2>
+      <p>Bernhard Götzendorfer is the sole maintainer. The project follows semantic versioning. The <a href="https://github.com/Kanevry/session-orchestrator/blob/main/CHANGELOG.md">changelog</a> lists release dates and changes.</p>
+      <p><a href="https://github.com/Kanevry/session-orchestrator/security/advisories/new">Report a vulnerability privately on GitHub</a>. The <a href="https://github.com/Kanevry/session-orchestrator/blob/main/SECURITY.md#reporting-a-vulnerability">security policy</a> states the response goal.</p>
+      <p><q>We aim to acknowledge reports within 48 hours and provide a fix or mitigation plan within 7 days.</q></p>
+    </div>
+  </section>
+
+  <section class="sec" id="teams" aria-labelledby="teams-h">
+    <div class="wrap">
+      <h2 id="teams-h">For teams</h2>
+      <ol class="stack install-changes">
+        <li><strong>Install on each machine.</strong> Follow the <a href="https://github.com/Kanevry/session-orchestrator/blob/main/docs/install.md#install">instructions for your coding tool</a>.</li>
+        <li><strong>Share settings in Git.</strong> Add your test, typecheck and lint commands to the <a href="https://github.com/Kanevry/session-orchestrator/blob/main/docs/session-config-reference.md#config-file-location"><code>## Session Config</code> section</a>. Commit the file to your repository. Use <code>CLAUDE.md</code> for Claude Code and <code>AGENTS.md</code> for Codex CLI.</li>
+        <li><strong>Turn off hooks.</strong> Set <code>SO_HOOK_PROFILE=off</code> in your shell before you start the coding tool. This also turns off the hooks that catch accidents.</li>
+        <li><strong>Uninstall.</strong> Use <code>/plugin</code> in Claude Code or <code>codex plugin remove</code> in Codex CLI. For Pi and Cursor, follow the <a href="https://github.com/Kanevry/session-orchestrator/blob/main/docs/install.md#uninstall">removal instructions</a>. Session notes and settings stay in the repository, and the per-machine files stay in <code>~/.config/session-orchestrator</code>.</li>
+      </ol>
+    </div>
+  </section>
+</main>
+<footer class="foot"><div class="wrap"><div class="footer-main"><a class="brand" href="/">session-orchestrator</a></div><div class="footer-links"><nav aria-label="More links"><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a><a href="/guide">Guide</a><a href="/impressum">Imprint</a><a href="/datenschutz">Privacy</a><a href="/trust" aria-current="page">Trust</a><a href="/terms">Terms</a></nav></div></div></footer>
+<script src="/_vercel/insights/script.js" defer></script>
+<script src="/assets/ui.js?v=20261118" defer></script>
+</body>
+</html>

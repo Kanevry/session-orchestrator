@@ -26,8 +26,12 @@
  *   3. Session Config gate: read CLAUDE.md/AGENTS.md `loop-guard.enabled` —
  *      exit 0 when explicitly false.
  *   4. Key the ring buffer on session_id (fallback parent_session_id, then
- *      'default'). The ring hashes tool_input via sha256 (first 16 hex chars;
- *      a tmp file compared only with itself). The event carries the keyed
+ *      'default') plus the payload's agent_id when the call comes from a
+ *      subagent (#2435): parallel wave agents of one session no longer share
+ *      (and overwrite) one ring. Both rings live in that file, so the failure
+ *      ring is per agent too. Tools that repeat by design (REPEAT_BY_DESIGN)
+ *      never enter the success ring. The ring hashes tool_input via sha256
+ *      (first 16 hex chars; a tmp file compared only with itself). The event carries the keyed
  *      host-local mark `hashCommand('args:' + JSON.stringify(tool_input))`
  *      instead: an unsalted digest of `{"command":…}` is reversible by
  *      dictionary (#1915, same class as `command_hash` #1880).
@@ -149,6 +153,34 @@ function resolveSessionKey(input) {
 }
 
 /**
+ * The ring key: session key plus the subagent's `agent_id` when the payload
+ * carries one (#2435). Claude Code puts `agent_id` on every hook event fired
+ * inside a subagent and omits it on the main thread (measured on 2.1.270, see
+ * classifyCaller in hooks/enforce-scope.mjs). Without a usable `agent_id` the
+ * key stays the session key, so the main thread keeps its previous ring.
+ *
+ * @param {object|null} input
+ * @returns {string}
+ */
+function resolveRingKey(input) {
+  const sessionKey = resolveSessionKey(input);
+  const agentId = input?.agent_id;
+  if (typeof agentId !== 'string' || agentId.trim() === '') return sessionKey;
+  return `${sessionKey}__agent_${agentId.trim().slice(0, 64)}`;
+}
+
+/**
+ * Tools that repeat by design and never count as a loop on the success ring
+ * (#2435). Measured 2026-12-11 over all orchestrator.loop.warning events of
+ * this repo incl. _archive (22 warnings since 2026-09-29): 12 fell on these
+ * three — waiting for a dispatched agent (Codex `collaborationwait_agent`, 6),
+ * handing a subagent's result back (`SubagentHandback`, 4) and yielding the
+ * turn (`Yield`, 2). Calling them again with the same arguments is the
+ * protocol, not a runaway loop. Exact names only; extend after a measurement.
+ */
+const REPEAT_BY_DESIGN = new Set(['collaborationwait_agent', 'SubagentHandback', 'Yield']);
+
+/**
  * Sanitize a session id to the safe filename charset [A-Za-z0-9_-]. Any other
  * character is replaced with '_'. Keeps the per-session ring files collision-
  * resistant without traversing directories.
@@ -223,8 +255,9 @@ const RUNNER_HEADER = /^FAIL\s+\S/;
 // differs only after 1 000 characters of one line is one failure here.
 const MAX_LINE_CHARS = 1000;
 // Failures older than this leave the ring (#2434). Ceiling: a wall-clock bound
-// stands in for TE's per-turn reset, which needs a UserPromptSubmit hook;
-// revisit with #2435 (per-agent, per-prompt keying).
+// stands in for TE's per-turn reset, which needs a UserPromptSubmit hook. The
+// per-agent keying of #2435 is done; revisit when a per-prompt reset is
+// measured to matter (#2435 item 3).
 const FAILURE_TTL_MS = 15 * 60 * 1000;
 
 /**
@@ -308,7 +341,7 @@ async function main() {
 
   const sessionKey = resolveSessionKey(input);
   const argsHash = hashArgs(input.tool_input);
-  const filePath = ringPath(sessionKey);
+  const filePath = ringPath(resolveRingKey(input));
 
   const ring = await readRing(filePath);
 
@@ -358,6 +391,9 @@ async function main() {
     }));
     return;
   }
+
+  // #2435: a by-design repeat neither counts nor displaces real calls.
+  if (REPEAT_BY_DESIGN.has(toolName)) return;
 
   // Push the current call, then truncate to the last `window` entries.
   ring.recent.push({ tool: toolName, hash: argsHash });

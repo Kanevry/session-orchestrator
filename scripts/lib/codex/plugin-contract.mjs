@@ -1,5 +1,8 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
 import { resolve, sep } from 'node:path';
+import { TextDecoder } from 'node:util';
 
 const MANIFEST_KEYS = new Set([
   'name',
@@ -421,7 +424,7 @@ function validateComposerIcon(value, root, errors) {
   const target = resolve(root, value.slice(2));
   let content;
   try {
-    content = readFileSync(target, 'utf8');
+    content = fs.readFileSync(target, 'utf8');
   } catch (error) {
     addError(
       errors,
@@ -666,7 +669,7 @@ function validateHandler(handler, path, eventName, root, expectedBaseVersion, er
   }
 
   const handlerPath = resolve(root, 'hooks', handlerRelativePath);
-  if (!existsSync(handlerPath) || !safeIsType(handlerPath, 'file')) {
+  if (!fs.existsSync(handlerPath) || !safeIsType(handlerPath, 'file')) {
     addError(
       errors,
       `${path}.command`,
@@ -707,7 +710,7 @@ function validateWindowsEntry(commandWindows, handlerRelativePath, path, root, e
     );
   }
   const launcher = resolve(root, 'hooks', 'codex-win.cjs');
-  if (!existsSync(launcher) || !safeIsType(launcher, 'file')) {
+  if (!fs.existsSync(launcher) || !safeIsType(launcher, 'file')) {
     addError(errors, `${path}.commandWindows`, 'handler-file', "the Windows entry 'hooks/codex-win.cjs' must exist as a file");
   }
 }
@@ -754,7 +757,7 @@ function validateContractPath(value, path, kind, root, errors) {
     addError(errors, path, 'within-plugin-root', `${path} must resolve inside pluginRoot`);
     return;
   }
-  if (!existsSync(target)) {
+  if (!fs.existsSync(target)) {
     addError(errors, path, 'exists', `${path} target '${value}' does not exist`);
     return;
   }
@@ -765,7 +768,7 @@ function validateContractPath(value, path, kind, root, errors) {
 
 function safeIsType(path, kind) {
   try {
-    const stats = statSync(path);
+    const stats = fs.statSync(path);
     return kind === 'directory' ? stats.isDirectory() : stats.isFile();
   } catch {
     return false;
@@ -811,7 +814,7 @@ function rejectUnknownKeys(value, allowed, path, errors) {
 
 function readJson(path, label, errors) {
   try {
-    return JSON.parse(readFileSync(path, 'utf8'));
+    return JSON.parse(fs.readFileSync(path, 'utf8'));
   } catch (error) {
     addError(errors, label, 'read-json', `cannot read valid JSON: ${error.message}`);
     return null;
@@ -824,4 +827,286 @@ function isRecord(value) {
 
 function addError(errors, path, rule, message) {
   errors.push({ path, rule, message });
+}
+
+const slash = Buffer.from('/');
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function excluded(bytes) {
+  // Rust's OsStr::to_str skips the filter for invalid UTF-8.
+  let name;
+  try {
+    name = utf8.decode(bytes);
+  } catch {
+    return false;
+  }
+  return name === '__pycache__' || name === '.venv' ||
+    name.endsWith('.pyc') || name.endsWith('.egg-info');
+}
+
+function u64(value) {
+  const bytes = Buffer.allocUnsafe(8);
+  bytes.writeBigUInt64LE(BigInt(value));
+  return bytes;
+}
+
+function hashFile(hash, path, length, buffer) {
+  hash.update('file');
+  hash.update(u64(length));
+  const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    let total = 0n;
+    // Allow one extra byte to detect growth without following an expanding file.
+    while (total <= length) {
+      const limit = Math.min(buffer.length, Number(length - total + 1n));
+      const count = fs.readSync(fd, buffer, 0, limit, null);
+      if (count === 0) break;
+      total += BigInt(count);
+      hash.update(buffer.subarray(0, count));
+    }
+    if (total !== length) throw new Error('plugin file length changed while fingerprinting');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Codex plugin_fingerprint.rs, bundle v1. Paths and sort order are byte-based.
+ * @param {string} root
+ * @param {{skipSymlinks?: boolean}} [options] skipSymlinks: leave symlinks out
+ *   instead of failing. Only for the staged source: Codex drops symlinks when it
+ *   copies a plugin into its cache (measured 2026-12-12, codex-cli 0.177.3: the
+ *   staged node_modules/.bin held 4 symlinks, every installed copy an empty .bin).
+ * @returns {string} sha256:<hex>
+ * @throws {Error} For symlinks (unless skipped), unsupported entries or changing file lengths.
+ */
+export function pluginContentHash(root, { skipSymlinks = false } = {}) {
+  root = resolve(root);
+  const hash = createHash('sha256').update('codex-plugin-bundle-v1');
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  const base = Buffer.from(root === '/' ? root : root + '/');
+  const pending = [Buffer.alloc(0)];
+
+  while (pending.length) {
+    const relative = pending.pop();
+    const isRoot = relative.length === 0;
+    if (!isRoot && excluded(relative.subarray(relative.lastIndexOf(slash) + 1))) continue;
+
+    const path = isRoot ? Buffer.from(root) : Buffer.concat([base, relative]);
+    const stat = fs.lstatSync(path, { bigint: true });
+    if (!isRoot && skipSymlinks && stat.isSymbolicLink()) continue;
+    if (isRoot && !stat.isDirectory() && !stat.isSymbolicLink()) {
+      throw new Error('plugin root is not a directory');
+    }
+    hash.update(u64(relative.length));
+    hash.update(relative);
+    if (stat.isDirectory()) {
+      hash.update('directory');
+      const names = fs.readdirSync(path, { encoding: 'buffer' }).sort(Buffer.compare);
+      for (let i = names.length - 1; i >= 0; i--) {
+        pending.push(isRoot ? names[i] : Buffer.concat([relative, slash, names[i]]));
+      }
+    } else if (stat.isFile()) {
+      hashFile(hash, path, stat.size, buffer);
+    } else {
+      if (stat.isSymbolicLink()) throw new Error(`plugin symlink: ${path}`);
+      throw new Error(`unsupported plugin entry type: ${path}`);
+    }
+  }
+  return 'sha256:' + hash.digest('hex');
+}
+
+/**
+ * Enumerate Codex state keys in installed manifest order.
+ * @param {{hooks: Record<string, Array<{hooks: unknown[]}>>}} manifest
+ * @param {string} pluginId
+ * @returns {string[]}
+ */
+export function expectedHookKeys(manifest, pluginId) {
+  const keys = [];
+  for (const [event, groups] of Object.entries(manifest.hooks)) {
+    const name = event.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
+    groups.forEach((group, i) => {
+      group.hooks.forEach((_, j) => {
+        keys.push(`${pluginId}:hooks/hooks-codex.json:${name}:${i}:${j}`);
+      });
+    });
+  }
+  return keys;
+}
+
+function unsupportedState() {
+  return Object.assign(new Error('Unsupported or ambiguous hooks.state syntax'), { code: 'unmeasurable' });
+}
+
+/**
+ * Read only the three approval fields from canonical Codex state tables.
+ * @param {string} configText
+ * @param {string} pluginId
+ * @returns {Map<string, {trustedHash?: string, trustedContentHash?: string, enabled?: boolean}>}
+ * @throws {Error} With code unmeasurable for ambiguous or unsupported state.
+ */
+export function readHookTrustStates(configText, pluginId) {
+  const states = new Map();
+  const seen = new Set();
+  let seenParent = false;
+  let inHooks = false;
+  let inState = false;
+  let current;
+  for (const raw of configText.split(/\r?\n/)) {
+    const line = raw.trim();
+    // BV-004: Any multiline-string delimiter anywhere makes the file
+    // unmeasurable. A line reader cannot tell a delimiter in a comment from one
+    // in a string, and text inside a string must never read as an approval
+    // (review of !672, two rounds). Ceiling: a config with a real multiline
+    // string reports 6. Measured 2026-12-12: 0 such lines in four real homes.
+    // Revisit when Codex itself writes multiline strings into config.toml.
+    if (raw.includes('"""') || raw.includes("'''")) throw unsupportedState();
+    if (!line) continue;
+    const header = /^\[hooks\.state\."([^"\\]+)"\]\s*(?:#.*)?$/.exec(line);
+    if (header) {
+      const key = header[1];
+      // Codex trims keys with Rust str::trim (Unicode White_Space, incl. U+0085)
+      // and merges the halves; any outer whitespace is refused here.
+      if (/^[\s\u0085]|[\s\u0085]$/u.test(key) || seen.has(key)) throw unsupportedState();
+      seen.add(key);
+      inHooks = false;
+      inState = true;
+      current = key.startsWith(`${pluginId}:`) ? {} : undefined;
+      if (current) states.set(key, current);
+      continue;
+    }
+
+    // Codex itself writes an empty `[hooks.state]` parent header before the
+    // per-hook tables (measured 2026-12-12, codex-cli 0.177.3). Accept exactly
+    // that header; any `key = value` below it is the dotted form and refused.
+    if (/^\[hooks\.state\]\s*(?:#.*)?$/.test(line)) {
+      if (seenParent) throw unsupportedState();
+      seenParent = true;
+      inHooks = false;
+      inState = true;
+      current = null; // parent table: no assignment allowed here
+      continue;
+    }
+
+    if (line.startsWith('#')) continue;
+    // Inspect the key only, so comments and strings mentioning hooks.state are inert.
+    const lhs = line.split(/[=#]/, 1)[0].replace(/["'\s]/g, '');
+    const inlineHooks = lhs === 'hooks' && /=\s*\{/.test(line) &&
+      /[{,]\s*["']?state["']?\s*[.=]/.test(line);
+    if (inlineHooks || /^\[*hooks\.state(?:[.\]]|$)/.test(lhs) ||
+        (inHooks && /^state(?:\.|$)/.test(lhs))) {
+      throw unsupportedState();
+    }
+    if (line.startsWith('[')) {
+      inHooks = lhs === '[hooks]';
+      inState = false;
+      current = undefined;
+      continue;
+    }
+    if (!inState) continue;
+
+    const field = /^([\w-]+)\s*=/.exec(line)?.[1];
+    if (!field) throw unsupportedState();
+    if (current === null) throw unsupportedState();
+    // A state table has exactly the three fields of Codex's HookStateToml. Any
+    // other field (or a multi-line value) could hide a later line of the same
+    // table, so every state table, ours or foreign, is held to that shape
+    // (review of !672, round 3). Measured 2026-12-12: no other field in four
+    // real homes.
+    const target = current ?? {};
+    if (field === 'enabled') {
+      const match = /^enabled\s*=\s*(true|false)\s*(?:#.*)?$/.exec(line);
+      if (!match || target.enabled !== undefined) throw unsupportedState();
+      target.enabled = match[1] === 'true';
+    } else if (field === 'trusted_hash' || field === 'trusted_content_hash') {
+      const match = /^[\w-]+\s*=\s*"([^"\\]*)"\s*(?:#.*)?$/.exec(line);
+      const property = field === 'trusted_hash' ? 'trustedHash' : 'trustedContentHash';
+      if (!match || target[property] !== undefined) throw unsupportedState();
+      target[property] = match[1];
+    } else {
+      throw unsupportedState();
+    }
+  }
+  return states;
+}
+
+// Codex omits these entries entirely, so even a matching digest cannot bind them.
+function hasUnboundEntry(root) {
+  const pending = [Buffer.from(root)];
+  while (pending.length) {
+    const dir = pending.pop();
+    for (const entry of fs.readdirSync(dir, { encoding: 'buffer', withFileTypes: true })) {
+      if (excluded(entry.name)) return true;
+      if (entry.isDirectory()) pending.push(Buffer.concat([dir, slash, entry.name]));
+    }
+  }
+  return false;
+}
+
+/**
+ * Measure stored approvals against the installed bundle and the staged source.
+ * @param {{home: string, sourceRoot: string, pluginId: string}} options
+ * @returns {{home: string, ok: boolean, grund: string, version: string|null,
+ *   fInst: string|null, fSrc: string|null, bestaetigt: number, erwartet: number,
+ *   deklarationen: Record<string, string>, fehler?: string}}
+ */
+export function checkHookTrust({ home, sourceRoot, pluginId }) {
+  const result = {
+    home, ok: false, grund: '', version: null, fInst: null, fSrc: null,
+    bestaetigt: 0, erwartet: 0, deklarationen: {},
+  };
+  const fail = (grund) => ({ ...result, grund });
+  const [pluginName, marketplace] = pluginId.split('@');
+  if (!pluginName || !marketplace) {
+    return { ...fail('unmeasurable'), fehler: 'pluginId without @marketplace' };
+  }
+  const cache = resolve(home, 'plugins', 'cache', marketplace, pluginName);
+  let versions;
+  try {
+    versions = fs.readdirSync(cache, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+  } catch (error) {
+    if (error.code === 'ENOENT') return fail('version-fehlt');
+    return { ...fail('unmeasurable'), fehler: String(error.message).slice(0, 300) };
+  }
+  if (versions.length !== 1) return fail(versions.length ? 'mehrere-versionen' : 'version-fehlt');
+  result.version = versions[0].name;
+  const root = resolve(cache, result.version);
+  try {
+    if (hasUnboundEntry(root)) return fail('ungebundener-eintrag');
+    result.fInst = pluginContentHash(root);
+    // The source is hashed the way Codex copies it: without symlinks.
+    result.fSrc = pluginContentHash(sourceRoot, { skipSymlinks: true });
+    if (result.fInst !== result.fSrc) return fail('quelle-abweichend');
+
+    const manifest = JSON.parse(fs.readFileSync(resolve(root, 'hooks/hooks-codex.json'), 'utf8'));
+    const keys = expectedHookKeys(manifest, pluginId);
+    result.erwartet = keys.length;
+    let configText;
+    try {
+      configText = fs.readFileSync(resolve(home, 'config.toml'), 'utf8');
+    } catch (error) {
+      // A home without config.toml holds no approval at all: not approved, not unmeasurable.
+      if (error.code === 'ENOENT') return fail('config-fehlt');
+      throw error;
+    }
+    const states = readHookTrustStates(configText, pluginId);
+    // Keep the first failure while counting every independently approved handler.
+    for (const key of keys) {
+      const state = states.get(key);
+      if (state?.trustedHash) result.deklarationen[key] = state.trustedHash;
+      if (!state) result.grund ||= 'abschnitt-fehlt';
+      else if (!state.trustedContentHash) result.grund ||= 'inhaltshash-fehlt';
+      else if (state.trustedContentHash !== result.fInst) result.grund ||= 'inhaltshash-abweichend';
+      else if (!state.trustedHash) result.grund ||= 'deklaration-fehlt';
+      else if (state.enabled === false) result.grund ||= 'deaktiviert';
+      else result.bestaetigt++;
+    }
+    result.ok = !result.grund;
+    result.grund ||= 'ok';
+    return result;
+  } catch (error) {
+    // Keep the reason: an unexplained "unmeasurable" is a silent failure.
+    return { ...fail('unmeasurable'), fehler: String(error?.message ?? error).slice(0, 300) };
+  }
 }

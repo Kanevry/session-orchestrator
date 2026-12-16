@@ -22,6 +22,7 @@ import { isPidAliveOnHost, releaseFileLock, tryAcquireFileLock } from './file-lo
 import { renameSyncWithRetry } from './io.mjs';
 import { spawnSync } from './native-command.mjs';
 import { loadOwnerConfig, resolveOwnerYamlPath } from './owner-yaml.mjs';
+import { envCopyRisk } from './runtime-readiness.mjs';
 import { shellQuote } from './sh-quote.mjs';
 
 /** Env var naming the load worktree; beats owner.yaml `paths.load-worktree`. */
@@ -372,6 +373,9 @@ function advanceTagWorktree({ path, pointer, tree, wanted, tagCommit, commonDir,
     if (branch.status === 0) {
       return refuse(`${tree} is on branch '${branch.stdout.trim()}' — a tag worktree is detached; this looks like a working worktree`);
     }
+    // git status omits ignored files even when this is already the live tree.
+    const risk = envCopyRisk(tree);
+    if (risk) return refuse(`${risk}. The pointer is unchanged.`);
     // --untracked-files=normal: status.showUntrackedFiles=no must not hide them.
     const status = git(['status', '--porcelain', '--untracked-files=normal'], tree);
     if (status.status !== 0) return refuse(`git status failed in ${tree}: ${status.stderr.trim().slice(0, 200)}`);

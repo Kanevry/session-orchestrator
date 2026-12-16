@@ -604,7 +604,7 @@ export async function writeJsonAtomic(filePath, value, opts = {}) {
 /**
  * Atomically replace a file via tmp + renameSync. Synchronous companion to
  * {@link writeJsonAtomic} for hot-path code that cannot await — session-lock
- * acquire/replace, staging-fence intent logs, and other crash-safe sidecar
+ * acquire/replace and other crash-safe sidecar
  * writes invoked from PreToolUse hooks where async would add a microtask hop.
  *
  * Crash-safe pattern: write to `<dir>/<tmpPrefix>.<rand>` then renameSync over

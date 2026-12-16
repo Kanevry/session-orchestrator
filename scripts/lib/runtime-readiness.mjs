@@ -2,7 +2,8 @@
  * runtime-readiness.mjs — #1848
  *
  * Does the plugin install this code runs from actually have its runtime
- * dependencies?
+ * dependencies? Could a directory marketplace copy environment files, or
+ * has a plugin cache already received them? (#2452)
  *
  * ## Why this exists
  *
@@ -18,8 +19,8 @@
  *
  * ## Constraints (load-bearing)
  *
- *  - ZERO third-party imports, only `node:*` (plus `./sh-quote.mjs`, which has
- *    no imports): it must load inside exactly the cache that has no
+ *  - ZERO third-party imports, only `node:*` throughout the import closure
+ *    (including sh-quote and claude-config-dir): it must load in a cache with no
  *    `node_modules`. A test walks the whole import closure.
  *  - NO process spawning: the SessionStart probe runner imports it, and a
  *    session-start probe that spawns runs in every on-session-start hook test.
@@ -34,13 +35,139 @@
  * @module scripts/lib/runtime-readiness
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
+import { resolveClaudeConfigDir } from './claude-config-dir.mjs';
 import { shellQuote } from './sh-quote.mjs';
+
+const PLUGIN_NAME = 'session-orchestrator';
 
 /** How many missing names the one-line banner spells out before "…". */
 const BANNER_NAME_LIMIT = 4;
+
+/**
+ * List names only. A matching directory or symlink is itself a copy risk.
+ * The configured root can be the load worktree pointer. Never follow links
+ * encountered inside it.
+ * @param {string} dir
+ * @param {{ deep?: boolean }} [opts]
+ * @returns {string[]}
+ */
+export function envFileNames(dir, { deep = false } = {}) {
+  const files = [];
+  function visit(relative) {
+    let entries;
+    try {
+      entries = readdirSync(relative ? path.join(dir, relative) : dir, { withFileTypes: true });
+    } catch (err) {
+      if (!relative && err.code === 'ENOENT') return;
+      throw err;
+    }
+    for (const entry of entries) {
+      const { name } = entry;
+      const file = path.join(relative, name);
+      // Case-folded: `.ENV.local` is the same file on macOS and Windows.
+      if (name.toLowerCase().startsWith('.env') && name !== '.env.example') files.push(file);
+      if (deep && entry.isDirectory() && name !== '.git' && name !== 'node_modules') visit(file);
+    }
+  }
+  visit('');
+  return files.sort();
+}
+
+// Keep untrusted names on one line in the terminal and the model's context.
+const printable = (s) => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '');
+
+/** Shared refusal reason for local install paths. Never open a matched file. */
+export function envCopyRisk(dir) {
+  try {
+    // A configured install source has to exist, unlike an optional cache.
+    if (!existsSync(dir)) return printable(`cannot check ${dir} for environment files (missing or unreadable)`);
+    const files = envFileNames(dir, { deep: true });
+    return files.length
+      ? printable(`${dir} contains environment files that would be copied into the plugin cache (${files.join(', ')})`)
+      : null;
+  } catch (err) {
+    return printable(`cannot check ${err.path ?? dir} for environment files (${err.code ?? 'unreadable'})`);
+  }
+}
+
+/** @typedef {{ kind: 'marketplace'|'cache', dir: string, files: string[] }} EnvFinding */
+
+/**
+ * CEILING (BV-004): inspect only the plugin root at every session start.
+ * Install paths scan deeply. Not seen here: a marketplace of source type `file`
+ * or one named only in settings.json, a cache moved by
+ * CLAUDE_CODE_PLUGIN_CACHE_DIR, a cache version that is itself a symlink, and
+ * secrets under another name (`prod.env`). Whether Claude Code copies on those
+ * routes is not measured. Revisit if a nested copy turns up in a cache, or a
+ * host uses one of them.
+ * @param {{ env?: NodeJS.ProcessEnv, home?: string }} [opts]
+ * @returns {{ findings: EnvFinding[], unreadable: string[] }}
+ */
+export function findEnvFileCopies({ env = process.env, home } = {}) {
+  const findings = [];
+  const unreadable = new Set();
+  const seen = new Set();
+  // Keep checking independent sources after a bad registry, manifest or cache.
+  function inspect(file, read) {
+    try {
+      return read();
+    } catch (err) {
+      if (err.code !== 'ENOENT') unreadable.add(file);
+      return undefined;
+    }
+  }
+  function json(file) {
+    const value = inspect(file, () => JSON.parse(readFileSync(file, 'utf8')));
+    if (value === undefined) return;
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+    unreadable.add(file);
+  }
+  function check(kind, dir) {
+    const key = `${kind}:${dir}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const files = inspect(dir, () => envFileNames(dir));
+    if (files?.length) findings.push({ kind, dir, files });
+  }
+  function subdirs(dir) {
+    const entries = inspect(dir, () => readdirSync(dir, { withFileTypes: true })) ?? [];
+    return entries.filter((entry) => entry.isDirectory()).map((entry) => path.join(dir, entry.name));
+  }
+
+  const claude = inspect('CLAUDE_CONFIG_DIR', () => resolveClaudeConfigDir(env, home).dir);
+  const known = claude && json(path.join(claude, 'plugins', 'known_marketplaces.json'));
+  for (const entry of Object.values(known ?? {})) {
+    const source = entry?.source;
+    if (source?.source !== 'directory' || typeof source.path !== 'string') continue;
+    const file = path.join(source.path, '.claude-plugin', 'marketplace.json');
+    const manifest = json(file);
+    if (!manifest) continue;
+    if (!Array.isArray(manifest.plugins)) {
+      unreadable.add(file);
+      continue;
+    }
+    for (const plugin of manifest.plugins) {
+      if (plugin?.name !== PLUGIN_NAME || typeof plugin.source !== 'string' || path.isAbsolute(plugin.source)) continue;
+      const dir = inspect(file, () => path.resolve(source.path, plugin.source));
+      if (dir) check('marketplace', dir);
+    }
+  }
+  const codex = inspect('CODEX_HOME', () => {
+    const raw = (env.CODEX_HOME ?? '').trim();
+    return path.isAbsolute(raw) ? raw : path.join(home ?? os.homedir(), '.codex');
+  });
+  for (const base of new Set([claude, codex])) {
+    if (!base) continue;
+    for (const market of subdirs(path.join(base, 'plugins', 'cache'))) {
+      for (const version of subdirs(path.join(market, PLUGIN_NAME))) check('cache', version);
+    }
+  }
+  return { findings, unreadable: [...unreadable] };
+}
 
 /** Typed failure of `checkRuntimeDeps()`; `code` is machine-readable. */
 export class ReadinessError extends Error {
@@ -145,15 +272,7 @@ export function formatRepairCommand(cmd) {
   return `cd ${shellQuote(cmd.cwd)} && ${cmd.argv.join(' ')}`;
 }
 
-/**
- * Session-start banner probe: warn when runtime dependencies of the plugin
- * install are missing. Never throws. An unreadable package.json is a warning
- * with `degraded: true`, never null: null means "every dependency resolves",
- * and a check that could not run is not the same as a clean one.
- * @param {{ root?: string }} [opts] `root` defaults to `ownPluginRoot()`
- * @returns {null | { severity: 'warn', message: string, missing: string[], root: string, degraded?: true }}
- */
-export function checkRuntimeReadinessBanner({ root = ownPluginRoot() } = {}) {
+function dependencyWarning(root) {
   try {
     const deps = checkRuntimeDeps(root);
     if (deps.missing.length === 0) return null;
@@ -163,16 +282,65 @@ export function checkRuntimeReadinessBanner({ root = ownPluginRoot() } = {}) {
       + `missing in ${deps.root} (${names}) — skills and scripts importing them fail. `
       + `Repair: ${formatRepairCommand(repairCommand(deps.root))} `
       + '(repeat after every plugin update: each version gets a new cache dir).';
-    return { severity: 'warn', message, missing: deps.missing, root: deps.root };
+    return { message, missing: deps.missing, root: deps.root };
   } catch (err) {
     const code = err instanceof ReadinessError ? err.code : 'unexpected';
     return {
-      severity: 'warn',
-      degraded: true,
+      depsUnreadable: true,
       message: `⚠ runtime-readiness: could not read ${root}/package.json (${code}) — runtime dependencies `
         + 'not checked, which is not the same as installed.',
       missing: [],
       root,
     };
   }
+}
+
+function envWarning(findings, unreadable) {
+  let remaining = BANNER_NAME_LIMIT;
+  const details = findings.map(({ kind, dir, files }) => {
+    const names = files.slice(0, remaining);
+    remaining -= names.length;
+    if (files.length > names.length) names.push('…');
+    return `${kind} ${dir} (${names.join(', ')})`;
+  });
+  const kinds = new Set(findings.map((f) => f.kind));
+  const advice = [];
+  if (findings.length) advice.push('Only file names were read, never contents.');
+  if (kinds.has('marketplace')) {
+    advice.push('Installing or updating from that marketplace directory copies these files into the plugin cache: '
+      + 'switch the source to a clean load worktree or the packed copy first (docs/install.md).');
+  }
+  if (kinds.has('cache')) {
+    advice.push('Copies in the cache may hold live credentials: ask the owner before removing them, and rotate the values.');
+  }
+  if (unreadable.length) {
+    details.push(`could not read ${unreadable.join(', ')}`);
+    advice.push('What could not be read was not checked, which is not the same as clean.');
+  }
+  const title = findings.length ? 'environment files in plugin directories' : 'environment file check incomplete';
+  return printable(`⚠ runtime-readiness: ${title} — ${details.join(' / ')}. ${advice.join(' ')}`);
+}
+
+/**
+ * Never throws. Only a complete, clean check is silent. Keep the two failure
+ * signals independent so the probe can still report the measurement it has.
+ * @param {{ root?: string, env?: NodeJS.ProcessEnv, home?: string }} [opts]
+ */
+export function checkRuntimeReadinessBanner({ root = ownPluginRoot(), env, home } = {}) {
+  const deps = dependencyWarning(root);
+  const { findings, unreadable } = findEnvFileCopies({ env, home });
+  const lines = [];
+  if (deps) lines.push(printable(deps.message));
+  if (findings.length || unreadable.length) lines.push(envWarning(findings, unreadable));
+  if (!lines.length) return null;
+  return {
+    severity: 'warn',
+    message: lines.join('\n'),
+    root: deps?.root ?? root,
+    missing: deps?.missing ?? [],
+    envCopies: findings,
+    ...(deps?.depsUnreadable || unreadable.length ? { degraded: true } : {}),
+    ...(deps?.depsUnreadable ? { depsUnreadable: true } : {}),
+    ...(unreadable.length ? { envUnreadable: unreadable } : {}),
+  };
 }

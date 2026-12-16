@@ -79,7 +79,7 @@ Some sub-configs live in dedicated policy files under `.orchestrator/policy/`:
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `agents-per-wave` | integer or integer with overrides | `6` | Maximum parallel subagents per wave. Supports session-type overrides: `6 (deep: 18)` outputs `{"default": 6, "deep": 18}`. The override key set is OPEN — `_coerceInteger` (`scripts/lib/config/coercers.mjs`) parses whatever keys the parentheses contain, so `6 (deep: 18, ultradeep: 18)` outputs `{"default": 6, "deep": 18, "ultradeep": 18}` with no code change (see § Session Profile below). Plain integers remain plain. The override key names a session type but does **not** create one: there is no `session-type:` Session Config key — `parseSessionConfig()` emits none, so writing one into a repo's `## Session Config` block is inert prose. The session type comes from the `/session` argument (default `deep`, see `commands/session.md`) and is persisted to STATE.md frontmatter as `session-type:`, which is the only live read (`scripts/print-applicable-rules.mjs` rule mode-gating). **Resolution for wave shaping** is `resolveAgentCap(cap, sessionType)` in `scripts/lib/session-shape.mjs` — the one EXPORTED resolver. `wave-resource-gate.mjs` and `resource-probe/evaluate.mjs` both import and call this same function for their resource-ceiling checks, but each does so through a local `MODE_BLIND_SESSION_TYPE` constant (`undefined`) instead of the session's real type — two mode-blind CALL SITES, not separate resolvers — so `resolveAgentCap` sees no type and takes the `.default` fallback unconditionally; a difference between their answer and the wave-shape answer is expected, not a bug. Ultradeep looks up `ultradeep` → `deep` → `default`, in that order (`resolveUltradeepCap()`), so a repo that only configured `6 (deep: 18)` still gets 18 under the profile. See § Session Shapes below. |
-| `agent-mapping` | object | null | Optional mapping of role keys to agent names for explicit agent binding. Keys: `impl`, `test`, `db`, `ui`, `security`, `compliance`, `docs`, `perf`. Example: `{ impl: code-editor, test: test-specialist }`. Overrides auto-discovery when present. Values may carry a channel prefix — see § `agent-mapping` values below. |
+| `agent-mapping` | object | null | Optional mapping of role keys to agent names for explicit agent binding. Keys: `impl`, `test`, `db`, `ui`, `security`, `compliance`, `docs`, `perf`. Example: `{ impl: code-editor, test: test-specialist }`, or the same pairs as a YAML block, one per indented line (#2422). Overrides auto-discovery when present. Values may carry a channel prefix — see § `agent-mapping` values below. |
 | `waves` | integer | `5` | Base wave count, read by `resolveSessionShape()` (`scripts/lib/session-shape.mjs`) as the value it reports back in `wavesConfigHonored` / `wavesConfigIgnoredValue` — it is **not** a free dial per session type. `feature` and `deep` (no profile) each have exactly one natural wave count and IGNORE a `waves` value that disagrees with it (recorded in the shape's `notes`, never used to re-combine roles — the former 3/4/6+ role-combination tables are RETIRED as of 2026-09-09). The `ultradeep` profile ignores `waves` outright regardless of its value (`wavesConfigHonored: false`) — PRD `2026-09-06-ultradeep-session-profile.md` AC-9 ("`waves < 7` is an error") was dropped in favour of this explicit ignore-and-report. See § Session Shapes below for the authoritative per-shape wave counts. |
 | `recent-commits` | integer | `20` | Number of recent commits to display during session start git analysis. |
 | `special` | string | none | Repo-specific instructions. Freeform text that the orchestrator reads and follows during sessions. |
@@ -368,7 +368,7 @@ slopcheck:
 | `learnings-surface-top-n` | integer | `15` | Cap on how many learnings the session-start Phase 5.6 and session-plan Step 0.5 sections surface, ranked by confidence descending. `0` = do not surface any learnings. Applies to Project Intelligence output. |
 | `learning-decay-rate` | float (0.0 ≤ x < 1.0) | `0.05` | Confidence decay applied to every untouched learning at session-end (after touched-set update, before prune). `0.0` = disable decay. A learning starting at `0.5` confidence survives ~10 untouched sessions with default decay. |
 | `enforcement` | string | `warn` | Hook enforcement level for scope and command restrictions: `strict`, `warn`, or `off`. |
-| `enforcement-gates` | object | null | Per-gate toggles for enforcement hooks. Keys: `path-guard`, `command-guard`, `post-edit-validate`, `bash-write-guard`, `bash-write-verify`. Values are booleans. **Missing keys default to enabled — with one deliberate exception: `bash-write-guard` defaults to DISABLED** (see below). Example: `{ path-guard: true, command-guard: true, post-edit-validate: false }`. Combined with `enforcement` (which controls strict/warn/off globally). |
+| `enforcement-gates` | object | null | Per-gate toggles for enforcement hooks. Keys: `path-guard`, `command-guard`, `post-edit-validate`, `bash-write-guard`, `bash-write-verify`. Values are booleans. **Missing keys default to enabled — with one deliberate exception: `bash-write-guard` defaults to DISABLED** (see below). Example: `{ path-guard: true, command-guard: true, post-edit-validate: false }`, or the same pairs as a YAML block, one per indented line, as in the template (#2422; before that the block form was read as null, so a gate set to `false` there stayed on). Combined with `enforcement` (which controls strict/warn/off globally). |
 | `allow-destructive-ops` | boolean | `false` | **Inert since #2089.** The key still parses, but `hooks/pre-bash-destructive-guard.mjs` ignores it and prints a stderr warning when it finds `allow-destructive-ops: true` in the Session Config of `CLAUDE.md` / `AGENTS.md`: the guarded agent could write that line itself. To relax the guard, the operator sets the hook profile from outside the agent's reach (`SO_HOOK_PROFILE` in the launch environment, or `hooks.profile` in host-local `owner.yaml`; see [Hook Runtime Profile Control](#hook-runtime-profile-control-211)); to switch it off, `SO_DISABLED_HOOKS=pre-bash-destructive-guard`. See issue #155 and `.claude/rules/parallel-sessions.md` (PSA-003). |
 | `reasoning-output` | boolean | `false` | Enable STATE:/PLAN: structured reasoning markers in agent prompts. When true, agents emit short transparency lines before tool calls. Opt-in — adds prompt overhead. |
 | `grounding-check` | boolean | `true` | Enable file-level grounding verification in session-end Phase 1.1a (planned vs touched files). When true, session-end compares each agent's declared file scope against `git diff --name-only $SESSION_START_REF..HEAD` and reports scope creep + incomplete coverage. Informational — does not block session close. |
@@ -964,7 +964,7 @@ SO_WAVE_AGENT=1 node scripts/memory-propose.mjs \
   --confidence 0.85
 ```
 
-**Wave-executor dispatch**: the boilerplate prompt in `skills/wave-executor/SKILL.md` sets `SO_WAVE_AGENT=1` automatically for every dispatched agent. Direct CLI invocation from the coordinator thread or outside a wave-executor agent context will exit `3` (`rejected-wrong-context`) because the env-var is absent. This is intentional — the guard prevents accidental coordinator-context invocations. Use `/evolve` instead when proposing learnings from the coordinator level (#543 H3).
+**Wave-executor dispatch**: the Memory Proposal block of the boilerplate prompt in `skills/wave-executor/SKILL.md` gives every dispatched agent the command with the `SO_WAVE_AGENT=1` prefix, and the agent runs it that way; no process sets the variable (#2479). Direct CLI invocation from the coordinator thread or outside a wave-executor agent context will exit `3` (`rejected-wrong-context`) because the env-var is absent. This is intentional — the guard prevents accidental coordinator-context invocations. Use `/evolve` instead when proposing learnings from the coordinator level (#543 H3).
 
 **`--dry-run` flag (#741.3)**: pass `--dry-run` to validate a proposal (argv parsing + schema shape) without writing to `proposals.jsonl`. Under `--dry-run`, the wrong-context gates above (STATE.md active-check, `SO_WAVE_AGENT`, current-wave presence) are all bypassed — a dry-run never reaches the write step, so their protective purpose is moot, and bypassing them is what makes the flag safely runnable from coordinator context (e.g. for manual CLI verification) without first faking a wave-agent environment:
 
@@ -1555,7 +1555,7 @@ design-review:
 | `design-review.designer` | path | none → `designer` on PATH | agentic-designer's `designer critique` (verdict `ship\|fix\|rebuild\|recapture`). A broken path falls back to PATH and is named in the output. `--image` shots (page top) get the page's value sentence, `--section-image` shots never do. At most two images run at a time, 240 s each. A failed image counts as `recapture`. |
 
 <!-- path-check: example -->
-Optional inputs, detected and passed to the reviewer when present, never required: `docs/design/context.md` (per-repo design context, including known deliberate deviations) and the agentic-designer review contract `design-director/references/review.md`. Event: `orchestrator.design_review.recorded` (`docs/events-schema.md`).
+Optional inputs, detected and passed to the reviewer when present, never required: `docs/design/context.md` (per-repo design context, including known deliberate deviations) and the agentic-designer review contract `design-director/references/review.md`. Before any critique, the review runs `designer extract check` once (limit 30 s) on the directory named by `brandProfile` in the context frontmatter and, on findings, errors or a timeout, continues without the brand and reports `brand_profile_warning`. Event: `orchestrator.design_review.recorded` (`docs/events-schema.md`).
 
 ## Custom Phases (#637)
 
@@ -1585,6 +1585,20 @@ custom-phases:
 **Security note.** Like the mandatory `test-command` / `typecheck-command` / `lint-command`, a `custom-phases[].command` is executed by the shell and is therefore a command-bearing surface. It is acceptable under the same **VCS-trust-anchor** model: any change to `custom-phases` is commit-gated and visible in `git log` for review. The parser additionally rejects shell metacharacters in `command`/`review`/`name` as a defense-in-depth layer. See `.claude/rules/quality-gates-autofix.md` § "Session Config Command Injection (RCE via shell: true)".
 
 Read by: `scripts/lib/config/custom-phases.mjs` (parser), `skills/session-end/SKILL.md` Phase 2.5 (executor + routing).
+
+#### Example: translation check at session close
+
+A repo whose visible texts exist in several languages can check them at close with a custom phase (#2302). The orchestrator does not translate anything itself; it only runs the command you declare.
+
+```yaml
+custom-phases:
+  - name: i18n-check
+    when: session-end
+    command: translator check --exit-code
+    mode: warn
+```
+
+The command is a translation tool that lives in the repo or on the path (`translator` above is a placeholder for whichever checker the repo uses). It reports translations that are missing or stale after source texts changed. If the tool can limit its check to files changed in the session, it can read `SO_SESSION_START_REF` (see the `command` row above), which carries the session's start ref and is empty when that ref is not a full SHA. `mode: warn` shows a failing check in the Final Report without blocking the close; use `mode: hard` to block. The allowed `when` values are `housekeeping`, `session-end` and `both`; there is no `close` value.
 
 **This repo's committed phases.** Two `archive-closed-*` phases are declared in `CLAUDE.md`, both `when: both`, `mode: warn`, both driven by the same generic `scripts/archive-closed-prds.mjs` (archive docs of closed Epics/Issues into the Meta-Vault; fail-closed — skips on unclear Epic state):
 
@@ -1835,7 +1849,7 @@ frontend-slop-hook:
 
 ## Loop Guard (#619)
 
-Always-on `PostToolUse` guard that maintains a per-session ring buffer of recent `{tool, argsHash}` pairs and injects an `additionalContext` loop-warning when the same (tool + args) call recurs `threshold` or more times within the last `window` tool calls. On Claude Code it also runs on `PostToolUseFailure` (#2434): a failed call never reaches `PostToolUse`, so failures are counted on a separate ring keyed on the tool plus the normalised error line, and the same failure `threshold` times inside the last `window` failed calls (15-minute TTL) warns once; the same `threshold`/`window` keys apply. Warn-only / non-blocking — it never stops a tool call, it only surfaces a hint. The Hook Runtime Profile Control gate (below) also applies, so the hook can be silenced via the standard profile env-vars even when `enabled: true`. Default ON — the contrast case for `frontend-slop-hook` (above), which defaults off.
+Always-on `PostToolUse` guard that maintains a ring buffer of recent `{tool, argsHash}` pairs per session, and per subagent within a session (keyed on the payload's `agent_id`, #2435), and injects an `additionalContext` loop-warning when the same (tool + args) call recurs `threshold` or more times within the last `window` tool calls. `collaborationwait_agent`, `SubagentHandback` and `Yield` repeat by design and never enter that ring (#2435). On Claude Code it also runs on `PostToolUseFailure` (#2434): a failed call never reaches `PostToolUse`, so failures are counted on a separate ring keyed on the tool plus the normalised error line, and the same failure `threshold` times inside the last `window` failed calls (15-minute TTL) warns once; the same `threshold`/`window` keys apply. Warn-only / non-blocking — it never stops a tool call, it only surfaces a hint. The Hook Runtime Profile Control gate (below) also applies, so the hook can be silenced via the standard profile env-vars even when `enabled: true`. Default ON — the contrast case for `frontend-slop-hook` (above), which defaults off.
 
 All fields live under a top-level `loop-guard` object in your Session Config host file (`CLAUDE.md` or `AGENTS.md`), for example:
 
@@ -1843,7 +1857,7 @@ All fields live under a top-level `loop-guard` object in your Session Config hos
 loop-guard:
   enabled: true                        # on by default; warn-only, non-blocking; profile-gate also applies
   threshold: 3                         # identical (tool+argsHash) calls within window before a loop-warning fires
-  window: 5                            # ring-buffer size (recent tool calls tracked per session)
+  window: 5                            # ring-buffer size (recent tool calls tracked per session and subagent)
 ```
 
 | Field | Type | Default | Description |

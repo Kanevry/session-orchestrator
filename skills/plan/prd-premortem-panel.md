@@ -33,7 +33,7 @@ You review the PRD at `<path>` as the engineer who will be paged when it fails. 
 1. **Live path:** is the code path the PRD changes the one that runs in production? Census the callers and quote the grep.
 2. **Input surfaces:** every value read from a file, manifest, register or argument that reaches `exec`, `kill`, the filesystem, a URL or argv. Ask what a hostile or corrupt value does.
 3. **Declared-unchanged modules:** read each module the PRD calls "unchanged" or "reused" for the invariants the plan relies on.
-4. **Consumers and mirrors:** who reads the new signal (events, rubrics, telemetry, reports), and which generated mirrors, inventories or counts must move with it.
+4. **Consumers and mirrors:** who reads the new signal (events, rubrics, telemetry, reports), and which generated mirrors, inventories or counts must move with it. For every new piece, name the file that has to register, mount, import or read it (router, nav, index, registry, env schema, config parser) and check that § Wiring lists it.
 5. **States:** for every read, what happens when the input is missing, unreadable or half-written, as distinct from empty.
 
 Output: `## Predictions` (P1..P20).

@@ -7,7 +7,7 @@
 
 | File | Purpose |
 |------|---------|
-| `CLAUDE.md` (or `AGENTS.md` on Codex) | Project instruction file with `## Session Config` |
+| `AGENTS.md` (every platform) | Project instruction file with `## Session Config` |
 | `.gitignore` | Platform-appropriate minimal ignore rules |
 | `README.md` | One-line stub with project name and description |
 | `.orchestrator/bootstrap.lock` | Gate marker — committed to git |
@@ -28,17 +28,17 @@ if [[ ! -d ".git" ]]; then
 fi
 ```
 
-## Step 2: Generate CLAUDE.md (or AGENTS.md)
+## Step 2: Generate AGENTS.md
 
 **If `PATH_TYPE = public`:**
 
-Defer entirely to `skills/bootstrap/public-fallback.md` — "Public Path — Fast Tier" section. That file is the single source of truth for Public-path CLAUDE.md generation (claude init path for Claude Code; `_minimal` template synthesis for Codex/Cursor; Session Config injection). Do not duplicate its logic here.
+Defer entirely to `skills/bootstrap/public-fallback.md` — "Public Path — Fast Tier" section. That file is the single source of truth for Public-path instruction-file generation (claude init path for Claude Code, its `CLAUDE.md` output renamed to `AGENTS.md`; `_minimal` template synthesis for Codex/Cursor; Session Config injection). Do not duplicate its logic here.
 
 **`claude init` overwrite guard:** `public-fallback.md` Fast Tier runs `claude init` only when
-`CLAUDE.md` does not already exist (`[[ ! -f "$REPO_ROOT/CLAUDE.md" ]]`). This prevents
+neither `AGENTS.md` nor a legacy `CLAUDE.md` exists (`[[ ! -s "$REPO_ROOT/AGENTS.md" && ! -s "$REPO_ROOT/CLAUDE.md" ]]`). This prevents
 overwriting project-specific customisations on re-runs (issue #108).
 
-After `public-fallback.md` completes CLAUDE.md generation, continue to Step 2b to verify the Session Config block.
+After `public-fallback.md` completes AGENTS.md generation, continue to Step 2b to verify the Session Config block.
 
 **If `PATH_TYPE = private`:**
 
@@ -49,10 +49,10 @@ fields. Preserve the rendered README and `.gitignore` in subsequent Fast steps.
 For a standalone Fast tier, no archetype is selected: use `public-fallback.md`'s
 minimal Fast instruction-file generation and report `source: plugin-template`.
 
-**Step 2b: Verify Session Config block.** After writing or updating CLAUDE.md, check for the sentinel string `## Session Config`:
+**Step 2b: Verify Session Config block.** After writing or updating AGENTS.md, check for the sentinel string `## Session Config`:
 
 ```bash
-if grep -q "^## Session Config" CLAUDE.md; then
+if grep -q "^## Session Config" AGENTS.md; then
   echo "Session Config block confirmed."
 else
   # Sentinel absent — claude init did NOT populate the file (or wrote minimal content).
@@ -61,12 +61,12 @@ else
   # in Step 3a below).
   # Accept both titles: "## Hard Rules" (current) and "## Harte Regeln" (pre-#2246
   # German title, still present in existing consumer repos) — no duplicate on re-bootstrap.
-  if ! grep -qE "^## (Hard Rules|Harte Regeln)" CLAUDE.md 2>/dev/null; then
-    cat "${CLAUDE_PLUGIN_ROOT}/templates/_shared/harte-regeln.md" >> CLAUDE.md
+  if ! grep -qE "^## (Hard Rules|Harte Regeln)" AGENTS.md 2>/dev/null; then
+    cat "${CLAUDE_PLUGIN_ROOT}/templates/_shared/harte-regeln.md" >> AGENTS.md
   fi
   # Fall back to plugin-template generation: append canonical Session Config block
   # (issue #182: 7 mandatory fields enforced by scripts/lib/config-schema.mjs).
-  cat >> CLAUDE.md <<'EOF'
+  cat >> AGENTS.md <<'EOF'
 
 ## Session Config
 
@@ -89,19 +89,16 @@ fi
 
 If `## Session Config` is present, confirm the 7 mandatory fields (per issue #182, enforced by `scripts/lib/config-schema.mjs`) plus `project-name` and `vcs` are present. Mandatory: `test-command`, `typecheck-command`, `lint-command`, `agents-per-wave`, `waves`, `persistence`, `enforcement`. If any are missing, append them.
 
-**Config file selection by platform:**
-- Claude Code → `CLAUDE.md`
-- Codex CLI → `AGENTS.md`
-- Cursor IDE → `CLAUDE.md`
+**Config file selection by platform:** `AGENTS.md` on every platform (Claude Code, Codex CLI, Cursor IDE, Pi). Bootstrap writes no `CLAUDE.md` and no symlink to one. Claude Code reads `AGENTS.md` directly from v2.1.277 (v2.1.281 for Amazon Bedrock and telemetry-disabled sessions; before that those sessions read `CLAUDE.md` only). Where both files exist, Claude Code loads only `CLAUDE.md`, so a legacy `CLAUDE.md` is never kept beside `AGENTS.md`: consolidate into `AGENTS.md` (`git mv CLAUDE.md AGENTS.md`).
 
-**Step 2c: CLAUDE.md budget lint.** After Step 2b confirms/repairs the Session Config block, run the raw-file-property lint against the freshly written instruction file:
+**Step 2c: Instruction-file budget lint.** After Step 2b confirms/repairs the Session Config block, run the raw-file-property lint against the freshly written instruction file:
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/scripts/lib/claude-md-budget-lint.mjs" --repo-root "$REPO_ROOT" --require-provenance --mode warn --json
 ```
 
 `--mode warn` is deliberate at Anlage-time — the lint informs, the operator decides; it never blocks the scaffold. Interpret the JSON `violations[]`:
-- `max-lines` — the instruction file is already over the lean-root ceiling. The ceiling's SSOT is the exported constant `DEFAULT_MAX_LINES` in `scripts/lib/claude-md-budget-lint.mjs` (read it, do not memorise it; `= 80` as of 2026-08-03), overridable per run with `--max-lines`. The budget counts **non-exempt effective lines**, not the raw `wc -l`: the runtime-critical `## Session Config` block is excluded, because it is machine-parsed configuration rather than trimmable prose and applying a raw-line ceiling to it was structurally unreachable (#959 — the ceiling was re-derived in these units at the same time). Recommend trimming to pointers per the lean-root convention (delegate detail to `README.md` / `.orchestrator/steering/` / `.claude/rules/*.md` — see this plugin's own `CLAUDE.md` for a worked example of the pointer pattern; it **passes** this lint, 61 non-exempt of 209 raw lines against the ceiling of 80, measured 2026-08-03 at HEAD `730ee9d` — re-run the command above rather than trusting that number).
+- `max-lines` — the instruction file is already over the lean-root ceiling. The ceiling's SSOT is the exported constant `DEFAULT_MAX_LINES` in `scripts/lib/claude-md-budget-lint.mjs` (read it, do not memorise it; `= 80` as of 2026-08-03), overridable per run with `--max-lines`. The budget counts **non-exempt effective lines**, not the raw `wc -l`: the runtime-critical `## Session Config` block is excluded, because it is machine-parsed configuration rather than trimmable prose and applying a raw-line ceiling to it was structurally unreachable (#959 — the ceiling was re-derived in these units at the same time). Recommend trimming to pointers per the lean-root convention (delegate detail to `README.md` / `.orchestrator/steering/` / `.claude/rules/*.md` — see this plugin's own root instruction file for a worked example of the pointer pattern; it **passes** this lint, 61 non-exempt of 209 raw lines against the ceiling of 80, measured 2026-08-03 at HEAD `730ee9d` — re-run the command above rather than trusting that number).
 - `max-line-chars` — a single line exceeds the char ceiling (400 default); surface the line number for a quick manual wrap.
 - `provenance-header` — line 1 lacks a `<!-- source: ...` attribution. On the `claude init` path (Public Fast Tier, Claude Code) this is a WARN only, never a hard failure — `claude init` output is not plugin-authored and has no reason to carry the plugin's provenance convention.
 
@@ -241,7 +238,7 @@ Preserve an existing README.
 ```markdown
 # <REPO_NAME>
 
-<One-sentence description — same as used in CLAUDE.md.>
+<One-sentence description — same as used in AGENTS.md.>
 ```
 
 Keep it minimal. One heading, one sentence. The feature that follows will expand it.
@@ -274,7 +271,7 @@ if [[ "$_LOCK_CREATED" = true ]]; then BOOTSTRAP_FILES+=(.orchestrator/bootstrap
 ```
 
 Set `source`:
-- `claude-init` if CLAUDE.md contained `## Session Config` before Step 2b's sentinel check (i.e., `claude init` populated it)
+- `claude-init` if the instruction file contained `## Session Config` before Step 2b's sentinel check (i.e., `claude init` populated it)
 - `plugin-template` if the sentinel was absent and the fallback path wrote the block
 
 ## Step 6: Initial Git Commit
@@ -298,7 +295,7 @@ After the commit succeeds, output a concise summary:
 
 ```
 Bootstrap (fast) complete. Created:
-  CLAUDE.md (or AGENTS.md)              — Session Config with project-name, vcs
+  AGENTS.md                             — Session Config with project-name, vcs
   .gitignore                            — <stack>-appropriate minimal rules
   README.md                             — one-line stub
   .claude/rules/parallel-sessions.md   — vendored PSA rule (issue #155)

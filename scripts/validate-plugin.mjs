@@ -609,6 +609,19 @@ process.stdout.write('\n'); if (runCheck('check-workflow-continue-on-error.mjs')
 process.stdout.write('\n');
 if (runCheck('check-metrics-ledger-root.mjs') !== 0) checkFailed = 1;
 
+// Messaging parity (#2472): every public one-liner, title and author field is
+// checked against .orchestrator/policy/messaging.json. The policy's own `mode`
+// decides severity — `warn` reports mismatches as WARN, `strict` as FAIL. A
+// missing or malformed policy always FAILs. An absent surface FAILs under
+// `strict` (a missing surface is a broken promise, not a pass); only a surface
+// marked `optional: true` in the policy stays a WARN when absent.
+process.stdout.write('\n');
+if (runCheck('check-messaging-parity.mjs') !== 0) checkFailed = 1;
+
+// BLOCKING (#2473): public claims must have matching repository evidence.
+process.stdout.write('\n');
+if (runCheck('check-public-claims.mjs') !== 0) checkFailed = 1;
+
 // BLOCKING (#1184): every scripts/lib/validate/check-*.mjs must be referenced
 // by basename from this file, .husky/pre-commit, or .gitlab-ci.yml — or carry
 // a `// registration: standalone <reason>` header marker declaring itself

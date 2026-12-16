@@ -24,7 +24,30 @@ const log = (message) => process.stderr.write(`pre-push: ${message}\n`);
 // with the same env/PATH, so it resolves the same `node`; an npm script that
 // pinned another interpreter would be recorded under the wrong version.
 // REVISIT TRIGGER: a gate host whose npm runs scripts under a node other than PATH's.
-function remoteCommand(sha, nonce) {
+//
+// With `stages` (#2448, the snapshot probe's mirror smoke) the verified checkout runs those
+// commands in order instead of the gate and stops at the first that fails. `stage` names the last
+// one started: a failed checkout or install must never read as a failed last stage. A node_modules
+// symlink goes first, because `npm ci` would empty the directory it points at.
+function remoteCommand(sha, nonce, stages = null) {
+  const body = stages === null ? `
+      const gate = spawnSync('npm', ['run', '--silent', 'quality-gate'],
+        { env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+      if (gate.stdout) writeSync(1, gate.stdout);
+      if (gate.stderr) writeSync(2, gate.stderr);
+      result.exit_code = gate.status;
+      try { result.report = JSON.parse(gate.stdout); } catch {}` : `
+      const { lstatSync, unlinkSync } = require('node:fs');
+      if (lstatSync('node_modules', { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync('node_modules');
+      for (const { name, argv } of ${JSON.stringify(stages)}) {
+        const run = spawnSync(argv[0], argv.slice(1), { env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+        if (run.stdout) writeSync(1, run.stdout);
+        if (run.stderr) writeSync(2, run.stderr);
+        result.stage = name;
+        result.exit_code = run.status;
+        result.output = ((run.stdout ?? '') + '\\n' + (run.stderr ?? '')).slice(-16384);
+        if (run.status !== 0) break;
+      }`;
   return `
     const { spawnSync } = require('node:child_process');
     const { writeSync } = require('node:fs');
@@ -41,13 +64,7 @@ function remoteCommand(sha, nonce) {
     const tracked = git('status', '--porcelain', '--untracked-files=no');
     const extras = git('ls-files', '--others', '--exclude-standard', '--exclude=node_modules');
     if (checkout.status === 0 && head.status === 0 && head.stdout.trim() === sha &&
-        tracked.status === 0 && !tracked.stdout.trim() && extras.status === 0 && !extras.stdout.trim()) {
-      const gate = spawnSync('npm', ['run', '--silent', 'quality-gate'],
-        { env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-      if (gate.stdout) writeSync(1, gate.stdout);
-      if (gate.stderr) writeSync(2, gate.stderr);
-      result.exit_code = gate.status;
-      try { result.report = JSON.parse(gate.stdout); } catch {}
+        tracked.status === 0 && !tracked.stdout.trim() && extras.status === 0 && !extras.stdout.trim()) {${body}
     }
     writeSync(1, '\\nSO_PRE_PUSH_RESULT=' + JSON.stringify(result) + '\\n');
     process.exit(result.exit_code === 0 ? 0 : 1);
@@ -221,6 +238,29 @@ async function recordRemoteReceipt({ tree, sha, ledgerRoot, node, report, alias 
 }
 
 /**
+ * Verdict on a `stages` run (#2448). Only the nonce- and SHA-bound receipt of a finished last
+ * stage is a verdict: 0 green, 1 red. Everything else is code 2 with a `reason`. Exit 126 and
+ * above (not startable, killed by a signal) and a null status say nothing about the tree.
+ *
+ * @returns {{ code: 0 | 1 | 2, exitCode: number | null, output: string, reason: string | null }}
+ */
+function stagesVerdict({ run, receipt, nonce, sha, stages }) {
+  const none = (reason) => ({ code: 2, exitCode: null, output: '', reason });
+  const exit = `offload exit ${run.status ?? run.error?.code ?? run.signal}`;
+  if (run.error || !Number.isInteger(run.status)) return none(`the run did not finish (${exit})`);
+  if (receipt?.nonce !== nonce || receipt.sha !== sha) {
+    return none(`${run.status === 5 ? 'timed out' : 'no proof of the run'} (${exit})`);
+  }
+  if (receipt.stage !== stages.at(-1).name) {
+    return none(receipt.stage ? `stage '${receipt.stage}' failed (exit ${receipt.exit_code})` : 'the host did not reach a clean checkout of the commit');
+  }
+  const exitCode = receipt.exit_code;
+  if (!Number.isInteger(exitCode) || exitCode >= 126) return none(`stage '${receipt.stage}' did not finish (exit ${exitCode})`);
+  if ((exitCode === 0) !== (run.status === 0)) return none(`receipt exit ${exitCode} contradicts ${exit}`);
+  return { code: exitCode === 0 ? 0 : 1, exitCode, output: receipt.output ?? '', reason: null };
+}
+
+/**
  * Run the full quality gate for `sha` on a remote host via offload (the body of the
  * pre-push router, #1712). Exit-code contract of `code`: 0 verified, 1 blocked,
  * 2 SO_GATE_HOSTS invalid or none of its hosts could run the gate, 10 fallback.
@@ -240,10 +280,15 @@ async function recordRemoteReceipt({ tree, sha, ledgerRoot, node, report, alias 
  * @param {{ write: (chunk: string) => unknown }} [opts.stdout=process.stdout] sink for the remote
  *   run's stdout — a caller that owns its own stdout (snapshot probe `--json`) routes it elsewhere
  * @param {{ write: (chunk: string) => unknown }} [opts.stderr=process.stderr] sink for the remote run's stderr
- * @returns {Promise<{ code: number, passed: boolean, alias: string | null, report: object | null, hostSource: string }>}
+ * @param {Array<{ name: string, argv: string[] }>|null} [opts.stages=null] run these commands in the
+ *   verified checkout instead of the gate (#2448); the last one carries the verdict. Code 1 then means
+ *   that stage ran and failed; any run without that proof is code 2 with a `reason`. No event and no
+ *   Full Gate receipt is written. The result adds `job`, `exitCode`, `output` and `reason`.
+ * @returns {Promise<{ code: number, passed: boolean, alias: string | null, report: object | null, hostSource: string,
+ *   job?: string, exitCode?: number | null, output?: string, reason?: string | null }>}
  */
 export async function runRemoteGate({ tree, sha, ledgerRoot, env = process.env, emit = true, recordReceipt = false, jobPrefix = 'pre-push', log: logFn = log,
-  stdout = process.stdout, stderr = process.stderr }) {
+  stdout = process.stdout, stderr = process.stderr, stages = null }) {
   let hosts;
   let hostSource = 'config';
   const done = (code) => ({ code, passed: false, alias: null, report: null, hostSource });
@@ -282,13 +327,17 @@ export async function runRemoteGate({ tree, sha, ledgerRoot, env = process.env, 
       continue;
     }
     const nonce = randomUUID();
+    const job = `${jobPrefix}-${nonce}`;
+    const what = stages === null ? 'full quality gate' : stages.map((stage) => stage.name).join(' + ');
     const startedMs = performance.now();
-    logFn(`running full quality gate remotely on ${alias} (host_source: ${hostSource}) against pushed SHA ${sha}.`);
+    logFn(`running ${what} remotely on ${alias} (host_source: ${hostSource}) against ${stages === null ? 'pushed SHA' : 'commit'} ${sha}.`);
     // No --link-modules: offload snapshots a linked node_modules symlink into its commit (.gitignore's
     // `node_modules/` matches directories only), and the `git checkout <sha>` in remoteCommand then
     // deletes it, so vitest/eslint exit 127 and the gate reports them as "fail" (push blocked).
-    const run = spawnSync('offload', ['run', '-H', alias, tree, '--job', `${jobPrefix}-${nonce}`,
-      '--klasse', 'gate', '--rm', '--timeout', '1800', '--', 'node', '-e', remoteCommand(sha, nonce)],
+    const run = spawnSync('offload', ['run', '-H', alias, tree, '--job', job,
+      // A `stages` run installs for itself, from the verified commit's lockfile.
+      '--klasse', 'gate', '--rm', '--timeout', '1800', ...(stages === null ? [] : ['--no-install']),
+      '--', 'node', '-e', remoteCommand(sha, nonce, stages)],
     // RO_ADMISSION_WAIT=0 (#2186): offload >= 1.8.0 would otherwise wait up to 600 s for a gate
     // slot per busy host inside this 1860-s budget; refusing at once (exit 10) lets the loop try the
     // next route. Older offload ignores the variable and refuses at once anyway.
@@ -309,6 +358,11 @@ export async function runRemoteGate({ tree, sha, ledgerRoot, env = process.env, 
     if (receipts.length === 0 && !run.error && [2, 4, 8, 10, 255].includes(run.status)) {
       logFn(`remote ${alias} transport/readiness failure (exit ${run.status}) — trying next route.`);
       continue;
+    }
+    if (stages !== null) {
+      const verdict = stagesVerdict({ run, receipt, nonce, sha, stages });
+      logFn(`remote ${what} on ${alias}: ${verdict.reason ?? (verdict.code === 0 ? 'passed' : 'FAILED')} (job ${job}).`);
+      return { ...verdict, passed: verdict.code === 0, alias, report: null, hostSource, job };
     }
     const report = receipt?.report;
     const stubbedChecks = Object.keys(report?.stubbed ?? {});

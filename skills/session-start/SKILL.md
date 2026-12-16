@@ -4,7 +4,7 @@ user-invocable: false
 tags: [orchestration, initialization, analysis, alignment]
 model: inherit
 model-preference: opus
-model-preference-codex: gpt-6.2-sol
+model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-opus-4-6
 description: >
   Use this skill when initializing a session for any project repo. Autonomously analyzes git state,
@@ -112,7 +112,7 @@ try {
 
 ## Phase 1.5: Session Continuity
 
-> Skip when `persistence: false`. Reads `<state-dir>/STATE.md` (stale when its `branch` ≠ current HEAD) and branches on `status:` — `active`/`paused` → resume AUQ + Snapshot Recovery; `completed` → Recommendations Banner, then Idle Reset. Every surfaced prior-session record MUST carry the #621 HISTORICAL guard banner (SSOT `scripts/lib/historical-guard.mjs`). Full procedure incl. Recommendations Banner, Idle Reset (which PRESERVES `## What Not To Retry`), Snapshot Recovery (#196) and the Current-Task Banner (#184): [`references/phase-1-5-session-continuity.md`](references/phase-1-5-session-continuity.md). The same file carries the STATE.md-init rule for the `ultradeep` alias (`setSessionProfile` — `session-type` stays `deep`; absence is the contract for every other argument).
+> Skip when `persistence: false`. Reads `<state-dir>/STATE.md` (stale when its `branch` ≠ current HEAD) and branches on `status:` — `active`/`paused` → resume AUQ + Snapshot Recovery (lead-guided or headless: release only an `active` plan of a provably ended owner, also on another `branch`, #2451); `completed` → Recommendations Banner, then Idle Reset. Every surfaced prior-session record MUST carry the #621 HISTORICAL guard banner (SSOT `scripts/lib/historical-guard.mjs`). Full procedure incl. Recommendations Banner, Idle Reset (which PRESERVES `## What Not To Retry`), Snapshot Recovery (#196) and the Current-Task Banner (#184): [`references/phase-1-5-session-continuity.md`](references/phase-1-5-session-continuity.md). The same file carries the STATE.md-init rule for the `ultradeep` alias (`setSessionProfile` — `session-type` stays `deep`; absence is the contract for every other argument).
 
 ## Phase 1.6: Metrics Initialization
 
@@ -239,7 +239,7 @@ Group issues by:
 
 ## Phase 4: SSOT & Environment Check
 
-> Always runs; every finding is a NON-BLOCKING banner in the Session Overview (never a gate — the Full Gate is the Quality wave's job). Covers SSOT freshness, the Baseline quality commands (resolved `.orchestrator/policy/quality-gates.json` → Session Config → defaults, each availability-checked with `command -v`), Pencil design status, plugin freshness, and the banner-probe family registered in `scripts/lib/session-start-probes.mjs` (bootstrap-lock-freshness, vault-staleness, telemetry-flush-health, ci-status, qg-command-drift, peer-cards, loop-readiness, instruction-budget, maintenance-due, sessions-staleness, sessions-integrity, owner-config, runtime-readiness, moc-staleness, context-coverage, claude-md-budget-lint, tests:src-ratio, project-hygiene, mirror-issues, git-config-drift, events-retention, security-pulse — 22 total). Per-probe module path, return contract and exact banner wording: [`references/phase-4-ssot-environment-check.md`](references/phase-4-ssot-environment-check.md).
+> Always runs; every finding is a NON-BLOCKING banner in the Session Overview (never a gate — the Full Gate is the Quality wave's job). Covers SSOT freshness, the Baseline quality commands (resolved `.orchestrator/policy/quality-gates.json` → Session Config → defaults, each availability-checked with `command -v`), Pencil design status, plugin freshness, and the banner-probe family registered in `scripts/lib/session-start-probes.mjs` (bootstrap-lock-freshness, vault-staleness, telemetry-flush-health, ci-status, qg-command-drift, peer-cards, loop-readiness, instruction-budget, maintenance-due, sessions-staleness, sessions-integrity, owner-config, runtime-readiness, moc-staleness, context-coverage, claude-md-budget-lint, tests:src-ratio, project-hygiene, mirror-issues, git-config-drift, events-retention, security-pulse, instruction-file — 23 total). Per-probe module path, return contract and exact banner wording: [`references/phase-4-ssot-environment-check.md`](references/phase-4-ssot-environment-check.md).
 
 ## Phase 4.5: Resource Health (v3.1.0)
 
@@ -320,7 +320,7 @@ Surface context from previous sessions:
 
 **For `housekeeping` sessions:**
 
-A housekeeping session IS the **maintenance loop** — the one place the repo's own upkeep runs, which is why the session-start `maintenance-due` probe (`checkMaintenanceDue`, `scripts/lib/maintenance-due-banner.mjs`) recommends exactly this session type, and why the retired session-end nudges (Phase 3.6.5 auto-dream, 3.6.7 auto-dialectic) no longer exist: a nudge fired at close asks the operator to do here what he can only do here.
+A housekeeping session IS the **maintenance loop** — the one place the repo's own upkeep runs, which is why the session-start `maintenance-due` probe (`checkMaintenanceDue`, `scripts/lib/maintenance-due-banner.mjs`) recommends exactly this session type, and why the retired session-end nudges (Phase 3.6.5 auto-dream, 3.6.7 auto-dialectic) no longer exist: a nudge fired at close asks the operator to do here what he can only do here. The decision-free half also runs at the end of every deep session, `/close` or not: `hooks/on-session-end.mjs` writes a read-only report to `.orchestrator/tmp/learning-loop/<session-id>.json` (reconcile backlog, rule and learnings sweep dry runs, the code analyzers of `/evolve analyze`; event `orchestrator.learning_loop.reported`, #2442). It applies nothing: the steps below stay here.
 
 Propose the **ordered default scope** below in the Phase 8 Q&A. Every step is AUQ-gated — the operator selects which of them run, none of them runs unasked:
 

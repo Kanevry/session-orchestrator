@@ -904,7 +904,7 @@ function statusSeverity(status) {
  * reading. The ref preference still decides the verdict; the rows it set aside
  * are handed back so the caller can publish them as evidence
  * ({@link candidateEvidence} `droppedStatuses`). Linear `includes` scan over
- * at most the 15-row API window — revisit if `per_page` grows past ~200.
+ * at most the 100-row SHA window (#2447) — revisit if `per_page` grows past ~200.
  *
  * @param {Array<any>} pipelines
  * @param {string} sha
@@ -1062,8 +1062,9 @@ async function checkGitlab(repoRoot, now, deps = {}) {
   // into `!Array.isArray(pipelines) → return null` — a SILENT no-op an operator
   // reads as "nothing to report". It now raises the same named error an
   // unparseable payload does, so the outer catch warns.
+  // Query the SHA even if a recent MR could mask an older branch run (#2447).
   const pipelines = await glabApi(
-    `${projectPath}/pipelines?order_by=updated_at&sort=desc&per_page=15`,
+    `${projectPath}/pipelines?sha=${encodeURIComponent(currentSha)}&order_by=updated_at&sort=desc&per_page=100`,
     repoRoot,
     apiDeps,
     'array',
@@ -1151,17 +1152,47 @@ async function checkGitlab(repoRoot, now, deps = {}) {
   }
 
   if (pipelineStatus === 'failed' || pipelineStatus === 'canceled') {
-    // Find the last green pipeline in the history.
-    //
-    // #857: the look-back slice EXCLUDES every row carrying the queried sha, not
-    // just the chosen one. Pipelines are NOT one-per-commit on this project —
+    // Anchor history at the chosen run, even on a busy project (#2447).
+    const updatedAt = currentPipeline.updated_at;
+    const before = typeof updatedAt === 'string' && Number.isFinite(Date.parse(updatedAt))
+      ? `&updated_before=${encodeURIComponent(updatedAt)}`
+      : '';
+    // In parallel: a red reading runs inside the session-start probe budget, and
+    // one after the other the extra look-back query could cost the whole line.
+    // Each failure stays its own: the red verdict is kept, without history or
+    // without job names (#2447).
+    const [lookBack, jobs] = await Promise.all([
+      glabApi(
+        `${projectPath}/pipelines?order_by=updated_at&sort=desc&per_page=15${before}`,
+        repoRoot,
+        apiDeps,
+        'array',
+      ).catch(() => null),
+      glabApi(
+        pipelineJobsPath(projectPath, currentPipeline.id),
+        repoRoot,
+        apiDeps,
+        'array',
+      ).catch(() => null),
+    ]);
+    let history = lookBack;
+
+    // Without a usable timestamp the window starts at the newest run: cut it at
+    // the chosen one. If that row is not in it, every row is NEWER than HEAD,
+    // so the look-back is unmeasured, not empty (#2447).
+    if (history && !before) {
+      const idx = history.findIndex((p) => p?.id === currentPipeline.id);
+      history = idx === -1 ? null : history.slice(idx + 1);
+    }
+
+    // #857: the look-back EXCLUDES every row carrying the queried sha, not just
+    // the chosen one. Pipelines are NOT one-per-commit on this project —
     // measured 2026-09-18, 14 of ~86 distinct shas in the last 100 pipelines
     // carry 2-4 — so a `success` duplicate of the very commit being reported red
     // used to be found here and named as its own `lastGreen`. Reproduced on
     // `52ae12f1` (a `canceled` push pipeline + a `success` api pipeline for the
     // same commit): status `red`, `lastGreen.sha` === HEAD.
-    const currentIdx = pipelines.indexOf(currentPipeline);
-    const rest = pipelines.slice(currentIdx + 1).filter((p) => p && p.sha !== currentSha);
+    const rest = (history ?? []).filter((p) => p && p.sha !== currentSha);
     const lastGreenPipeline = rest.find((p) => p.status === 'success');
 
     // The unbroken non-success run from the current pipeline back to the last
@@ -1195,20 +1226,10 @@ async function checkGitlab(repoRoot, now, deps = {}) {
     // Get the name of the first failing job on the current pipeline.
     let failingJobName;
     let failingJobNames;
-    try {
-      const jobs = await glabApi(
-        pipelineJobsPath(projectPath, currentPipeline.id),
-        repoRoot,
-        apiDeps,
-        'array',
-      );
-      if (Array.isArray(jobs)) {
-        const failedJobs = jobs.filter((j) => j?.status === 'failed');
-        failingJobName = failedJobs[0] ? sanitizeApiText(failedJobs[0].name) : undefined;
-        failingJobNames = failedJobs.length ? collectFailingJobNames(failedJobs) : undefined;
-      }
-    } catch {
-      // Non-fatal — we still report red status without job name.
+    if (Array.isArray(jobs)) {
+      const failedJobs = jobs.filter((j) => j?.status === 'failed');
+      failingJobName = failedJobs[0] ? sanitizeApiText(failedJobs[0].name) : undefined;
+      failingJobNames = failedJobs.length ? collectFailingJobNames(failedJobs) : undefined;
     }
 
     // #856: additive "no verdict" marker, only when nothing in the reading is a
@@ -1217,6 +1238,7 @@ async function checkGitlab(repoRoot, now, deps = {}) {
     // `droppedStatuses`, which `worstPipeline` never ranks).
     const canceledWithoutFailure =
       pipelineStatus === 'canceled' &&
+      history !== null &&
       !redRun.some((p) => p.status === 'failed') &&
       !(evidence.droppedStatuses ?? []).includes('failed');
 
@@ -1238,7 +1260,7 @@ async function checkGitlab(repoRoot, now, deps = {}) {
       ok: false,
       ...(canceledWithoutFailure ? { phase: 'canceled' } : {}),
       ...(lastGreen ? { lastGreen } : {}),
-      redCount,
+      ...(history ? { redCount } : {}),
       ...(failingJobName !== undefined ? { failingJobName } : {}),
       ...(failingJobNames !== undefined ? { failingJobNames } : {}),
       details: {
@@ -1251,7 +1273,10 @@ async function checkGitlab(repoRoot, now, deps = {}) {
         // both the banner and the release-preflight row already interpolate.
         // Named like the `pipeline-running` / `pipeline-pending` reasons above;
         // `failed` keeps carrying no reason — its detail is `failingJobName`.
-        ...(pipelineStatus === 'canceled' ? { reason: 'pipeline-canceled' } : {}),
+        // A missing history cannot rule out a failure behind a cancellation, so
+        // it wins over `pipeline-canceled` (#2447).
+        ...(history === null ? { reason: 'last-green-query-failed' } : {}),
+        ...(history && pipelineStatus === 'canceled' ? { reason: 'pipeline-canceled' } : {}),
         ...evidence,
       },
     };
@@ -1580,13 +1605,15 @@ async function checkGithub(repoRoot, now, deps = {}) {
  * red run back to the last green and no same-sha `failed` set aside by the ref
  * preference). The key is ABSENT in every other case — never null/empty.
  *
+ * Both providers omit `redCount` and `lastGreen` on history failure and set
+ * `details.reason` to `last-green-query-failed` (#2447).
+ *
  * GitHub-specific (#1727/#856): `lastGreen.pipelineId` and
  * `lastGreen.agePipelines` are GitLab-only — GitHub has no pipelines, so its
  * `lastGreen` carries `sha`, `ageCommits` and `ageDays` only, and
  * `details.currentPipelineId` stays absent. Reasons: `head-sha-not-on-remote`
  * (unknown — the local HEAD is not on the remote, e.g. unpushed) and
- * `last-green-query-failed` (red — the history query failed, so `redCount`
- * and `lastGreen` are absent) and `last-green-deferred` (red under
+ * `last-green-deferred` (red under
  * `deferHistory` — the history was not queried yet; `deferredHistory`
  * carries what {@link readDeferredGithubHistory} needs).
  */

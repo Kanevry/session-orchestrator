@@ -5,7 +5,7 @@ argument-hint: "[--dry-run | --apply-pending]"
 tags: [memory, maintenance, meta, dream]
 model: sonnet
 model-preference: sonnet
-model-preference-codex: gpt-6.2-sol
+model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-sonnet-4-6
 args-schema:
   - flag: --dry-run

@@ -29,6 +29,8 @@
  * reads this session's Claude registry entry, runs
  * `handover-queue-check.mjs --apply` on the own handover and adds
  * `without_plan: { record, registry, queue_check, wait_case, closing_sentence }`;
+ * on a `foreign` active/paused plan also `owner: { state, reason }` (`ended`,
+ * `live` or `unknown`, #2451): only `ended` lets `closing_sentence` be the ready one;
  * on `already-finalized` the same without a record; on every other verdict
  * `without_plan: { skipped }`. Needs `--repo`; `--navigator-cli` is passed on.
  * `--decline-own` (#2325) needs `--without-plan-close`. It also enables the

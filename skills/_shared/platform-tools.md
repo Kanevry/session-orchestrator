@@ -96,9 +96,11 @@ No Session Orchestrator Pi subagent dispatcher exists in v1. Execute wave tasks 
 
 | Claude Code | Codex CLI | Cursor IDE | Pi | Use Case |
 |------------|-----------|------------|----|----------|
-| opus | `gpt-6.2-astra` | claude-opus-4-6 | active Pi model | Planning, review, discovery, eval, test-runner |
-| sonnet | `gpt-6.2-sol` | claude-sonnet-4-6 | active Pi model | Implementation, session coordination, routine tasks |
-| haiku | `gpt-6.2-sol` | claude-sonnet-4-6 | active Pi model | Simple lookups, fast checks |
+| opus | `gpt-6.3-astra` | claude-opus-4-6 | active Pi model | Planning, review, discovery, eval, test-runner |
+| sonnet | `gpt-6.3-astra` | claude-sonnet-4-6 | active Pi model | Implementation, session coordination, routine tasks |
+| haiku | `gpt-6.3-astra` | claude-sonnet-4-6 | active Pi model | Simple lookups, fast checks |
+
+On Codex every tier maps to `gpt-6.3-astra`. Choose the reasoning effort per task (`high`, `xhigh` or `max` for heavier work, never below `medium`); the shipped Codex agents use `medium`, and the skill frontmatter carries no effort.
 
 Skills use `model-preference` (Claude), `model-preference-codex` (Codex), `model-preference-cursor` (Cursor), and active-model fallback on Pi in YAML frontmatter.
 

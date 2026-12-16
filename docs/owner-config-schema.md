@@ -37,10 +37,16 @@ file (defaults are returned, errors reported); an invalid optional object
 section is replaced by its default and reported via `droppedSections`
 (`source: 'partial'`).
 
+Starting with the next release after 5.23.0, `owner.language` accepts any
+well-formed BCP-47 tag with a two- or three-letter primary language subtag.
+Older plugin installations on the same host discard all required sections
+for any value other than `de` or `en` (#820). Use `de` or `en` until you
+have updated every installation on that host.
+
 | Section / Field                     | Type / enum                          | Required | Default   | Notes                                              |
 |-------------------------------------|--------------------------------------|----------|-----------|----------------------------------------------------|
 | `owner.name`                        | non-empty string                     | yes      | `''`      | Display name.                                      |
-| `owner.language`                    | `de` \| `en`                         | yes      | `en`      | Drives soul.md default language.                   |
+| `owner.language`                    | BCP-47 tag, e.g. `en`, `de`, `pt-BR`, `zh-Hans` | yes | `en` | Any well-formed tag (`Intl.getCanonicalLocales`), stored canonical (`pt-br` → `pt-BR`). The assistant answers in that language. Built-in fixed texts exist in de and en only and fall back to en. |
 | `tone.style`                        | `direct` \| `neutral` \| `friendly`  | yes      | `neutral` |                                                    |
 | `tone.tonality`                     | string or absent                     | no       | `''`      | Free-form descriptor.                              |
 | `efficiency.output-level`           | `lite` \| `full` \| `ultra`          | yes      | `full`    | Token dial.                                        |
@@ -129,8 +135,11 @@ contract of the persona layer itself see
 # REJECTED — owner.name empty
 owner: { name: "", language: en }
 
-# REJECTED — language outside the de|en enum
-owner: { name: x, language: "english" }
+# REJECTED — language is not a well-formed BCP-47 tag
+owner: { name: x, language: "not a tag" }
+
+# ACCEPTED — any well-formed BCP-47 tag (stored as "pt-BR")
+owner: { name: x, language: pt-br }
 
 # REJECTED — enum violation
 owner: { name: x, language: en }

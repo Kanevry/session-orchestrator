@@ -37,6 +37,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, copyFileSync, chmodSync } from 'node:fs';
 import {
+  canonicalizeLanguageTag,
   resolveOwnerYamlPath,
   validateOwnerConfig,
   writeOwnerConfig,
@@ -95,7 +96,7 @@ export function getInterviewQuestions() {
       options: [
         { label: 'de', description: 'German — answers, narration and questions all in Deutsch.' },
         { label: 'en', description: 'English — answers, narration and questions all in English.' },
-        { label: 'other', description: 'Stored as English either way — only de and en are accepted. Change it later in owner.yaml (your settings file).' },
+        { label: 'other', description: 'Type your own tag instead, e.g. fr, pt-BR or zh-Hans. A malformed tag is stored as en. Change it later in owner.yaml (your settings file).' },
       ],
       multiSelect: false,
     },
@@ -152,7 +153,7 @@ export function getInterviewQuestions() {
  * `(Recommended)` marker; optionValue() strips it before the enum match below.
  *
  * @param {string[]} answers - Array of selected option labels, one per question (5 total).
- *   answers[0] = language label ('de' | 'en' | 'other')
+ *   answers[0] = language: 'de' | 'en', or a free-text BCP-47 tag (e.g. 'fr', 'pt-br'); 'other' is a placeholder, not a tag
  *   answers[1] = tone style label ('direct' | 'neutral' | 'friendly', ± marker)
  *   answers[2] = output level label ('full' | 'lite' | 'ultra', ± marker)
  *   answers[3] = preamble label ('minimal' | 'verbose', ± marker)
@@ -173,11 +174,18 @@ export function applyInterviewAnswers(answers, opts = {}) {
   const [langRaw, toneRaw, outputLevelRaw, preambleRaw, hwConsentRaw] = answers.map(optionValue);
 
   // --- Language ---
-  // Accept 'de', 'en', or treat anything else as a free-text language code.
-  // owner-yaml.mjs validates that language is 'de' or 'en', so we fall back to 'en'
-  // for other values and note it in a comment (free-text stored as tonality note).
-  const knownLangs = ['de', 'en'];
-  const language = knownLangs.includes(langRaw) ? langRaw : 'en';
+  // Any well-formed BCP-47 tag is kept in canonical form ('pt-br' -> 'pt-BR').
+  // The picker placeholder 'other' and plain words like 'deutsch' are rejected
+  // by canonicalizeLanguageTag (primary subtag must be 2–3 letters). A malformed answer
+  // falls back to 'en' with a visible WARN (the same stderr convention owner-yaml
+  // uses for dropped sections; this module had no note channel of its own).
+  const languageTag = canonicalizeLanguageTag(langRaw);
+  const language = languageTag ?? 'en';
+  if (languageTag === null) {
+    console.warn(
+      `WARN owner-interview: language answer ${JSON.stringify(langRaw)} is not a BCP-47 tag; storing 'en'. Change owner.language in owner.yaml later.`,
+    );
+  }
 
   // --- Tone style ---
   const validToneStyles = ['direct', 'neutral', 'friendly'];

@@ -42,6 +42,7 @@ Read back the session plan that was agreed at the start. For EACH planned item:
 ### 1.1 Done Items
 - **Verify with evidence**: read the changed files, check git diff, run relevant test
 - Confirm acceptance criteria are met
+- **Wiring (#2466):** for each `Wiring:` line of the item (plan agent spec or the issue's `- [ ] Wiring:` checklist), run `grep -nF '<anchor>' <file>` (or the line's `check:` command) and quote the hit. A miss means the item is not done. It goes to 1.2 Partially Done with the missing line named. Tick the matching checklist line in the issue only on a hit.
 - Mark as completed
 - An `[Abnahme]` issue is never a Done item, even when its implementation landed this session — it goes to 1.1b (#1678)
 

@@ -2,12 +2,12 @@
  * locks/staging-fence-lock.mjs — staging-fence commit-mutex protocol
  * (PSA-004 sub-mode C, issue #552).
  *
- * Split out of session-lock.mjs in #630 (A1 barrel-preserving split). The
- * symbols below are re-exported UNCHANGED from session-lock.mjs so the original
- * import surface is preserved for all 17 importers (incl.
- * hooks/wave-scope-commit-guard.mjs).
+ * Unused since #2480: the staging-fence write path and Sub-mode C of
+ * wave-scope-commit-guard were removed. Kept only because
+ * `scripts/lib/locks/index.mjs` and `scripts/lib/session-lock.mjs` promise these
+ * names to package consumers until 6.0.0; remove together with those re-exports then.
  *
- * Held only around the wave-scope-commit-guard cross-fence check. Two sibling
+ * Formerly held around the wave-scope-commit-guard cross-fence check. Two sibling
  * wave-agents that both pass through the per-agent guard race to acquire this
  * lock; the winner inspects ALL fence files, the loser polls until the winner
  * releases. Without the mutex the check is TOCTOU-vulnerable: agent A reads
@@ -25,6 +25,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 
 import { releaseFileLock, tryAcquireFileLock } from '../file-lock.mjs';
 import { stableHostname } from '../host-identity.mjs';
@@ -34,18 +35,25 @@ import { nowIso, delay } from './lock-body.mjs';
 // Constants
 // ---------------------------------------------------------------------------
 
-// Staging-fence commit-mutex (PSA-004 sub-mode C, issue #552). Held only for
-// the duration of the wave-scope-commit-guard's cross-agent fence check.
-//   - state.lock          = "STATE.md is being written right now"
-//   - staging-fence.lock  = "the cross-fence commit check is running right now"
-// Distinct lockfile so the two locks never contend with each other.
+// Unused since #2480 removed Sub-mode C. Kept for consumers until 6.0.0.
+/** @deprecated since #2480, removed in 6.0.0. */
 export const STAGING_FENCE_LOCK_PATH = '.orchestrator/staging-fence/.commit.lock';
+/** @deprecated since #2480, removed in 6.0.0. */
 export const DEFAULT_STAGING_FENCE_LOCK_TIMEOUT_MS = 10000;
+/** @deprecated since #2480, removed in 6.0.0. */
 export const STAGING_FENCE_LOCK_POLL_MS = 100;
 
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+const warnedFunctions = new Set();
+
+function warnDeprecatedOnce(name) {
+  if (warnedFunctions.has(name)) return;
+  warnedFunctions.add(name);
+  console.warn(`[session-orchestrator] ${name} is deprecated since #2480 and will be removed in 6.0.0.`);
+}
 
 /**
  * Resolve the absolute path to the staging-fence commit lock file.
@@ -115,6 +123,7 @@ function tryAcquireStagingFenceLock(lockFile, body) {
  * until the lock is acquired or the timeout expires. Same semantics as
  * acquireStateLock.
  *
+ * @deprecated since #2480, removed in 6.0.0.
  * @param {object} [opts]
  * @param {number} [opts.timeoutMs=10000]
  * @param {string} [opts.repoRoot]
@@ -127,9 +136,11 @@ export async function acquireStagingFenceLock({
   holder,
   pollMs = STAGING_FENCE_LOCK_POLL_MS,
 } = {}) {
+  warnDeprecatedOnce('acquireStagingFenceLock');
   const lockFile = stagingFenceLockPathFor(repoRoot);
   const body = buildStagingFenceLockBody({ holder });
-  const deadline = Date.now() + (typeof timeoutMs === 'number' && timeoutMs >= 0
+  // #2458: Use monotonic time for the deadline, wall time for lock age.
+  const deadline = performance.now() + (typeof timeoutMs === 'number' && timeoutMs >= 0
     ? timeoutMs
     : DEFAULT_STAGING_FENCE_LOCK_TIMEOUT_MS);
   const effectivePollMs = typeof pollMs === 'number' && pollMs > 0
@@ -141,7 +152,7 @@ export async function acquireStagingFenceLock({
     if (attempt.ok) return attempt;
     if (attempt.reason === 'fs-error') return attempt;
 
-    if (Date.now() >= deadline) {
+    if (performance.now() >= deadline) {
       return {
         ok: false,
         reason: 'timeout',
@@ -158,12 +169,14 @@ export async function acquireStagingFenceLock({
  * `busy` (#1349) means the shared `${lockFile}.acquire` guard stayed taken past
  * its budget; the lock file is left untouched for its stale policy.
  *
+ * @deprecated since #2480, removed in 6.0.0.
  * @param {object} [opts]
  * @param {string} [opts.repoRoot]
  * @param {string} [opts.holder]
  * @returns {{ ok: true } | { ok: false, reason: 'not-found'|'not-owner'|'busy'|'fs-error', error?: string }}
  */
 export function releaseStagingFenceLock({ repoRoot, holder } = {}) {
+  warnDeprecatedOnce('releaseStagingFenceLock');
   const lockFile = stagingFenceLockPathFor(repoRoot);
 
   // Consolidated onto releaseFileLock (#1349); the `pid` staleCheck makes the
@@ -189,6 +202,7 @@ export function releaseStagingFenceLock({ repoRoot, holder } = {}) {
  *   - acquireStagingFenceLock fails (timeout or fs-error) → labelled Error.
  *   - `fn` throws → the original error is re-thrown after release.
  *
+ * @deprecated since #2480, removed in 6.0.0.
  * @param {string|undefined} repoRoot
  * @param {() => (T | Promise<T>)} fn
  * @param {object} [opts]
@@ -199,6 +213,7 @@ export function releaseStagingFenceLock({ repoRoot, holder } = {}) {
  * @template T
  */
 export async function withStagingFenceLock(repoRoot, fn, opts = {}) {
+  warnDeprecatedOnce('withStagingFenceLock');
   if (typeof fn !== 'function') {
     throw new TypeError('withStagingFenceLock: fn must be a function');
   }

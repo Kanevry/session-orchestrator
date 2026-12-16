@@ -38,7 +38,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 
+import { resolveInstructionFile } from '../common.mjs';
 import { _parseStateMdLock } from '../config/state-md-lock.mjs';
 import { releaseFileLock, tryAcquireFileLock } from '../file-lock.mjs';
 import { stableHostname } from '../host-identity.mjs';
@@ -165,7 +167,8 @@ export async function acquireStateLock({
 } = {}) {
   const lockFile = stateLockPathFor(repoRoot);
   const body = buildStateLockBody({ holder });
-  const deadline = Date.now() + (typeof timeoutMs === 'number' && timeoutMs >= 0 ? timeoutMs : DEFAULT_STATE_LOCK_TIMEOUT_MS);
+  // #2458: Use monotonic time for the deadline, wall time for lock age.
+  const deadline = performance.now() + (typeof timeoutMs === 'number' && timeoutMs >= 0 ? timeoutMs : DEFAULT_STATE_LOCK_TIMEOUT_MS);
   const effectivePollMs = typeof pollMs === 'number' && pollMs > 0 ? pollMs : STATE_LOCK_POLL_MS;
 
   // Loop until acquired or deadline reached. The first iteration runs
@@ -175,7 +178,7 @@ export async function acquireStateLock({
     if (attempt.ok) return attempt;
     if (attempt.reason === 'fs-error') return attempt;
 
-    if (Date.now() >= deadline) {
+    if (performance.now() >= deadline) {
       return {
         ok: false,
         reason: 'timeout',
@@ -227,7 +230,8 @@ export function releaseStateLock({ repoRoot, sessionId, holder } = {}) {
  * completion or throw. Always releases the lock — even if `fn` throws —
  * before re-raising the original error.
  *
- * Short-circuit: when `state-md-lock.enabled: false` is set in CLAUDE.md
+ * Short-circuit: when `state-md-lock.enabled: false` is set in the resolved
+ * instruction file (`resolveInstructionFile`: CLAUDE.md, else AGENTS.md — #2387)
  * (or AGENTS.md on Codex CLI — the two are aliases per
  * `skills/_shared/instruction-file-resolution.md`) Session Config, the lock
  * is bypassed entirely and `fn` is called directly. A stderr WARN line is
@@ -237,11 +241,11 @@ export function releaseStateLock({ repoRoot, sessionId, holder } = {}) {
  *
  * Per-call override via `opts._stateMdLockEnabled` (boolean): when provided,
  * takes precedence over the config value. Useful for tests that need to
- * exercise the short-circuit without touching CLAUDE.md on disk.
+ * exercise the short-circuit without touching the instruction file on disk.
  * The leading underscore marks this as a test-only seam — production callers
  * MUST omit this option.
  *
- * Fail-safe: if CLAUDE.md cannot be read or the config block is malformed,
+ * Fail-safe: if no instruction file can be read or the config block is malformed,
  * `enabled` defaults to `true` — lock is always acquired on errors.
  *
  * Throws when:
@@ -273,12 +277,13 @@ export async function withStateMdLock(repoRoot, fn, opts = {}) {
   let enabled = opts._stateMdLockEnabled;
   if (enabled === undefined) {
     try {
-      const claudeMdPath = path.join(repoRoot ?? process.cwd(), 'CLAUDE.md');
-      const claudeMdContents = fs.readFileSync(claudeMdPath, 'utf8');
-      const cfg = _parseStateMdLock(claudeMdContents);
-      enabled = cfg.enabled;
+      // Explicit root: resolveInstructionFile(undefined) would walk to
+      // findProjectRoot(), a different root than the lock itself uses.
+      // The path is always <root>/CLAUDE.md or <root>/AGENTS.md, never caller input.
+      const instrPath = resolveInstructionFile(repoRoot ?? process.cwd())?.path;
+      enabled = instrPath ? _parseStateMdLock(fs.readFileSync(instrPath, 'utf8')).enabled : true;
     } catch {
-      // Fail-safe: if CLAUDE.md is absent or unreadable, default to locked.
+      // Fail-safe: no instruction file, or unreadable — default to locked.
       enabled = true;
     }
   }

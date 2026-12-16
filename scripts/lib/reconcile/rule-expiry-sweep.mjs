@@ -172,7 +172,120 @@ export const RULE_EXPIRY_SWEEP_EVENT = 'orchestrator.rules.expiry_sweep_applied'
  */
 export const SWEPT_OUTCOME = 'expired-swept';
 
+/**
+ * Repo-relative manifest naming the rule files a repo copies into OTHER repos
+ * and the ones it keeps local on purpose (#2445). Only a baseline repo carries
+ * it; everywhere else it is absent.
+ */
+export const DISTRIBUTION_MANIFEST = 'templates/archetypes.json';
+
 const MS_PER_DAY = 86_400_000;
+
+/**
+ * `skipped`/`keep` reasons {@link keepManifestRules} sets. A plan carrying one
+ * of them is a file the sweep will never delete on any host, so the
+ * maintenance banner must not recommend the sweep for it (HR-106).
+ */
+export const MANIFEST_KEEP_REASONS = Object.freeze([
+  'distributed',
+  'baseline-local',
+  'distribution-manifest-unreadable',
+]);
+
+/**
+ * The `.claude/rules/` paths {@link DISTRIBUTION_MANIFEST} names, each with the
+ * reason the sweep must not delete it (#2445). In a repo that carries the
+ * manifest, its contract requires every listed rule file on disk (measured
+ * 2026-12-11 in a baseline repo: a fully expired source was deleted and its
+ * `contracts:check` went red; the validator also reports a missing
+ * baseline-local rule and every unlisted rule as an orphan). Removing such a
+ * rule is a manifest change, not this sweep's job.
+ *
+ * Lists: `rulePolicy.globalSources`, `rulePolicy.conditional[].sources` and
+ * `archetypes[].ruleSources` (reason `distributed`, copied into consumer
+ * repos); `rulePolicy.baselineLocalRules[].path` (reason `baseline-local`,
+ * kept on purpose in this repo).
+ *
+ * @param {string} repoRoot
+ * @returns {{readable: boolean, paths: Map<string, string>}} `readable: true`
+ *   with an empty map when the manifest is absent (behaviour unchanged).
+ *   `readable: false` when it is present but cannot be read, is not JSON, has
+ *   no `rulePolicy` object or no `globalSources` array: the caller then cannot
+ *   tell a listed file from an unlisted one and must refuse every delete.
+ */
+export function readManifestRulePaths(repoRoot) {
+  const unreadable = { readable: false, paths: new Map() };
+  let raw;
+  try {
+    raw = readFileSync(join(repoRoot, DISTRIBUTION_MANIFEST), 'utf8');
+  } catch (err) {
+    return err?.code === 'ENOENT' ? { readable: true, paths: new Map() } : unreadable;
+  }
+  let doc;
+  try {
+    doc = JSON.parse(raw);
+  } catch {
+    return unreadable;
+  }
+  const policy = doc?.rulePolicy;
+  // `globalSources` is the one list every manifest carries; a policy without it
+  // is a shape this reader does not know, and an empty map would let deletes run.
+  if (policy === null || typeof policy !== 'object' || !Array.isArray(policy.globalSources)) {
+    return unreadable;
+  }
+  const paths = new Map();
+  const add = (list, reason) => {
+    if (!Array.isArray(list)) return;
+    for (const p of list) {
+      if (typeof p === 'string') paths.set(p.replaceAll('\\', '/').replace(/^\.\//, ''), reason);
+    }
+  };
+  add(policy.globalSources, 'distributed');
+  for (const c of Array.isArray(policy.conditional) ? policy.conditional : []) add(c?.sources, 'distributed');
+  const archetypes = doc.archetypes;
+  const archetypeList = Array.isArray(archetypes)
+    ? archetypes
+    : archetypes !== null && typeof archetypes === 'object'
+      ? Object.values(archetypes)
+      : [];
+  for (const a of archetypeList) add(a?.ruleSources, 'distributed');
+  const local = Array.isArray(policy.baselineLocalRules) ? policy.baselineLocalRules : [];
+  add(local.map((entry) => entry?.path), 'baseline-local');
+  return { readable: true, paths };
+}
+
+/**
+ * Turn every `delete` plan on a manifest-listed rule file into a byte-identical
+ * `keep` (#2445), and report it under `skipped` so the dry run names it. The
+ * stamp keys go too: nothing is removed, so no learning may be marked swept.
+ * The manifest is read only when a delete is planned at all.
+ *
+ * @param {Array<object>} plans   mutated in place
+ * @param {Array<{file: string, reason: string}>} skipped   appended to
+ * @param {string} repoRoot
+ */
+function keepManifestRules(plans, skipped, repoRoot) {
+  if (!plans.some((p) => p.action === 'delete')) return;
+  const manifest = readManifestRulePaths(repoRoot);
+  for (let i = 0; i < plans.length; i += 1) {
+    const plan = plans[i];
+    if (plan.action !== 'delete') continue;
+    const reason = manifest.readable
+      ? (manifest.paths.get(`.claude/rules/${plan.file.split(sep).join('/')}`) ?? null)
+      : 'distribution-manifest-unreadable';
+    if (reason === null) continue;
+    const { stampKeys = [], reason: _deleteReason, ...rest } = plan;
+    plans[i] = {
+      ...rest,
+      action: 'keep',
+      reason,
+      newExpiresAt: null,
+      newAbsorbedCount: stampKeys.length,
+      bytesAfter: rest.bytesBefore,
+    };
+    skipped.push({ file: plan.file, reason });
+  }
+}
 
 const PAIR_KEY_RE = /^- learning-key:\s*`([^`]+)`/;
 const PAIR_ID_RE = /^- learning-id:\s*`([^`]+)`(.*)$/;
@@ -996,6 +1109,7 @@ export async function planRuleExpirySweep(opts = {}) {
     });
   }
 
+  keepManifestRules(plans, skipped, repoRoot);
   return { plans, skipped, malformedLines, archiveMalformedLines, ok: listed.ok };
 }
 

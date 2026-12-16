@@ -9,7 +9,8 @@
  * materializes it OUTSIDE the repo as its own one-commit git repo without any remote,
  * and runs validate-plugin and the test command there. Under a policy with an `include` list
  * (the slim mirror, #1594) the `test` step is `npm run test:mirror`, the same command GitHub's
- * `test` job runs: what GitHub runs passes on what GitHub gets.
+ * `test` job runs: what GitHub runs passes on what GitHub gets. `host` moves the `test` step to
+ * an offload host: the smoke there (#2448), or the full gate for a policy without `include`.
  *
  * A release receipt covers the suite and the citation scan. The snapshot tree identifies
  * the public content. The excluded-path inventory and policy also affect the citation scan.
@@ -33,7 +34,7 @@ export const RECEIPT_DIR_REL = '.orchestrator/tmp/snapshot-probe';
 export const SNAPSHOT_DIRNAME = 'session-orchestrator';
 export const CITATION_STEP = 'excluded-citations';
 export const KNOWN_STEPS = [CITATION_STEP, 'validate-plugin', 'test'];
-/** Name of the step that replaces `test` when the suite runs on a remote host. */
+/** Name of the step that replaces `test` when the full gate runs on a remote host (no `include` list). */
 export const REMOTE_STEP = 'remote-gate';
 const HOST_ALIAS_SHAPE = /^[A-Za-z0-9._-]+$/;
 // SHA-1 (40) or SHA-256 (64) object id — the receipt file name is built from it.
@@ -51,6 +52,11 @@ const STEP_SPECS = {
  * NAME, so the release preflight's receipt check reads it unchanged.
  */
 const MIRROR_TEST_SPEC = { cmd: 'npm', args: ['run', 'test:mirror'], timeoutMs: 600_000 };
+/** The same smoke on an offload host (#2448): dependencies from the snapshot's own lockfile, then the smoke. */
+const REMOTE_SMOKE_STAGES = [
+  { name: 'install', argv: ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund'] },
+  { name: 'test', argv: [MIRROR_TEST_SPEC.cmd, ...MIRROR_TEST_SPEC.args] },
+];
 const PROBE_IDENTITY = ['-c', 'user.name=snapshot-probe', '-c', 'user.email=snapshot-probe@example.invalid'];
 const PROBE_GIT_CONFIG = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false'];
 // Git location variables would point every git call in the snapshot back at the source repo.
@@ -59,7 +65,7 @@ const GIT_LOCATION_VARS = new Set([
   'GIT_COMMON_DIR', 'GIT_NAMESPACE', 'GIT_PREFIX', 'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM',
 ]);
 
-/** Thrown for git/tar/mkdtemp failures — the CLI maps it to exit 2. */
+/** Thrown for git/tar/mkdtemp failures and a remote run without a verdict — the CLI maps it to exit 2. */
 export class SnapshotProbeSystemError extends Error {
   constructor(message) {
     super(message);
@@ -249,6 +255,36 @@ function runCitationStep(git, root, snap) {
   return { name: CITATION_STEP, status: pass ? 'pass' : 'fail', exitCode: pass ? 0 : 1, durationMs: Date.now() - started, findings };
 }
 
+/** What both remote routes hand to {@link runRemoteGate}. */
+function remoteRunOptions({ root, commit, repoRoot, host }) {
+  return {
+    tree: root, sha: commit, ledgerRoot: repoRoot,
+    // Telemetry off: a snapshot commit is not a pushed sha.
+    env: { ...process.env, SO_GATE_HOSTS: host }, emit: false, jobPrefix: 'snapshot-probe',
+    // The probe's stdout carries its own result (one JSON object with --json); the remote
+    // run's output is diagnostics here.
+    stdout: process.stderr,
+  };
+}
+
+/**
+ * The mirror smoke on a remote host (#2448), reported under the step name `test` like the local
+ * one. Red only when the host proved that the smoke ran on the snapshot commit and failed; every
+ * other outcome is a missing measurement, thrown before any receipt is written.
+ */
+async function runRemoteSmokeStep({ remoteGate, root, commit, repoRoot, host }) {
+  const started = Date.now();
+  const r = await remoteGate({ ...remoteRunOptions({ root, commit, repoRoot, host }), stages: REMOTE_SMOKE_STAGES });
+  if (r.code !== 0 && r.code !== 1) {
+    const why = r.reason ?? 'host unknown or not ready, or offload refused admission or sync (see stderr)';
+    throw new SnapshotProbeSystemError(`no mirror smoke result from '${host}': ${why}${r.job ? `, job ${r.job}` : ''} — no receipt written`);
+  }
+  return {
+    name: 'test', status: r.code === 0 ? 'pass' : 'fail', exitCode: r.exitCode, durationMs: Date.now() - started, job: r.job,
+    ...(r.code === 1 && { tail: tailOf(r.output) }),
+  };
+}
+
 /**
  * The suite step on a remote host: the pre-push router's gate against the snapshot commit.
  * Code 0 passes and code 1 with a finished suite is red. Every other code (2: host unknown
@@ -257,14 +293,7 @@ function runCitationStep(git, root, snap) {
  */
 async function runRemoteStep({ remoteGate, root, commit, repoRoot, host }) {
   const started = Date.now();
-  const r = await remoteGate({
-    tree: root, sha: commit, ledgerRoot: repoRoot,
-    // Telemetry off: a snapshot commit is not a pushed sha.
-    env: { ...process.env, SO_GATE_HOSTS: host }, emit: false, jobPrefix: 'snapshot-probe',
-    // The probe's stdout carries its own result (one JSON object with --json); the remote
-    // gate's output is diagnostics here.
-    stdout: process.stderr,
-  });
+  const r = await remoteGate(remoteRunOptions({ root, commit, repoRoot, host }));
   if (r.code !== 0 && r.code !== 1) {
     const why = r.code === 2 ? `host '${host}' unknown or not ready`
       : r.code === 10 ? 'fallback, the gate did not run remotely' : 'unexpected exit code';
@@ -335,10 +364,10 @@ function removeTreeOnExit(dir) {
  * @param {string} [opts.nodeModules]
  * @param {boolean} [opts.writeReceipt=true] write a receipt for runs with citations and a suite step
  * @param {() => Date} [opts.now]
- * @param {string|null} [opts.host=null] offload host alias: the `test` step then runs as one
- *   `remote-gate` step there (validate-plugin stays local). Refused with a system error for a
- *   policy with an `include` list: the remote gate runs the full quality gate, which cannot
- *   pass on a tree without tests/ and eslint config.
+ * @param {string|null} [opts.host=null] offload host alias: the `test` step then runs there
+ *   (validate-plugin stays local). Under a policy with an `include` list it is the mirror smoke
+ *   after `npm ci`, still named `test` and carrying the offload `job`; without one it is the
+ *   full quality gate as one `remote-gate` step.
  * @param {typeof runRemoteGate} [opts.remoteGate]
  * @returns {Promise<object>} probe result; throws SnapshotProbeSystemError on git/tar/fs failure
  */
@@ -366,9 +395,6 @@ export async function runSnapshotProbe({
   if (!snap.ok) throw new SnapshotProbeSystemError(snap.reason);
   const mirror = snap.includes !== null;
   const runSteps = steps ?? (mirror ? [CITATION_STEP, 'test'] : KNOWN_STEPS);
-  if (mirror && host !== null && runSteps.includes('test')) {
-    throw new SnapshotProbeSystemError('--host runs the full quality gate, which cannot pass on the curated mirror (the policy has an include list: no tests/, no eslint config); run the mirror smoke with --local instead');
-  }
 
   let dir;
   try {
@@ -391,11 +417,14 @@ export async function runSnapshotProbe({
     /** @type {Record<string, any>[]} */
     const stepResults = [];
     if (runSteps.includes(CITATION_STEP)) stepResults.push(runCitationStep(git, root, snap));
-    if (existsSync(nodeModules)) symlinkSync(nodeModules, join(root, 'node_modules'), 'dir');
+    // The remote smoke installs its own dependencies: without a local step, no link to sync.
+    const linkModules = !(mirror && host !== null) || runSteps.includes('validate-plugin');
+    if (linkModules && existsSync(nodeModules)) symlinkSync(nodeModules, join(root, 'node_modules'), 'dir');
     for (const name of runSteps) {
       if (name === CITATION_STEP) continue;
       if (name === 'test' && host !== null) {
-        stepResults.push(await runRemoteStep({ remoteGate, root, commit, repoRoot, host }));
+        const remoteStep = mirror ? runRemoteSmokeStep : runRemoteStep;
+        stepResults.push(await remoteStep({ remoteGate, root, commit, repoRoot, host }));
         continue;
       }
       const spec = name === 'test' && mirror ? MIRROR_TEST_SPEC : STEP_SPECS[name];
@@ -440,8 +469,8 @@ export async function runSnapshotProbe({
         excludedPathsHash: snap.excludedPathsHash,
         ok,
         route,
-        steps: stepResults.map(({ name, status, exitCode, durationMs, findings }) => ({
-          name, status, exitCode, durationMs, ...(findings && { findings }),
+        steps: stepResults.map(({ name, status, exitCode, durationMs, findings, job }) => ({
+          name, status, exitCode, durationMs, ...(findings && { findings }), ...(job && { job }),
         })),
         finishedAt,
       };

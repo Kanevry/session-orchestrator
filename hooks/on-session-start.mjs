@@ -856,8 +856,11 @@ function maybeQueueConsentNudge() {
       interactive,
     });
     if (consent.prompt !== true) return;
-    // owner.yaml `owner.language` (default 'en'); German only when set to 'de'.
-    setAdditionalContext(ownerConfig?.owner?.language === 'de' ? CONSENT_NUDGE.de : CONSENT_NUDGE.en);
+    // owner.yaml `owner.language` (default 'en'); German for 'de' and any
+    // regional German tag ('de-AT', 'de-DE'), English otherwise.
+    const lang = ownerConfig?.owner?.language;
+    const german = typeof lang === 'string' && (lang === 'de' || lang.startsWith('de-'));
+    setAdditionalContext(german ? CONSENT_NUDGE.de : CONSENT_NUDGE.en);
   } catch { /* best effort — the nudge is informational, never blocks */ }
 }
 

@@ -157,7 +157,7 @@
           "name": "Does it work on Windows?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "macOS and Linux are checked before every release. Windows is best effort: it runs and a native smoke test exists in CI, but there is no native acceptance before each release; reported Windows bugs get fixed. The Node core uses portable paths, but the shell-based hooks and optional MCP server need WSL or Git Bash."
+            "text": "macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. The Node core uses portable paths, but the shell-based hooks and optional MCP server need WSL or Git Bash."
           }
         },
         {
@@ -181,7 +181,7 @@
           "name": "Who maintains it?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Me, Bernhard Götzendorfer. I answer questions on GitHub myself. It is shipped as-is, with best-effort maintenance and no service level agreement."
+            "text": "Me, Bernhard Götzendorfer. I answer questions on GitHub myself. It is shipped as-is, maintained by one person, with no service level agreement."
           }
         }
       ]
@@ -193,7 +193,7 @@
 <link rel="preload" as="font" type="font/woff2" href="/fonts/space-grotesk-latin.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/source-sans-3-var.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/ibm-plex-mono-400.woff2" crossorigin>
-<link rel="stylesheet" href="/assets/site.css?v=20261118">
+<link rel="stylesheet" href="/assets/site.css?v=20261214">
 <link rel="stylesheet" href="/assets/guide.css?v=20261113">
 </head>
 <body class="guide-page">
@@ -201,24 +201,11 @@
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.23.0</span></span></a>
-    <nav class="nav" aria-label="Main">
-      <a href="/guide#how-it-works">How it works</a>
-      <a href="/commands">Commands</a>
-      <a href="/#install">Install</a>
-      <a href="/guide" aria-current="page">Guide</a>
-      <a href="/lead">Lead</a>
-      <a href="https://github.com/Kanevry/session-orchestrator">GitHub</a>
-    </nav>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.24.0</span></span></a>
+    <nav class="nav" aria-label="Main"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide" aria-current="page">Guide</a><a href="/lead">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a></nav>
     <p class="lang"><a href="/guide" aria-current="page" lang="en">EN</a><a href="/de" lang="de" hreflang="de" title="Startseite auf Deutsch – die Anleitung gibt es nur auf Englisch">DE<span class="sr"> – Startseite auf Deutsch, die Anleitung gibt es nur auf Englisch</span></a></p>
-    <details class="nav-menu"><summary>Menu</summary><nav class="nav" aria-label="Mobile navigation">
-      <a href="/guide#how-it-works">How it works</a>
-      <a href="/commands">Commands</a>
-      <a href="/#install">Install</a>
-      <a href="/guide" aria-current="page">Guide</a>
-      <a href="/lead">Lead</a>
-      <a href="https://github.com/Kanevry/session-orchestrator">GitHub</a>
-    </nav></details>
+    <details class="nav-menu"><summary>Menu</summary><nav class="nav" aria-label="Mobile navigation"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide" aria-current="page">Guide</a><a href="/lead">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a><a class="menu-de" href="/de" lang="de" hreflang="de">Deutsch</a></nav></details>
+    <a class="top-install" href="/#install">Install</a>
   </div>
 </header>
 
@@ -232,6 +219,16 @@
       <p class="lede">From your task to checked work. Pick your coding tool and follow its five steps.</p>
       <p class="meta">Node.js 24 or later &middot; MIT &middot; guidance reviewed against source on 2026-10-23</p>
 
+      <nav id="install" aria-labelledby="pick-h">
+        <h2 id="pick-h" class="small">Pick your tool</h2>
+        <ul class="tool-pick">
+          <li><a href="#claude-code"><span class="tool-name">Claude Code</span><span class="tool-verdict">Agents work in parallel. Risky commands are stopped, and edits outside the plan are flagged.</span><span class="hero-cmd-then">Show the steps</span></a></li>
+          <li><a href="#codex"><span class="tool-name">Codex CLI</span><span class="tool-verdict">Agents work in parallel. Risky commands are stopped. Edits outside the plan are not checked.</span><span class="hero-cmd-then">Show the steps</span></a></li>
+          <li><a href="#cursor"><span class="tool-name">Cursor IDE</span><span class="tool-verdict">Agents work one after another.</span><span class="hero-cmd-then">Show the steps</span></a></li>
+          <li><a href="#pi"><span class="tool-name">Pi</span><span class="tool-verdict">Agents work one after another.</span><span class="hero-cmd-then">Show the steps</span></a></li>
+        </ul>
+      </nav>
+
         <details class="glossary"><summary>New to these words? A short glossary</summary><dl>
           <div><dt>Repository</dt><dd>The folder with your project's files and their full history.</dd></div>
           <div><dt>Commit</dt><dd>A saved step in that history, with a short note on what changed.</dd></div>
@@ -240,16 +237,6 @@
           <div><dt>CI or pipeline</dt><dd>Checks that run on a server after each change and report whether the tests still pass.</dd></div>
           <div><dt>Hook</dt><dd>A small check your coding tool runs at fixed moments, for example before a command, and which can stop it.</dd></div>
         </dl></details>
-
-      <nav id="install" aria-labelledby="pick-h">
-        <h2 id="pick-h" class="small">Pick your tool</h2>
-        <ul class="tool-pick">
-          <li><a href="#claude-code"><span class="tool-name">Claude Code</span><span class="tool-verdict">Everything, guards block.</span></a></li>
-          <li><a href="#codex"><span class="tool-name">Codex CLI</span><span class="tool-verdict">Everything works; the file list is only an instruction.</span></a></li>
-          <li><a href="#cursor"><span class="tool-name">Cursor IDE</span><span class="tool-verdict">One agent after another.</span></a></li>
-          <li><a href="#pi"><span class="tool-name">Pi</span><span class="tool-verdict">One agent after another.</span></a></li>
-        </ul>
-      </nav>
     </div>
   </section>
 
@@ -277,7 +264,7 @@
   <section class="sec tool-sec" id="claude-code" aria-labelledby="claude-code-h">
     <div class="wrap">
       <h2 id="claude-code-h">Claude Code</h2>
-      <p class="lede">Everything works here: agents run in parallel, and the guards block.</p>
+      <p class="lede">Agents run in parallel. Active hooks can stop accidental commands like a hard reset. They do not isolate agents.</p>
       <ol class="steps">
         <li>
           <h3>You need <span class="where">Terminal</span></h3>
@@ -320,7 +307,7 @@
   <section class="sec tool-sec" id="codex" aria-labelledby="codex-h">
     <div class="wrap">
       <h2 id="codex-h">Codex CLI</h2>
-      <p class="lede">Everything works here, with one difference: the file list is an instruction. Codex edits files through <code>apply_patch</code>, which the file-scope guard does not read. The destructive-command guard blocks.</p>
+      <p class="lede">Agents run in parallel. Once approved, the Bash hook can stop accidental commands like a hard reset. The file list only guides Codex because the hook cannot check edits made through <code>apply_patch</code>.</p>
       <ol class="steps">
         <li>
           <h3>You need <span class="where">Terminal</span></h3>
@@ -460,7 +447,7 @@
       <details class="technical-detail" id="before">
         <summary><h3>Before you start: requirements and the instruction file</h3></summary>
         <div>
-          <p>macOS and Linux are checked before every release. Windows is best effort: it runs and a native smoke test exists in CI, but there is no native acceptance before each release; reported Windows bugs get fixed. The shell hooks and the optional MCP server need WSL or Git Bash. The plugin validator and some wave-scope snippets also need <code>jq</code>.</p>
+          <p>macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. The shell hooks and the optional MCP server need WSL or Git Bash. The plugin validator and some wave-scope snippets also need <code>jq</code>.</p>
           <p>Your settings live in the project&rsquo;s instruction file: <code>CLAUDE.md</code> on Claude Code and Cursor, <code>AGENTS.md</code> on Codex CLI and Pi. The contents are the same.</p>
           <p>Each tool keeps its own session state (<code>STATE.md</code> in <code>.claude/</code>, <code>.codex/</code>, <code>.cursor/</code> or <code>.pi/</code>). Session records and lessons in <code>.orchestrator/metrics/</code> are shared, and so are the issues. Switching tools keeps your history.</p>
         </div>
@@ -683,7 +670,7 @@ enforcement: warn</pre>
 
   <section class="sec tools-sec" id="tools">
     <div class="wrap">
-      <div class="section-heading"><div><p class="eyebrow">Your coding tool</p><h2>Same workflow.<br>Different strengths.</h2></div><p>All four tools get the same commands, checks and memory. What differs: how strictly the guards block, and whether agents work side by side.</p></div>
+      <div class="section-heading"><div><p class="eyebrow">Your coding tool</p><h2>Same workflow.<br>Different strengths.</h2></div><p>All four tools get the same commands, checks and memory. The tool determines which mistakes hooks can catch and whether agents work side by side.</p></div>
       <table class="tools-table" role="table">
         <caption class="sr">What works in which coding tool</caption>
         <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader"><span class="sr">What</span></th><th scope="col" role="columnheader">Claude Code</th><th scope="col" role="columnheader">Codex CLI</th><th scope="col" role="columnheader">Cursor IDE</th><th scope="col" role="columnheader">Pi</th></tr></thead>
@@ -708,7 +695,7 @@ enforcement: warn</pre>
 
   <section class="sec story-sec" id="story"><div class="wrap story-grid"><div><p class="eyebrow">Made by Bernhard Götzendorfer</p><h2>It started with<br>a Notion page.</h2></div><div class="story-copy"><p>I kept 20–30 prompts there for different projects. Before each session I would find the right row, copy it, and explain how I wanted to work all over again.</p><p>That routine gradually became Plan, Go, Close. I now use it on my Mac M4 and the M5 at the office. Session Orchestrator is the tool that grew out of it.</p></div></div></section>
 
-  <section class="sec technical-sec" id="under-the-hood"><div class="wrap"><div class="section-heading"><div><p class="eyebrow">Under the hood</p><h2>What is enforced,<br>and where it stops.</h2></div><p>See which checks run, what they cover and where their limits are. With the source files to inspect.</p></div><p class="measured-line"><span class="n"><span class="num" data-metric="sessions">343</span></span><span>sessions have built Session Orchestrator with itself so far, counted from the maintainer&rsquo;s session log (development activity, not users). Counted on <span class="num" data-metric="counted-at">2026-12-11</span>. <a href="/_census.json">See the receipt</a> or <a href="#measured">all numbers</a>.</span></p><details class="technical-detail" id="enforced"><summary>Checks and their source files</summary><div class="detail-body">
+  <section class="sec technical-sec" id="under-the-hood"><div class="wrap"><div class="section-heading"><div><p class="eyebrow">Under the hood</p><h2>What is enforced,<br>and where it stops.</h2></div><p>See which checks run, what they cover and where their limits are. With the source files to inspect.</p></div><p class="measured-line"><span class="n"><span class="num" data-metric="sessions">344</span></span><span>sessions have built Session Orchestrator with itself so far, counted from the maintainer&rsquo;s session log (development activity, not users). Counted on <span class="num" data-metric="counted-at">2026-12-16</span>. <a href="/_census.json">See the receipt</a> or <a href="#measured">all numbers</a>.</span></p><details class="technical-detail" id="enforced"><summary>Checks and their source files</summary><div class="detail-body">
       <div class="grid-12">
         <div class="col-4">
           <p class="lede">Some protections run in code; others are instructions the agent must follow. Their strength depends on the tool and configuration.</p>
@@ -748,9 +735,9 @@ enforcement: warn</pre>
 
       <ul class="stack">
         <li>Independent and community-maintained. <b>Not affiliated with or endorsed by Anthropic, OpenAI, or Cursor.</b></li>
-        <li>Shipped as-is, with no service level agreement and best-effort maintenance.</li>
+        <li>Shipped as-is, maintained by one person, with no service level agreement.</li>
         <li>Local by default, without its own account. Optional telemetry is off until you consent. Two background connections are on by default, the npm update check (<code>SO_DISABLE_UPDATE_CHECK=1</code>) and the security check (Node release index, CISA KEV, lockfile package names and versions to OSV; <code>SO_SECURITY_PULSE_REFRESH=off</code>); both can be switched off.</li>
-        <li>macOS and Linux are checked before every release. Windows is best effort: it runs and a native smoke test exists in CI, but there is no native acceptance before each release; reported Windows bugs get fixed. Shell hooks and the optional MCP server need WSL or Git Bash.</li>
+        <li>macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. Shell hooks and the optional MCP server need WSL or Git Bash.</li>
         <li>Hook-level enforcement is not the same on every harness. The list below is the current state, not a roadmap. The configured quality checks run on all four tools.</li>
       </ul>
 
@@ -766,19 +753,19 @@ enforcement: warn</pre>
     </div></details><details class="technical-detail" id="measured"><summary>Repository numbers and their receipt</summary><div class="detail-body">
 
       <div class="cards">
-        <div class="card"><p class="n">v<span class="num" data-metric="version">5.23.0</span></p><p class="l">current release</p></div>
+        <div class="card"><p class="n">v<span class="num" data-metric="version">5.24.0</span></p><p class="l">current release</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="skills">55</span></p><p class="l">skills</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="commands">34</span></p><p class="l">slash commands</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="agents">14</span></p><p class="l">typed sub-agents</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="hooks">33</span></p><p class="l">hook files</p></div>
-        <div class="card"><p class="n"><span class="num" data-metric="tests">947</span></p><p class="l">test files</p></div>
-        <div class="card"><p class="n"><span class="num" data-metric="sessions">343</span></p><p class="l">session records in this repo</p></div>
+        <div class="card"><p class="n"><span class="num" data-metric="tests">953</span></p><p class="l">test files</p></div>
+        <div class="card"><p class="n"><span class="num" data-metric="sessions">344</span></p><p class="l">session records in this repo</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="learnings">47</span></p><p class="l">learnings in this repo</p></div>
-        <div class="card"><p class="n"><span class="num" data-metric="npm-downloads-30d">3396</span></p><p class="l">npm downloads, last 30 days</p></div>
+        <div class="card"><p class="n"><span class="num" data-metric="npm-downloads-30d">2940</span></p><p class="l">npm downloads, last 30 days</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="github-stars">54</span></p><p class="l">GitHub stars</p></div>
       </div>
 
-      <p class="small muted">Counted on <span class="num" data-metric="counted-at">2026-12-11</span> at commit <span class="num" data-metric="counted-sha">178c71b2</span>. Repository records describe development activity, not active users. The session count includes only sessions that actually ran, not every line in the session log, so it is lower than on older versions of this page. npm downloads include automated requests. <a href="/_census.json">See the count receipt</a>.</p>
+      <p class="small muted">Counted on <span class="num" data-metric="counted-at">2026-12-16</span> at commit <span class="num" data-metric="counted-sha">c62b509f</span>. Repository records describe development activity, not active users. The session count includes only sessions that actually ran, not every line in the session log, so it is lower than on older versions of this page. npm downloads include automated requests. <a href="/_census.json">See the count receipt</a>.</p>
     </div></details></div></section>
 
   <section class="sec" id="faq">
@@ -820,7 +807,7 @@ enforcement: warn</pre>
         </details>
         <details class="faq-item">
           <summary>Does it work on Windows?</summary>
-          <p>macOS and Linux are checked before every release. Windows is best effort: it runs and a native smoke test exists in CI, but there is no native acceptance before each release; reported Windows bugs get fixed. The Node core uses portable paths, but the shell-based hooks and optional MCP server need WSL or Git Bash.</p>
+          <p>macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. The Node core uses portable paths, but the shell-based hooks and optional MCP server need WSL or Git Bash.</p>
         </details>
         <details class="faq-item">
           <summary>What does it cost?</summary>
@@ -832,7 +819,7 @@ enforcement: warn</pre>
         </details>
         <details class="faq-item">
           <summary>Who maintains it?</summary>
-          <p>Me, Bernhard G&#246;tzendorfer. I answer questions <a href="https://github.com/Kanevry/session-orchestrator/issues">on GitHub</a> myself. It is shipped as-is, with best-effort maintenance and no service level agreement.</p>
+          <p>Me, Bernhard G&#246;tzendorfer. I answer questions <a href="https://github.com/Kanevry/session-orchestrator/issues">on GitHub</a> myself. It is shipped as-is, maintained by one person, with no service level agreement.</p>
         </details>
       </div>
       </div>
@@ -860,6 +847,7 @@ enforcement: warn</pre>
         <ul class="stack">
           <li><a href="/impressum">Imprint</a></li>
           <li><a href="/datenschutz">Privacy</a></li>
+          <li><a href="/trust">Trust</a></li>
         </ul>
       </div>
     </div>

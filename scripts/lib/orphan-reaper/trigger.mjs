@@ -37,7 +37,9 @@ import { spawn } from '../native-command.mjs';
  * `fileURLToPath`, not `new URL(...).pathname`: the latter leaves a
  * percent-encoded path for any checkout directory containing a space.
  */
-const ORPHAN_REAPER_SCRIPT = fileURLToPath(new URL('../orphan-reaper.mjs', import.meta.url));
+function orphanReaperScript() {
+  return fileURLToPath(new URL('../orphan-reaper.mjs', import.meta.url));
+}
 
 /**
  * Read the `reaper:` block from the project's Session Config host file.
@@ -154,7 +156,7 @@ export async function maybeTriggerOrphanScan({
     const child = spawnFn(
       process.execPath,
       [
-        ORPHAN_REAPER_SCRIPT,
+        orphanReaperScript(),
         '--repo-root', root,
         '--mode', cfg.mode,
         '--min-age-seconds', String(cfg['min-age-seconds']),

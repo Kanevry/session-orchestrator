@@ -11,8 +11,45 @@ const markdown = unified().use(remarkParse);
 // an installed plugin.
 export const TEST_PATH = /(?:^|\/)(?:tests|__tests__)\/|\.(?:test|spec)\.[^/]*$/;
 
+// _shared has no SKILL.md. Only these documents can lose their individual
+// paths. Other shared files are opened directly by installed skills.
+const SHARED_REFERENCES = new Set([
+  'skills/_shared/research-evidence.md',
+  'skills/_shared/private-capability-context.md',
+  'skills/_shared/lead-guided-mode.md',
+]);
+
+function referenceSection(skill, file) {
+  const path = posix.relative(skill, file);
+  const anchor = 'ref-' + path.replace(/[^a-zA-Z0-9-]/gu, (ch) => '_' + ch.codePointAt(0).toString(16) + '_');
+  return { file, anchor, dest: skill + '/references.md', header: '<a id="' + anchor + '"></a>\n\n## ' + path + '\n\n' };
+}
+
+// Check the final text independently of the Markdown edits. This also catches
+// stale paths in code spans, link labels and fences that the parser skipped.
+export function sharedReferenceViolations(file, body, files) {
+  const violations = [];
+  for (const match of body.matchAll(/(?<![\w@./-])([\w@./-]+\.md)\b(?:#([\w.-]+))?/g)) {
+    const [specifier, path, anchor] = match;
+    const name = posix.basename(path);
+    const source = 'skills/_shared/' + name;
+    const target = path === name && SHARED_REFERENCES.has(source) ? source
+      : path.startsWith('skills/') ? posix.normalize(path) : posix.join(posix.dirname(file), path);
+    if (posix.basename(posix.dirname(path)) !== '_shared' && posix.dirname(target) !== 'skills/_shared') continue;
+    if (SHARED_REFERENCES.has(source)) {
+      // The merge keeps each original basename as its section heading.
+      const { header } = referenceSection('skills/_shared', source);
+      if (path === name && body.startsWith(header, match.index - header.indexOf(name))) continue;
+    } else if (/^references(?:-\d+)?\.md$/.test(name)) {
+      if (anchor && posix.dirname(target) === 'skills/_shared' && files.get(target)?.data.includes('<a id="' + anchor + '"></a>')) continue;
+    } else continue;
+    violations.push({ file, line: body.slice(0, match.index).split('\n').length, specifier, target });
+  }
+  return violations;
+}
+
 // A path token at the start of a code span, plus whatever follows it.
-const MENTION = /^(\.{0,2}\/?[\w@.-]+(?:\/[\w@.-]+)*\.md)(.*)$/s;
+const MENTION = /^([\w@./-]+)(.*)$/s;
 
 // Resolution order: the document's directory, the repo root, then the skill
 // root (reference documents under references/ name siblings of SKILL.md).
@@ -45,7 +82,15 @@ function namesMerged(merged, file, value) {
 // paths after other text, paths relative to skills/, and bare basenames of
 // files in a subdirectory (ambiguous by construction). Revisit when that
 // count grows or one of these forms gets an unambiguous resolution.
-function rewriteLinks(body, file, output, merged, stats) {
+function rewriteLinks(body, file, output, merged, files, stats) {
+  const from = posix.dirname(file);
+  const to = posix.dirname(output);
+  // Only the referring document moved. Resolve against its original directory.
+  function relocatedPath(path) {
+    if (from === to || !path || /^(?:\/|skills\/|[a-z][\w+.-]*:)/i.test(path)) return null;
+    const target = posix.join(from, path);
+    return files.has(target) && !merged.has(target) && !TEST_PATH.test(target) ? posix.relative(to, target) : null;
+  }
   const pending = [[markdown.parse(body), false]];
   const edits = [];
   while (pending.length) {
@@ -61,14 +106,19 @@ function rewriteLinks(body, file, output, merged, stats) {
     if (node.type === 'inlineCode' && !inLink) {
       const value = node.value.trim();
       const mention = MENTION.exec(value);
-      const found = mention && mergedTarget(merged, file, mention[1]);
-      const fragment = found && /^#[^\s]*$/.exec(mention[2])?.[0];
+      const relocated = mention && relocatedPath(mention[1]);
+      const found = !relocated && mention && mention[1].endsWith('.md') && mergedTarget(merged, file, mention[1]);
+      const fragment = mention && /^#[^\s]*$/.exec(mention[2])?.[0];
       const raw = body.slice(node.position.start.offset, node.position.end.offset);
-      const at = found ? raw.indexOf(mention[1] + (fragment ?? ''), raw.match(/^`+/)[0].length) : -1;
-      if (found && at >= 0 && (!mention[2] || fragment || /^\s+§/.test(mention[2]))) {
-        const { target, base } = found;
+      const at = found || relocated ? raw.indexOf(mention[1] + (fragment ?? ''), raw.match(/^`+/)[0].length) : -1;
+      if (at >= 0 && (!mention[2] || fragment || /^\s+§/.test(mention[2]))) {
         const start = node.position.start.offset + at;
-        const path = base === 'rooted' ? target.dest : posix.relative(posix.dirname(output), target.dest);
+        if (relocated) {
+          edits.push({ start, end: start + mention[1].length, url: relocated });
+          continue;
+        }
+        const { target, base } = found;
+        const path = base === 'rooted' ? target.dest : posix.relative(to, target.dest);
         edits.push({ start, end: start + mention[1].length + (fragment?.length ?? 0), url: path + '#' + target.anchor });
         if (stats) stats[base]++;
       } else if (stats && (found || namesMerged(merged, file, value))) {
@@ -80,8 +130,9 @@ function rewriteLinks(body, file, output, merged, stats) {
     const href = node.url.split(/[?#]/, 1)[0];
     let decoded;
     try { decoded = decodeURIComponent(href); } catch { continue; }
-    const target = merged.get(posix.join(posix.dirname(file), decoded)) ?? merged.get(decoded);
-    if (!target) continue;
+    const target = merged.get(posix.join(from, decoded)) ?? merged.get(decoded);
+    const path = target ? posix.relative(to, target.dest) : relocatedPath(decoded);
+    if (!path) continue;
     const start = node.children?.at(-1)?.position.end.offset ?? node.position.start.offset;
     const tail = body.slice(start, node.position.end.offset);
     const opener = node.type === 'definition' ? /^\s*\[(?:\\.|[^\]\\])*\]:\s*/ : /\]\(\s*/;
@@ -101,8 +152,16 @@ function rewriteLinks(body, file, output, merged, stats) {
       else if (/\s/.test(ch) || (ch === ')' && depth-- === 0)) break;
       else if (ch === '(') depth++;
     }
-    const url = posix.relative(posix.dirname(output), target.dest).split('/').map(encodeURIComponent).join('/') + '#' + target.anchor;
+    const suffix = target ? '#' + target.anchor : node.url.slice(href.length);
+    const url = path.split('/').map(encodeURIComponent).join('/') + suffix;
     edits.push({ start: start + destStart, end: start + end, url });
+    // Some skills display the path itself as the link label, also in backticks.
+    const label = node.children?.[0];
+    if ((!target || SHARED_REFERENCES.has(target.file)) && node.children?.length === 1 && label.value === href) {
+      const start = label.position.start.offset;
+      const end = label.position.end.offset;
+      edits.push({ start, end, url: body.slice(start, end).replace(href, url) });
+    }
   }
   for (const edit of edits.sort((a, b) => b.start - a.start)) {
     body = body.slice(0, edit.start) + edit.url + body.slice(edit.end);
@@ -131,15 +190,15 @@ function rewriteImports(body, output, files) {
  * Write skills, agents and commands into the full edition. Reference
  * documents merge into `<skill>/references*.md`; links and code-span
  * mentions of them are rewritten to the merged anchors. Test subtrees are
- * dropped, and the files in `bundled` are left to the bundler.
+ * dropped, and files in `handledSeparately` are bundled or copied verbatim by the caller.
  * @returns {{ split_violations: object[], backticks: { relative: number, rooted: number, skill_root: number, remaining: object[], fenced: number } }}
  */
-export function copyInstructions(repoRoot, files, write, bundled = new Set()) {
+export function copyInstructions(repoRoot, files, write, handledSeparately = new Set()) {
   const merged = new Map();
   const groups = new Map();
   const documents = new Map();
   for (const file of files) {
-    if (!/^(skills|agents|commands)\//.test(file) || TEST_PATH.test(file) || bundled.has(file)) continue;
+    if (!/^(skills|agents|commands)\//.test(file) || TEST_PATH.test(file) || handledSeparately.has(file)) continue;
     const data = readFileSync(join(repoRoot, file));
     if (!file.endsWith('.md')) {
       write(file, data);
@@ -147,17 +206,17 @@ export function copyInstructions(repoRoot, files, write, bundled = new Set()) {
     }
     documents.set(file, data.toString());
     const skill = file.split('/').slice(0, 2).join('/');
-    if (!file.startsWith('skills/') || file === skill + '/SKILL.md' || !files.has(skill + '/SKILL.md')) continue;
-    const path = posix.relative(skill, file);
-    const anchor = 'ref-' + path.replace(/[^a-zA-Z0-9-]/gu, (ch) => '_' + ch.codePointAt(0).toString(16) + '_');
-    const section = { file, anchor, dest: skill + '/references.md', header: '<a id="' + anchor + '"></a>\n\n## ' + path + '\n\n' };
+    if (skill === 'skills/_shared') {
+      if (!SHARED_REFERENCES.has(file)) continue;
+    } else if (!file.startsWith('skills/') || file === skill + '/SKILL.md' || !files.has(skill + '/SKILL.md')) continue;
+    const section = referenceSection(skill, file);
     merged.set(file, section);
     if (!groups.has(skill)) groups.set(skill, []);
     groups.get(skill).push(section);
   }
   function render(file, stats) {
     const dest = merged.get(file)?.dest ?? file;
-    return rewriteLinks(rewriteImports(documents.get(file), dest, files), file, dest, merged, stats);
+    return rewriteLinks(rewriteImports(documents.get(file), dest, files), file, dest, merged, files, stats);
   }
   // Splitting one skill can lengthen links in another. Only move boundaries
   // forward into new parts, and measure the actual UTF-8 after every change.

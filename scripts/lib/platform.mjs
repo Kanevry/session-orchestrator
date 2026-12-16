@@ -262,7 +262,8 @@ export function resolvePluginRoot(platform) {
  * Detection order (mirrors platform.sh):
  * 1. CLAUDE_PROJECT_DIR → CODEX_PROJECT_DIR → CURSOR_PROJECT_DIR → PI_PROJECT_DIR env vars
  *    (CLAUDE wins when multiple are set — matches .sh order)
- * 2. Walk CWD up looking for platform config file (CLAUDE.md / AGENTS.md) or .git
+ * 2. Walk CWD up looking for platform config file (CLAUDE.md / AGENTS.md) or .git;
+ *    on claude/cursor finally for AGENTS.md (an AGENTS.md-only repo, #2387)
  * 3. Default: process.cwd()
  *
  * @param {"claude"|"codex"|"cursor"|"pi"} [platform]
@@ -286,6 +287,14 @@ export function resolveProjectDir(platform) {
 
   const byGit = walkUpFor(cwd, '.git', 'any');
   if (byGit) return byGit;
+
+  // #2387: an AGENTS.md-only project without .git is canonical on Claude Code
+  // too. Walked AFTER .git so a nested AGENTS.md below a CLAUDE.md/.git root
+  // never re-roots an existing project.
+  if (configFile === 'CLAUDE.md') {
+    const byAgents = walkUpFor(cwd, 'AGENTS.md', 'file');
+    if (byAgents) return byAgents;
+  }
 
   // 3. Default
   return cwd;

@@ -200,10 +200,12 @@ const GIT_ENV_ALLOWLIST = Object.freeze([
  * node process, so a `pid`-keyed marker would be unique per tool call and the
  * banner would fire on every call — the noisy-flood class the throttle exists to
  * prevent, not the shared-marker class it is fixing. `ppid` is the harness
- * process that spawns the hooks and is stable for the session's life:
- * `hooks/run-node.sh` uses `exec node` on every branch, so no intermediate shell
- * survives to become the parent and the ppid IS the harness. This is load-bearing
- * — an added non-exec branch in `run-node.sh` would silently re-break the key.
+ * process that spawns the hooks and is stable for the session's life. Since
+ * #2430, `run-node.sh --fail-closed` runs node as a child of its own shell, so
+ * `process.ppid` there is a new shell per call. The shim therefore exports
+ * `SO_HOOK_HARNESS_PID=$PPID` on every branch — the process that started it,
+ * which is exactly what `process.ppid` was under `exec` — and this key reads that
+ * first (digits only), falling back to `process.ppid` for a direct start.
  *
  * Total key length stays ≤ 64 (48-char id slice + `-pNNNNN`). Markers written in
  * the old (id-only) format live at different paths and are simply never consulted
@@ -214,7 +216,11 @@ const GIT_ENV_ALLOWLIST = Object.freeze([
  *   session-scoped — apply the 6h time TTL instead of pure existence".
  */
 function resolveBannerKey(projectDir) {
-  const proc = `p${typeof process.ppid === 'number' ? process.ppid : 0}`;
+  const harness = process.env.SO_HOOK_HARNESS_PID;
+  const pid = typeof harness === 'string' && /^[1-9]\d{0,9}$/.test(harness)
+    ? harness
+    : String(typeof process.ppid === 'number' ? process.ppid : 0);
+  const proc = `p${pid}`;
   try {
     const raw = fs.readFileSync(path.join(projectDir, '.orchestrator', 'session.lock'), 'utf8');
     const id = JSON.parse(raw)?.session_id;

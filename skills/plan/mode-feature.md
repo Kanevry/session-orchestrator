@@ -18,8 +18,11 @@ Agent({ subagent_type: "Explore", description: "Analyze codebase for related pat
   Start from raw material: census the callers of the code path the feature touches
   (is it the path that runs in production?), and re-measure the stated problem with
   one quoted command. Search for anything that already covers this need.
-  Report: affected files, live call path, premise reproduced yes/no with the command,
-  local equivalents, reuse opportunities." })
+  Name the registration points a new piece of this kind needs on the production path
+  (router, nav, index or barrel, DI container, hook or plugin registry, env schema,
+  config parser, event bus, job scheduler, migration runner), each with file:line.
+  Report: affected files, live call path, registration points, premise reproduced
+  yes/no with the command, local equivalents, reuse opportunities." })
 
 Agent({ subagent_type: "Explore", description: "Check VCS for related issues",
   prompt: "Use Bash to run VCS CLI (glab/gh, auto-detect per gitlab-ops skill).
@@ -87,7 +90,7 @@ Agent({ subagent_type: "Explore", description: "Research technical approach",
 | Section | Source |
 |---------|--------|
 | 1. Problem & Motivation | Wave 1 Q1 (what) + Q2 (why). Concise, 2-3 paragraphs. **Evidence Baseline**: the premise measurement from the Wave 1 codebase agent (command, result, date/SHA); a premise that did not reproduce is labelled `hypothesis`. |
-| 2. Solution & Scope | Wave 1 Q5 (scope and done). Explicit In-Scope and Out-of-Scope lists, plus **First Real Use / Kill** (who triggers the first use outside tests, by when). |
+| 2. Solution & Scope | Wave 1 Q5 (scope and done). Explicit In-Scope and Out-of-Scope lists, plus **First Real Use / Kill** (who triggers the first use outside tests, by when), plus **Wiring**: one row per in-scope piece, filled from the registration points of the Wave 1 codebase agent (and Wave 2 Q2 when it ran). |
 | ## User Stories (conditional) | Emit only when the User-Story-Schicht toggle ≠ "Nein"; one story per persona-goal, each linking ≥1 §3/§3.A acceptance criterion. Toggle = "Ja (Als/möchte/damit)" → emit the classic Als/möchte/damit form. Toggle = "Ja (job-story)" → emit the job-story form ("When [situation], I want [motivation], so I can [outcome]"). Omit the section entirely when toggle = "Nein" (byte-for-byte status quo). |
 | 3. Acceptance Criteria | Derive Given/When/Then scenarios from Wave 1 answers. Each sub-feature produces 1-3 Gherkin scenarios, each with an `Oracle:` line. Criteria whose oracle cannot run in the implementing session go to **External Acceptance** (filled in Phase 4.5). |
 | 3.A Acceptance Criteria (EARS) | OPTIONAL — emit EARS clauses (Ubiquitous/State-driven/Event-driven/Optional feature/Unwanted behaviour) for the same Feature Areas. Used by `/write-executable-plan` for 1:1 vitest stub generation. Leave blank if Section 3 narrative suffices. |
@@ -110,6 +113,7 @@ Source: PRD Section 3 (Acceptance Criteria).
 
 - **Epic title:** feature name + one-line purpose.
 - **Sub-issues:** one per acceptance criterion group. Group related Given/When/Then scenarios — do not create one issue per individual scenario.
+- **Wiring:** each sub-issue carries the § Wiring rows of its pieces (`SKILL.md` § 6.1). Fill the table's Issue column. Cut sub-issues as vertical slices that each end reachable on the production path, not as layers that meet later.
 - **Acceptance issues:** one `[Abnahme]` issue per External Acceptance row, linked from the implementing issue and not closed by it (`SKILL.md` § 6.1).
 
 ### Auto-Prioritize

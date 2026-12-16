@@ -37,6 +37,12 @@
  * a best-effort maintenance sweep — a store that stays unswept for one more
  * session costs nothing; a close that aborts loses the session record.
  *
+ * Second job since #2442: {@link runLearningLoopReport}, the read-only report
+ * `hooks/on-session-end.mjs` writes at the end of every deep session. It
+ * shares this module (not a new file) because it is the same tail, run
+ * without `/close`: it counts what 3.6.4 and the housekeeping loop would act
+ * on, and applies nothing.
+ *
  * Plain Node ESM, no external deps.
  *
  * @typedef {Object} SweepResult
@@ -50,6 +56,11 @@
  *                                      archived (ran only; a measured `0` when none).
  * @property {string}  [archivePath]  - the archive sidecar written to (ran only).
  */
+
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+
+import { isMainModule } from '../is-main-module.mjs';
 
 import { SKIPPED_STORE_ROLE_INBOX, sweepExpiredLearnings } from '../learnings/expiry-sweep.mjs';
 import { resolveLearningsPaths } from './phase-skip.mjs';
@@ -185,4 +196,302 @@ export async function runExpiredSweep({ repoRoot, plan, now, graceDays, emit = t
  */
 export async function runTailPhases({ repoRoot, plan, now, graceDays, emit } = {}) {
   return { '3.6.4': await runExpiredSweep({ repoRoot, plan, now, graceDays, emit }) };
+}
+
+// ---------------------------------------------------------------------------
+// #2442 — the learning-loop REPORT at the end of a deep session
+// ---------------------------------------------------------------------------
+
+/**
+ * Default soft deadline of {@link runLearningLoopReport}, measured from its
+ * first line; the CLI entry takes `--budget-ms`.
+ *
+ * The HARD limit is the caller's: `hooks/on-session-end.mjs` runs this module
+ * as a child process and kills it (`resolveLearningLoopTimeouts()`: 500 ms on
+ * Codex with `--budget-ms 350`, 1000 ms on Cursor with 800, 3 s elsewhere
+ * with 2500). The deadline sits
+ * below the kill, so a slow run still writes a partial report instead of
+ * being killed mid-way.
+ *
+ * CEILING (BV-004): checked BETWEEN steps, not a preemption — each step is
+ * near-synchronous file work. Each step is bounded by its input instead (the
+ * ledgers are read as a {@link LEARNING_LOOP_TAIL_BYTES} tail), so one step
+ * overruns by at most its own cost; the steps after it are skipped and named
+ * in `skipped_steps`. Revisit when `skipped_steps` shows up in
+ * `orchestrator.learning_loop.reported` records.
+ */
+export const LEARNING_LOOP_BUDGET_MS = 350;
+
+/** The rule sweep's horizon — the same 7 days the housekeeping loop uses (#1779). */
+const LEARNING_LOOP_RULES_HORIZON_DAYS = 7;
+
+/**
+ * Bytes read from the END of each evolve input ledger. NAMED CEILING (BV-004):
+ * the evolve analyzers then see only the most recent records (events.jsonl at
+ * ~300 B/record: ~3,500 records). `/evolve analyze` still reads the whole files;
+ * this report is a pointer to it, not its replacement.
+ */
+const LEARNING_LOOP_TAIL_BYTES = 1024 * 1024;
+
+/**
+ * The analyzer types of `skills/evolve/references/evolve-analyze-mode.md`
+ * Step 3.2 that are PROSE heuristics (the coordinator applies them by reading),
+ * so no hook can run them. Only types 7-9 are code.
+ */
+const EVOLVE_PROSE_ANALYZERS = Object.freeze([
+  'fragile-file', 'effective-sizing', 'recurring-issue',
+  'scope-guidance', 'deviation-pattern', 'stagnation-class-frequency',
+]);
+
+/**
+ * Parse the JSON lines in the last {@link LEARNING_LOOP_TAIL_BYTES} of `file`.
+ * A missing file is `[]`; a cut first line and unparseable lines are dropped.
+ *
+ * @param {string} file
+ * @param {(file: string, maxBytes: number) => {text: string, partialFirstLine: boolean}} readTailWindow
+ * @returns {object[]}
+ */
+function readJsonlTail(file, readTailWindow) {
+  let win;
+  try {
+    win = readTailWindow(file, LEARNING_LOOP_TAIL_BYTES);
+  } catch {
+    return [];
+  }
+  const lines = win.text.split('\n');
+  if (win.partialFirstLine) lines.shift();
+  const out = [];
+  for (const line of lines) {
+    if (line.trim() === '') continue;
+    try {
+      const rec = JSON.parse(line);
+      if (rec && typeof rec === 'object' && !Array.isArray(rec)) out.push(rec);
+    } catch { /* torn or foreign line — not this report's to repair */ }
+  }
+  return out;
+}
+
+/**
+ * The mechanical half of the learning loop, as a REPORT (#2442, owner decision
+ * queue #19400): at the end of a deep session, count what the housekeeping loop
+ * would act on, and write it to one ignored file. Nothing here decides or
+ * writes a learning, a rule or a ledger — the lead decides what becomes a rule.
+ *
+ * Steps, in this order, each read-only:
+ *   - `reconcile`       — {@link import('../reconcile/backlog.mjs').countReconcileBacklog}
+ *   - `rules_sweep`     — `planRuleExpirySweep` (the plan only; `applyRuleExpirySweep` is never loaded)
+ *   - `learnings_sweep` — `sweepExpiredLearnings({ dryRun: true })` (no write, no lock)
+ *   - `evolve`          — the three CODE analyzers of `/evolve analyze` (types 7-9)
+ *     over the tails of events/sessions/autopilot/skill-judgments ledgers; the
+ *     six prose analyzers are listed as not run. No LLM.
+ *
+ * The report lands in `<ledger root>/.orchestrator/tmp/learning-loop/<id>.json`:
+ * `.orchestrator/tmp/` is gitignored here and in every bootstrapped repo
+ * (`skills/bootstrap/_shared-template.md` § store-lock-ignore), while
+ * `.orchestrator/metrics/*.jsonl` is versioned in consumer repos. The ledger
+ * root maps a linked worktree to its main checkout, so the report outlives the
+ * worktree. Keyed by session id and overwritten, so a session that ends twice
+ * leaves one file. CEILING (BV-004): nothing deletes old reports — one small
+ * JSON file per deep session. Revisit when the directory passes 1,000 files.
+ *
+ * Never throws. The caller owns the decision whether this session is deep and
+ * the `orchestrator.learning_loop.reported` emit; this returns the counts.
+ *
+ * @param {object} args
+ * @param {string} args.repoRoot           absolute root of the ending session
+ * @param {string} args.sessionId          raw session id (file name + report field)
+ * @param {string|null} [args.semanticSessionId]
+ * @param {number} [args.budgetMs]         deadline, default {@link LEARNING_LOOP_BUDGET_MS}
+ * @param {Date|number} [args.now]         injectable clock
+ * @param {boolean} [args.write=true]      false: compute only, write no file
+ * @returns {Promise<{ran: boolean, reason?: string, steps?: object, skipped_steps?: string[],
+ *   failed_steps?: string[], evolve_candidates?: number, report_path?: string|null,
+ *   duration_ms?: number, budget_ms?: number}>}
+ */
+export async function runLearningLoopReport({
+  repoRoot,
+  sessionId,
+  semanticSessionId = null,
+  budgetMs = LEARNING_LOOP_BUDGET_MS,
+  now,
+  write = true,
+} = {}) {
+  // `started` is the wall-clock fallback for report timestamps; the budget and
+  // duration_ms run on the monotonic clock so a clock jump neither skips steps
+  // nor stretches the run (#2463 A).
+  const started = Date.now();
+  const t0 = performance.now();
+  try {
+    if (typeof repoRoot !== 'string' || !path.isAbsolute(repoRoot)) return { ran: false, reason: 'no-repo-root' };
+    if (typeof sessionId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(sessionId)) {
+      return { ran: false, reason: 'no-session-id' };
+    }
+    const deadline = t0 + budgetMs;
+    const nowMs = now instanceof Date ? now.getTime() : typeof now === 'number' ? now : started;
+    const steps = {};
+    const details = {};
+    const skipped = [];
+    const failed = [];
+    const step = async (name, fn) => {
+      if (performance.now() > deadline) { skipped.push(name); return; }
+      try {
+        const res = await fn();
+        steps[name] = res.counts;
+        if (res.detail !== undefined) details[name] = res.detail;
+      } catch (err) {
+        failed.push(name);
+        details[name] = { error: String(err?.message ?? err).slice(0, 300) };
+      }
+    };
+
+    await step('reconcile', async () => {
+      const { countReconcileBacklog } = await import('../reconcile/backlog.mjs');
+      const c = countReconcileBacklog({ repoRoot, now: nowMs });
+      return { counts: { eligible: c.eligible, already_materialized: c.alreadyMaterialized, backlog: c.backlog } };
+    });
+
+    await step('rules_sweep', async () => {
+      const { planRuleExpirySweep } = await import('../reconcile/rule-expiry-sweep.mjs');
+      const plan = await planRuleExpirySweep({ repoRoot, now: nowMs, horizonDays: LEARNING_LOOP_RULES_HORIZON_DAYS });
+      const count = (action) => plan.plans.filter((p) => p.action === action).length;
+      // Names and meaning of `summarize()` in scripts/sweep-expired-rules.mjs:
+      // `files_scanned` counts the planned files (unreadable ones and ones
+      // without provenance are only in `skipped`), `header_raises` is a SUBSET
+      // of `rewrites`.
+      return {
+        counts: {
+          horizon_days: LEARNING_LOOP_RULES_HORIZON_DAYS,
+          files_scanned: plan.plans.length,
+          expired_entries: plan.plans.reduce((n, p) => n + p.expiredPairIds.length, 0),
+          rewrites: count('rewrite'),
+          header_raises: plan.plans.filter((p) => p.reason === 'header-raise').length,
+          deletes: count('delete'),
+          skipped: plan.skipped.length,
+        },
+        detail: {
+          plans: plan.plans.map((p) => ({ file: p.file, action: p.action, reason: p.reason ?? null, expired: p.expiredPairIds.length })),
+          skipped: plan.skipped,
+        },
+      };
+    });
+
+    await step('learnings_sweep', async () => {
+      const { filePath, archivePath } = resolveLearningsPaths(repoRoot);
+      const res = await sweepExpiredLearnings({ filePath, archivePath, now: nowMs, dryRun: true });
+      return { counts: { scanned: res?.scanned ?? 0, would_archive: res?.archived ?? 0, malformed: res?.malformed ?? 0 } };
+    });
+
+    let candidates = [];
+    await step('evolve', async () => {
+      const [{ readTailWindow }, { eventsFilePath }, { resolveEventsLedgerRoot }, { resolveLedgerPath },
+        { detectHardwarePatterns }, autopilotEff, autonomy] = await Promise.all([
+        import('../tail-window.mjs'), import('../events.mjs'), import('../platform.mjs'), import('../ledger-path.mjs'),
+        import('../hardware-pattern-detector.mjs'), import('../evolve/autopilot-effectiveness.mjs'),
+        import('../evolve/autonomy-verdict.mjs'),
+      ]);
+      const events = readJsonlTail(eventsFilePath(repoRoot), readTailWindow);
+      const sessions = readJsonlTail(path.join(resolveEventsLedgerRoot(repoRoot), '.orchestrator', 'metrics', 'sessions.jsonl'), readTailWindow);
+      const autopilotRuns = readJsonlTail(resolveLedgerPath('.orchestrator/metrics/autopilot.jsonl', repoRoot), readTailWindow);
+      const judgments = readJsonlTail(resolveLedgerPath('.orchestrator/metrics/skill-judgments.jsonl', repoRoot), readTailWindow);
+      const nowIso = new Date(nowMs).toISOString();
+      const byType = {
+        'hardware-pattern': detectHardwarePatterns({ events }),
+        'autopilot-effectiveness': autopilotEff.analyze(autopilotRuns, sessions, { now: nowIso }),
+        'autonomy-verdict': autonomy.analyze(autopilotRuns, sessions, judgments, { now: nowIso }),
+      };
+      candidates = Object.entries(byType).flatMap(([type, list]) => list.map((c) => ({ analyzer: type, candidate: c })));
+      return {
+        counts: { analyzers_run: Object.keys(byType).length, candidates: candidates.length },
+        detail: {
+          inputs: { events: events.length, sessions: sessions.length, autopilot_runs: autopilotRuns.length, skill_judgments: judgments.length, tail_bytes: LEARNING_LOOP_TAIL_BYTES },
+          analyzers_run: Object.keys(byType),
+          analyzers_not_run: EVOLVE_PROSE_ANALYZERS,
+          analyzers_not_run_why: 'prose heuristics, applied only by /evolve analyze',
+          thresholds: 'DEFAULT_THRESHOLDS (Session Config resource-thresholds not read here)',
+        },
+      };
+    });
+
+    let reportPath = null;
+    if (write) {
+      const [{ resolveEventsLedgerRoot }, { writeJsonAtomic }] = await Promise.all([
+        import('../platform.mjs'), import('../io.mjs'),
+      ]);
+      const ledgerRoot = resolveEventsLedgerRoot(repoRoot);
+      const rel = path.join('.orchestrator', 'tmp', 'learning-loop', `${sessionId}.json`);
+      const abs = path.join(ledgerRoot, rel);
+      const report = {
+        schema_version: 1,
+        generated_at: new Date().toISOString(),
+        session_id: sessionId,
+        ...(semanticSessionId ? { semantic_session_id: semanticSessionId } : {}),
+        session_type: 'deep',
+        note: 'Report only. Nothing was written to learnings, rules or any ledger. ' +
+          'The lead decides what becomes a rule: /evolve analyze, /reconcile, sweep-expired-rules --apply.',
+        steps,
+        skipped_steps: skipped,
+        failed_steps: failed,
+        details,
+        evolve_candidates: candidates,
+        evolve_output: candidates.length === 0
+          ? 'empty — the three code analyzers produced no candidate'
+          : `${candidates.length} candidate(s) from the code analyzers`,
+        budget_ms: budgetMs,
+        duration_ms: Math.round(performance.now() - t0),
+      };
+      await writeJsonAtomic(abs, report);
+      reportPath = rel.split(path.sep).join('/');
+    }
+
+    return {
+      ran: true,
+      steps,
+      skipped_steps: skipped,
+      failed_steps: failed,
+      evolve_candidates: candidates.length,
+      report_path: reportPath,
+      duration_ms: Math.round(performance.now() - t0),
+      budget_ms: budgetMs,
+    };
+  } catch (err) {
+    return { ran: false, reason: 'error', error: String(err?.message ?? err).slice(0, 300), duration_ms: Math.round(performance.now() - t0) };
+  }
+}
+
+/**
+ * Child-process entry for `hooks/on-session-end.mjs` (#2442). The hook runs the
+ * report out of process so its kill timeout is a real hard limit, and so this
+ * module's import graph (`phase-skip.mjs` → reconcile engine, and
+ * `rule-expiry-sweep.mjs` → `sanitize.mjs` → validators) never joins the
+ * hook's own. Output is JSON on stdout, always (`--json` is accepted for the
+ * CLI convention): the counts of {@link runLearningLoopReport}, never the
+ * candidates, which stay in the report file.
+ *
+ *   node scripts/lib/session-end/tail-runner.mjs --learning-loop-report \
+ *     --repo-root <abs> --session-id <raw id> [--semantic-session-id <id>] [--budget-ms N] [--json]
+ *
+ * Exit codes: 0 report ran or was refused (see `ran`/`reason`); 1 usage error.
+ */
+if (isMainModule(import.meta.url)) {
+  const argv = process.argv.slice(2);
+  const opts = {};
+  let usage = argv[0] !== '--learning-loop-report' ? 'first argument must be --learning-loop-report' : null;
+  for (let k = 1; k < argv.length && !usage; k += 1) {
+    const flag = argv[k];
+    if (flag === '--json') continue;
+    const value = argv[k + 1];
+    if (typeof value !== 'string' || value.startsWith('--')) { usage = `${flag} needs a value`; break; }
+    k += 1;
+    if (flag === '--repo-root') opts.repoRoot = value;
+    else if (flag === '--session-id') opts.sessionId = value;
+    else if (flag === '--semantic-session-id') opts.semanticSessionId = value;
+    else if (flag === '--budget-ms' && Number.isSafeInteger(Number(value)) && Number(value) > 0) opts.budgetMs = Number(value);
+    else usage = `unknown or invalid argument: ${flag}`;
+  }
+  if (usage) {
+    process.stderr.write(`tail-runner: ${usage}\n`);
+    process.exit(1);
+  }
+  const res = await runLearningLoopReport(opts);
+  process.stdout.write(`${JSON.stringify(res)}\n`);
 }

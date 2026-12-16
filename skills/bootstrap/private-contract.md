@@ -68,6 +68,10 @@ and only when this run creates `AGENTS.md`; beside a preserved `AGENTS.md` no
 repository refuses links, `CLAUDE.md` becomes a copy and is listed in
 `aliasCopies`. Any other link is `unsafe-source`, with a `next` hint naming the
 relative file.
+> Policy (#2387): bootstrap's target state is `AGENTS.md` only. The `CLAUDE.md -> AGENTS.md` alias above
+> is what the renderer currently still emits (`scripts/lib/baseline-archetypes.mjs`); it is legacy
+> behaviour, to be removed in the renderer, and no tier template should rely on it.
+
 The renderer's commands are fixed function calls; exported `commands` and
 `qualityGates[].command` remain data throughout lookup and staging.
 

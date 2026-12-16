@@ -54,6 +54,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { performance } from 'node:perf_hooks';
 
 import { appendJsonl } from './common.mjs';
 import { writeJsonAtomicSync } from './io.mjs';
@@ -172,10 +173,11 @@ function truncate(s) {
  * @returns {{ ok: true, body: object } | { ok: false, reason: 'timeout'|'fs-error', error?: string }}
  */
 function acquireLock(lockFile, timeoutMs) {
-  const deadline = Date.now() + Math.max(0, timeoutMs);
+  // #2458: Use monotonic time for the deadline, wall time for lock age.
+  const deadline = performance.now() + Math.max(0, timeoutMs);
   let firstPass = true;
 
-  while (firstPass || Date.now() < deadline) {
+  while (firstPass || performance.now() < deadline) {
     firstPass = false;
 
     const attempt = tryAcquireFileLock(lockFile, {
@@ -191,7 +193,7 @@ function acquireLock(lockFile, timeoutMs) {
 
     // reason === 'held' (live holder, cross-host, or vanished-collapsed-to-held)
     // → poll until the deadline.
-    if (Date.now() >= deadline) break;
+    if (performance.now() >= deadline) break;
     sleepMs(POLL_MS);
   }
 
@@ -205,14 +207,14 @@ function acquireLock(lockFile, timeoutMs) {
  * @param {number} ms
  */
 function sleepMs(ms) {
-  const end = Date.now() + ms;
+  const end = performance.now() + ms;
   // Atomics.wait on a throwaway buffer is a portable, CPU-cheap sleep.
   try {
     const sab = new Int32Array(new SharedArrayBuffer(4));
     Atomics.wait(sab, 0, 0, ms);
   } catch {
     // SharedArrayBuffer unavailable (unlikely on Node 20+) → tight spin fallback.
-    while (Date.now() < end) { /* spin */ }
+    while (performance.now() < end) { /* spin */ }
   }
 }
 

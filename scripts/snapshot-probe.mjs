@@ -37,35 +37,35 @@ Options:
   --source <rev>     source commit (default HEAD)
   --steps <list>     comma-separated steps, from: ${KNOWN_STEPS.join(', ')} (default: citations
                      and test, plus validate-plugin without an 'include' list)
-  --host <alias>     run the 'test' step on an offload host instead: one 'remote-gate' step
-                     (the pre-push router's full gate against the snapshot commit, no gate
-                     telemetry); validate-plugin still runs locally. Refused (exit 2) under
-                     an 'include' list: the full gate cannot pass on a tree without tests/
-                     and eslint config; use --local, the smoke takes about a minute
+  --host <alias>     run the 'test' step on an offload host instead, against the snapshot
+                     commit; validate-plugin still runs locally. With an 'include' list:
+                     'npm ci' and the mirror smoke, reported as step 'test' with the
+                     offload job name. Without one: the pre-push router's full gate as one
+                     'remote-gate' step (no gate telemetry)
   --local            run the 'test' step on this host
                      The 'test' step needs exactly one of --host or --local.
   --keep             keep the materialized snapshot directory (printed as dir)
   --no-receipt       do not write .orchestrator/tmp/snapshot-probe/<tree>.json
-  --json             print one JSON object instead of the human summary (remote gate
-                     output goes to stderr)
+  --json             print one JSON object instead of the human summary (output of
+                     the remote run goes to stderr)
   --version          print the plugin version
   -h, --help         show this help
 
 Exit codes:
   0  every step passed
   1  usage error
-  2  system error: git, tar or mkdtemp failure, --host under an 'include' list, or the
-     remote gate did not run the suite to completion (host unknown or not ready, fallback,
-     gate-timeout, a timed-out check, no test result) — no receipt is written
-  3  the probe ran and the snapshot is red (a step failed or timed out)
+  2  system error: git, tar or mkdtemp failure, or --host brought no verdict (host unknown
+     or not ready, admission or sync refused, 'npm ci' failed, timeout, no proof that the
+     step ran on the snapshot commit) — no receipt is written
+  3  the probe ran and the snapshot is red (a step failed, or a local step timed out)
 
 A receipt is written when both excluded-citations and a suite step ran. It records
 citation findings. The release preflight requires both steps to pass for the current
 public tree, source path inventory and export policy.
 
 Examples:
-  node scripts/snapshot-probe.mjs --local --json     # slim mirror: the GitHub smoke
-  node scripts/snapshot-probe.mjs --host m5 --json   # policy without 'include': full gate
+  node scripts/snapshot-probe.mjs --host m5 --json   # on an offload host
+  node scripts/snapshot-probe.mjs --local --json     # on this host
   node scripts/snapshot-probe.mjs --steps validate-plugin
 `;
 
@@ -124,6 +124,7 @@ function humanSummary(r) {
   for (const s of r.steps) {
     lines.push(`  ${s.name}: ${s.status} (exit ${s.exitCode}, ${Math.round(s.durationMs / 1000)}s)`);
     if (s.findings) for (const finding of s.findings) lines.push(`    ${finding}`);
+    if (s.job) lines.push(`    job ${s.job}`);
     if (s.reason) lines.push(`    ${s.reason}`);
     if (s.failedFiles) for (const f of s.failedFiles) lines.push(`    FAIL ${f}`);
     if (s.tail) lines.push(...s.tail.split('\n').map((l) => `    | ${l}`));

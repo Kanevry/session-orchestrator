@@ -39,7 +39,7 @@ import {
   _coerceMaxTurns,
 } from './config/coercers.mjs';
 
-import { _extractConfigSection, _parseKV } from './config/section-extractor.mjs';
+import { _extractConfigSection, _parseKV, _readBlockObject } from './config/section-extractor.mjs';
 import { _parseVaultSync } from './config/vault-sync.mjs';
 import { _parseDriftCheck } from './config/drift-check.mjs';
 import { _parseDocsOrchestrator } from './config/docs-orchestrator.mjs';
@@ -321,7 +321,15 @@ export function parseSessionConfig(mdContent, { hostPaths } = {}) {
   // validates its target against the declared aliases. Defaults to [].
   const remoteHosts = _parseRemoteHosts(mdContent);
 
-  // Object fields
+  // Object fields. The template writes them as a YAML block, one entry per
+  // indented line; that form never reaches kv (or reaches it as `''` in the
+  // bold `- **key:**` form). Render it inline so it meets the same checks
+  // below — before #2422 it was silently null. An inline value wins.
+  for (const objectKey of ['agent-mapping', 'enforcement-gates']) {
+    if ((kv.get(objectKey) ?? '').trim() !== '') continue;
+    const inline = _readBlockObject(sectionLines, objectKey);
+    if (inline !== null) kv.set(objectKey, inline);
+  }
   const agentMapping = _coerceObject(kv, 'agent-mapping');
   if (agentMapping !== null) {
     // Validate role keys against canonical list from skills/_shared/config-reading.md

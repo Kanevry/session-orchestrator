@@ -878,6 +878,46 @@ const CHILD_TIMEOUT_ERROR_LINE = /^(?:Error:\s+)?spawnSync \S(?:.*\S)? ETIMEDOUT
  * 4.1.11), so it equals the number of FAIL headers, not of blocks.
  */
 const ERROR_BLOCK_COUNTER = /^\s*⎯+\[(\d+)\/(\d+)\]⎯*\s*$/;
+
+/**
+ * Collect vitest FAIL headers in order for the stderr report (#2459).
+ * Adjacent headers share the first non-empty line before the block counter.
+ *
+ * @param {string} output Full test transcript.
+ * @param {string} [cwd] Repository root to strip from file paths.
+ * @param {number} [max] Maximum headers to return.
+ * @returns {Array<{header: string, error: string | null}>}
+ */
+export function extractFailedTestCases(output, cwd = process.cwd(), max = 10) {
+  if (!output || typeof output !== 'string' || typeof cwd !== 'string') return [];
+  const limit = typeof max === 'number' ? Math.floor(max) : 0;
+  if (!limit || limit < 1) return [];
+
+  const prefix = cwd.endsWith('/') ? cwd : `${cwd}/`;
+  const cases = [];
+  let pendingStart = 0;
+  for (const rawLine of output.split('\n')) {
+    const line = rawLine.replace(ANSI_ESCAPE, '').trim();
+    if (!line) continue;
+    const match = FAIL_LINE.exec(line);
+    if (match) {
+      // Even at the limit, skip further merged headers until their shared error.
+      if (cases.length < limit) {
+        const detail = line.slice(line.indexOf(match[1]));
+        const header = `FAIL ${detail.startsWith(prefix) ? detail.slice(prefix.length) : detail}`;
+        cases.push({ header, error: null });
+      }
+      continue;
+    }
+    if (ERROR_BLOCK_COUNTER.test(line) || TEST_FILES_SUMMARY_LINE.test(line) || TEST_SUMMARY_LINE.test(line)) {
+      pendingStart = cases.length;
+    }
+    while (pendingStart < cases.length) cases[pendingStart++].error = line;
+    if (cases.length >= limit) break;
+  }
+  return cases;
+}
+
 /**
  * The only lines a timeout block may carry after its error line: vitest's
  * hint, a stack frame (` ❯ …`) and the code frame (`      2| …`, `       | ^`).
@@ -892,6 +932,14 @@ const TIMEOUT_BLOCK_LINE = /^(?:If this is a long-running (?:test|hook),|\s*❯\
  * manager's own error line included — is an error the block list does not hold
  * (Codex review round 3, H1: prefix-only matches admitted `npm error
  * AssertionError …` and `⎯⎯ AssertionError … ⎯⎯`).
+ * Vitest 5 also prints a two-line Isolate diagnostic after Duration, measured
+ * from vitest 5.1.0 onward (#2457).
+ * CEILING (BV-004): vitest prints that diagnostic only when none of its
+ * Environment, Import or Transform diagnostics fires (vitest 5.1.0 reporter,
+ * `reportEnvironmentDiagnostic || reportImportDiagnostic ||
+ * reportTransformDiagnostic`); those three blocks are not admitted, so such a
+ * run stays fail-closed (no serial re-run, never a false green). Revisit when a
+ * red gate reports `rerun_skipped: line-outside-blocks` again.
  */
 const AFTER_FAILURES_LINE = new RegExp(
   [
@@ -900,6 +948,9 @@ const AFTER_FAILURES_LINE = new RegExp(
     String.raw`^\s*Tests\s+\d+ (?:failed|passed)(?: \| \d+ (?:passed|skipped|todo))* \(\d+\)\s*$`,
     String.raw`^\s*Start at\s+\d{2}:\d{2}:\d{2}\s*$`,
     String.raw`^\s*Duration\s+\d+(?:\.\d+)?m?s(?: \([^()]*\))?\s*$`,
+    String.raw`^\s*Isolate\s+(?:[2-9]|[1-9]\d+) workers spawned · ~(?:\d+ms|\d+\.\d{2}s) startup each \(spawn \+ environment, per file\)\s*$`,
+    String.raw`^\s*at least ~(?:\d+ms|\d+\.\d{2}s) faster with isolate: false — reuses workers across files instead of one per file\s*$`,
+    String.raw`^\s*~(?:\d+ms|\d+\.\d{2}s) faster with isolate: false — reuses workers across files and evaluates shared modules once per worker\s*$`,
   ].join('|'),
 );
 /**

@@ -68,7 +68,8 @@ const POSIX_CLASSES = {
 
 const escapeRegex = (value) => value.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
 const literal = (value) => ({ source: escapeRegex(value) });
-const slash = literal('/');
+// One identity for segment boundaries, with no call at module load (#2453).
+const slash = { source: '/' };
 const pathChar = { source: '[^\\n\\r\\u2028\\u2029]' };
 const segmentChar = { source: '[^/\\n\\r\\u2028\\u2029]' };
 const end = '(?![\\s\\S])';

@@ -4,7 +4,7 @@ user-invocable: false
 tags: [orchestration, verification, commits, issues]
 model: inherit
 model-preference: sonnet
-model-preference-codex: gpt-6.2-sol
+model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-sonnet-4-6
 description: >
   Use this skill when performing a full session close-out: verifies all planned work against the agreed plan, creates issues
@@ -83,7 +83,7 @@ try {
 
 > Opt-in. Skip this phase entirely if `custom-phases` in `$CONFIG` is absent or `[]` (the default).
 
-Repos declare deterministic close/housekeeping phases as a **contract** (not the freeform `special:` convention): each phase runs a `command` with exit-code gating and Final-Report reporting. The block is parsed by `scripts/lib/config/custom-phases.mjs`; each record is `{ name, when, command, mode, review }` (already validated — unsafe records were dropped at parse time).
+Repos declare deterministic close/housekeeping phases as a **contract** (not the freeform `special:` convention): each phase runs a `command` with exit-code gating and Final-Report reporting. The block is parsed by `scripts/lib/config/custom-phases.mjs`; each record is `{ name, when, command, mode, review }` (already validated — unsafe records were dropped at parse time). Example: a repo with multi-language texts can run its translation check here as a `warn` phase — see [Example: translation check at session close](../../docs/session-config-reference.md#example-translation-check-at-session-close).
 
 #### Step 1 — Read + filter by `when`
 

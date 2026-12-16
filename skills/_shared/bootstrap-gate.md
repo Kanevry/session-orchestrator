@@ -24,9 +24,14 @@ The ONLY valid next action when GATE_CLOSED is invoking the bootstrap skill and 
 Execute these three checks in order. Any single failure = GATE_CLOSED.
 
 ```
-1. Read $REPO_ROOT/CLAUDE.md (or AGENTS.md on Codex CLI / Pi).
-   - If the file does not exist → GATE_CLOSED (reason: no-claude-md)
-   - If the file is zero-length (empty) → GATE_CLOSED (reason: no-claude-md)
+1. Read $REPO_ROOT/AGENTS.md (canonical on every platform). A non-empty AGENTS.md alone opens this check.
+   - If both AGENTS.md and a legacy CLAUDE.md exist, the config file is the one the resolver picks
+     (CLAUDE.md on Claude Code / Cursor, AGENTS.md on Codex CLI / Pi; never both, see
+     skills/_shared/instruction-file-resolution.md).
+   - If only a non-empty legacy CLAUDE.md exists, it is the config file (gate stays open; migration hint
+     `git mv CLAUDE.md AGENTS.md`).
+   - If neither file exists → GATE_CLOSED (reason: no-claude-md)
+   - If the resolved file is zero-length (empty) → GATE_CLOSED (reason: no-claude-md)
 
 2. Grep the config file for the exact string "## Session Config".
    - If the section heading is absent → GATE_CLOSED (reason: no-session-config)
@@ -44,14 +49,22 @@ All three pass → GATE_OPEN. Return silently. No output, no logging.
 ```bash
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 
-# Detect config file by platform
-if [[ -f "$REPO_ROOT/AGENTS.md" && ( "${SO_PLATFORM:-}" == "codex" || "${SO_PLATFORM:-}" == "pi" ) ]]; then
-  CONFIG_FILE="$REPO_ROOT/AGENTS.md"
+# Detect config file. AGENTS.md is canonical on every platform; CLAUDE.md is a legacy fallback.
+# Both present: Claude Code / Cursor read CLAUDE.md (Claude Code loads only CLAUDE.md then),
+# Codex CLI / Pi read AGENTS.md. Never both.
+if [[ -s "$REPO_ROOT/AGENTS.md" && -s "$REPO_ROOT/CLAUDE.md" ]]; then
+  if [[ "${SO_PLATFORM:-}" == "codex" || "${SO_PLATFORM:-}" == "pi" ]]; then
+    CONFIG_FILE="$REPO_ROOT/AGENTS.md"
+  else
+    CONFIG_FILE="$REPO_ROOT/CLAUDE.md"
+  fi
+elif [[ -s "$REPO_ROOT/CLAUDE.md" && ! -s "$REPO_ROOT/AGENTS.md" ]]; then
+  CONFIG_FILE="$REPO_ROOT/CLAUDE.md"   # legacy repo: hint `git mv CLAUDE.md AGENTS.md`
 else
-  CONFIG_FILE="$REPO_ROOT/CLAUDE.md"
+  CONFIG_FILE="$REPO_ROOT/AGENTS.md"
 fi
 
-# Check 1: config file exists and non-empty
+# Check 1: config file exists and non-empty (a non-empty AGENTS.md alone passes)
 if [[ ! -s "$CONFIG_FILE" ]]; then
   GATE_STATUS="CLOSED"; GATE_REASON="no-claude-md"
 # Check 2: Session Config section present
@@ -93,7 +106,7 @@ source: projects-baseline | plugin-template | claude-init
 | `tier` | yes | Bootstrap intensity used: `fast`, `standard`, or `deep`. |
 | `archetype` | yes | Template archetype applied. `null` for Fast tier (no stack). |
 | `timestamp` | yes | ISO 8601 UTC timestamp of when bootstrap ran. |
-| `source` | yes | How CLAUDE.md was generated: `projects-baseline` (private path), `plugin-template` (public path, Codex/Cursor), or `claude-init` (public path, Claude Code). |
+| `source` | yes | How the instruction file (`AGENTS.md`) was generated: `projects-baseline` (private path), `plugin-template` (public path, Codex/Cursor/Pi), or `claude-init` (public path, Claude Code; the generated `CLAUDE.md` is renamed to `AGENTS.md`). |
 
 **Why a dedicated lock file, not STATE.md:** STATE.md is session-ephemeral and reset between sessions. The bootstrap marker is a one-time, permanent repository property. `bootstrap.lock` is committed to git and persists across all sessions and users.
 
@@ -101,7 +114,7 @@ source: projects-baseline | plugin-template | claude-init
 
 A repo that has already been bootstrapped passes the gate on every subsequent invocation with zero overhead. The gate check reads three files and performs two grep operations — negligible cost.
 
-`/bootstrap --retroactive` exists for repos that predate the gate (have `CLAUDE.md` + Session Config but no `bootstrap.lock`). It writes the lock without re-scaffolding. Documented in `skills/bootstrap/SKILL.md`.
+`/bootstrap --retroactive` exists for repos that predate the gate (have `AGENTS.md`, or a legacy `CLAUDE.md`, + Session Config but no `bootstrap.lock`). It writes the lock without re-scaffolding. Documented in `skills/bootstrap/SKILL.md`.
 
 ## Auto-Skill Dispatch (opt-in, default: off)
 

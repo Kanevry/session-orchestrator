@@ -76,7 +76,7 @@ for _source in "${CLAUDE_PLUGIN_ROOT}/skills/bootstrap/templates/agents/"*.md; d
 done
 ```
 
-This scaffolds 3 opinionated agents (`project-discovery`, `project-code-review`, `project-quality-gate`) following CLAUDE.md Agent Authoring Rules. Consumer repos should edit descriptions/bodies to match project specifics — but keep the frontmatter structure intact (validated by `agent-frontmatter-invalid` probe).
+This scaffolds 3 opinionated agents (`project-discovery`, `project-code-review`, `project-quality-gate`) following the Agent Authoring Rules of the repo's instruction file. Consumer repos should edit descriptions/bodies to match project specifics — but keep the frontmatter structure intact (validated by `agent-frontmatter-invalid` probe).
 
 **Idempotency:** Existing files under `.claude/agents/` are not overwritten — skip any file that already exists.
 
@@ -92,7 +92,7 @@ If this repo shows product-repo signals (framework dep + personas/content dir + 
 node --input-type=module -e "
 import { detectProductRepo, hasVaultConfig } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/product-repo-detect.mjs';
 const result = detectProductRepo({ repoRoot: process.cwd() });
-const already = hasVaultConfig('$REPO_ROOT/CLAUDE.md') || hasVaultConfig('$REPO_ROOT/AGENTS.md');
+const already = hasVaultConfig('$REPO_ROOT/AGENTS.md') || hasVaultConfig('$REPO_ROOT/CLAUDE.md');
 if (!result.isProductRepo || already) process.exit(0);
 process.stdout.write(JSON.stringify(result, null, 2));
 process.exit(10);  // signal: prompt user
@@ -105,7 +105,7 @@ Under `--no-interview`: skip this block and note `vault registration skipped (--
 
 > Repo appears to carry product data (framework: \<detected>, signals: \<list>). Create vault registration in Session Config? [Y/n]
 
-**On Y (default):** Append the following block to the `## Session Config` section of CLAUDE.md:
+**On Y (default):** Append the following block to the `## Session Config` section of AGENTS.md (legacy repo: its `CLAUDE.md`):
 
 ```yaml
 vault:
@@ -124,7 +124,7 @@ vault:
 | ExampleLeadGen | Next.js | stripe, posthog | `product-domain: lead-gen` |
 | ExamplePortfolio | Nuxt | postgres, sentry | `product-domain: portfolio` |
 
-**Idempotent.** If CLAUDE.md already has a `vault:` key inside Session Config, the prompt is skipped.
+**Idempotent.** If the instruction file already has a `vault:` key inside Session Config, the prompt is skipped.
 
 ---
 
@@ -413,7 +413,7 @@ The patterns also cover runtime state and per-run artifacts that a `git add -A` 
 | `.orchestrator/wave-dispatch-scopes.*`, `.orchestrator/.wave-dispatch-scopes.*` | the dispatch-scope ledger and its lock (`hooks/pre-task-scope-disjoint.mjs`) |
 | `.orchestrator/wave-transcript-tail.lock*`, `.orchestrator/.wave-transcript-tail.lock.*` | the wave-transcript-tail singleton |
 | `.orchestrator/metrics/proposals-write.lock*`, `.orchestrator/metrics/.proposals-write.lock.*` | the memory-proposals store lock |
-| `.orchestrator/staging-fence/` | the staging-fence commit mutex and intent log |
+| `.orchestrator/staging-fence/` | legacy mutex and intent files from before #2480 |
 | `.orchestrator/tmp/` | machine-local scratch: lock-reaper archives of reaped session locks (`tmp/reaped-locks/`, carrying host name, pid and session ids), worktree metadata (`tmp/worktree-meta/`), the orphan-reaper throttle marker (`tmp/reaper-last-scan`) |
 | `.orchestrator/metrics/*.jsonl.bak.*` | the legacy evolve backup `learnings.jsonl.bak.evolve-<ts>`, a full store copy still on disk in older repos (`scripts/lib/learnings/io.mjs`) |
 | `.orchestrator/metrics/*.jsonl.[0-9]*`, `.orchestrator/metrics/*.jsonl.archive-*`, `.orchestrator/metrics/_archive/` | rotated ledger history of the events log (`scripts/lib/events.mjs`): the legacy numbered `events.jsonl.<n>` slots, older `*.jsonl.archive-*` copies and the `_archive/` directory of rotated `events-<first>_<last>.jsonl` files (`scripts/lib/events-schema.mjs`) |

@@ -83,7 +83,7 @@
 <link rel="preload" as="font" type="font/woff2" href="/fonts/space-grotesk-latin.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/source-sans-3-var.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/ibm-plex-mono-400.woff2" crossorigin>
-<link rel="stylesheet" href="/assets/site.css?v=20261118">
+<link rel="stylesheet" href="/assets/site.css?v=20261214">
 <link rel="stylesheet" href="/assets/commands.css?v=20261113">
 </head>
 <body class="guide-page commands-page">
@@ -91,11 +91,10 @@
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.23.0</span></span></a>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.24.0</span></span></a>
     <nav class="nav" aria-label="Main">
       <a href="/guide#how-it-works">How it works</a>
       <a href="/commands" aria-current="page">Commands</a>
-      <a href="/#install">Install</a>
       <a href="/guide">Guide</a>
       <a href="/lead">Lead</a>
       <a href="https://github.com/Kanevry/session-orchestrator">GitHub</a>
@@ -104,11 +103,12 @@
     <details class="nav-menu"><summary>Menu</summary><nav class="nav" aria-label="Mobile navigation">
       <a href="/guide#how-it-works">How it works</a>
       <a href="/commands" aria-current="page">Commands</a>
-      <a href="/#install">Install</a>
       <a href="/guide">Guide</a>
       <a href="/lead">Lead</a>
       <a href="https://github.com/Kanevry/session-orchestrator">GitHub</a>
+      <a class="menu-de" href="/de/commands" lang="de" hreflang="de">Deutsch</a>
     </nav></details>
+    <a class="top-install" href="/#install">Install</a>
   </div>
 </header>
 
@@ -203,7 +203,7 @@
       <dt>You get</dt><dd>It reads your repository (git state, issues, CI, environment) and proposes what to work on. Nothing changes until you agree.</dd>
       <dt>Modes</dt><dd><ul class="modes"><li><code>housekeeping</code> tidy up and maintain</li><li><code>feature</code> build one clear feature (best for a first session)</li><li><code>deep</code> big or unclear change: look first, then build (the default)</li><li><code>ultradeep</code> an optional, longer profile of deep for a named research question; not a fourth type</li></ul></dd>
       <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session [housekeeping|feature|deep|ultradeep] [task]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:session deep</code></dd><dt>Cursor</dt><dd><code>/session deep</code></dd><dt>Pi</dt><dd><code>/session</code></dd></dl></dd>
-      <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="asks">asks you first</span> <span class="touch-note">only session state (STATE.md, session lock); code waits for /go</span></dd>
+      <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="asks">asks you first</span> <span class="touch-note">only its session notes (STATE.md, a plain file in your repo) and a lock so two sessions do not collide; code waits for /go</span></dd>
       <dt>Needs</dt><dd>/bootstrap done. With no session history, a bare /session first asks you for task and mode.</dd>
       <dt>Then</dt><dd>Agree to the plan with <code>/go</code>.</dd>
       </dl>
@@ -213,10 +213,10 @@
       <h3><a class="cmd-name" href="#go"><code>/go</code></a> <span class="start-badge">Start here</span></h3>
       <dl class="cmd-facts">
       <dt>When</dt><dd>You read the session plan and agree with it.</dd>
-      <dt>You get</dt><dd>The agreed work, done in rounds (waves). Each round is checked with your tests, and you get a progress summary.</dd>
+      <dt>You get</dt><dd>The agreed work, done in rounds. Each round is checked with your tests, and you get a progress summary.</dd>
       <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/go [instructions]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:go</code></dd><dt>Cursor</dt><dd><code>/go</code></dd><dt>Pi</dt><dd><code>/go</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="touch-note">edits code per the plan; with no plan it does nothing</span></dd>
-      <dt>Needs</dt><dd>A plan from /session in this conversation, or this session's own paused STATE.md.</dd>
+      <dt>Needs</dt><dd>A plan from /session in this conversation, or the notes this session left when it paused (STATE.md).</dd>
       <dt>Then</dt><dd>Run <code>/close</code> when the rounds are done.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/go/SKILL.md">Source: skills/go/SKILL.md</a></p>
@@ -227,7 +227,7 @@
       <dt>When</dt><dd>The work of this session is done and you want to wrap it up.</dd>
       <dt>You get</dt><dd>The full check, a clean commit, issues for what is left, and a session summary.</dd>
       <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/close</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:close</code></dd><dt>Cursor</dt><dd><code>/close</code></dd><dt>Pi</dt><dd><code>/close</code></dd></dl></dd>
-      <dt>Touches</dt><dd><span class="touch touch-commits">Commits</span> <span class="touch-note">also opens issues and pushes if configured; refuses when STATE.md belongs to another session</span></dd>
+      <dt>Touches</dt><dd><span class="touch touch-commits">Commits</span> <span class="touch-note">also opens issues and pushes if configured; refuses when another session is working in the same repo</span></dd>
       <dt>Needs</dt><dd>An active session of your own. Arguments are ignored.</dd>
       <dt>Then</dt><dd>Start the next session with <code>/session</code>.</dd>
       </dl>
@@ -368,7 +368,7 @@
       <h3><a class="cmd-name" href="#autopilot"><code>/autopilot</code></a></h3>
       <dl class="cmd-facts">
       <dt>When</dt><dd>You want several full sessions to run on their own while you are away.</dd>
-      <dt>You get</dt><dd>Repeated start, plan, build and close loops. 10 kill-switches stop it; every run is logged in autopilot.jsonl.</dd>
+      <dt>You get</dt><dd>Repeated start, plan, build and close loops. 10 built-in stop conditions can end it; every run is logged in autopilot.jsonl.</dd>
       <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/autopilot [--headless] [--max-sessions=N] [--max-hours=H] [--dry-run]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:autopilot</code></dd><dt>Cursor</dt><dd><code>/autopilot</code></dd><dt>Pi</dt><dd><code>/autopilot</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-commits">Commits</span> <span class="touch-note">edits and commits like /go and /close; --dry-run does not execute</span></dd>
       <dt>Needs</dt><dd>Start it at the top level, never inside a running session. --headless needs <code>claude -p</code> login.</dd>
@@ -632,7 +632,7 @@ expires-at: 2027-01-12</code></pre></li>
       <h3><a class="cmd-name" href="#portfolio"><code>/portfolio</code></a> <span class="start-badge start-badge--maint">For maintainers</span></h3>
       <dl class="cmd-facts">
       <dt>When</dt><dd>You run many repos and want one overview of their issues, MRs and staleness.</dd>
-      <dt>You get</dt><dd>One dashboard file in your vault: 01-projects/_PORTFOLIO.md.</dd>
+      <dt>You get</dt><dd>One dashboard file in your notes folder (the vault set in your Session Config): 01-projects/_PORTFOLIO.md.</dd>
       <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/portfolio [--dry-run] [--repo &lt;name&gt;]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:portfolio</code></dd><dt>Cursor</dt><dd><code>/portfolio</code></dd><dt>Pi</dt><dd><code>/portfolio</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="touch-note">writes the dashboard; --dry-run prints the diff only</span></dd>
       <dt>Needs</dt><dd><code>gitlab-portfolio.enabled: true</code> and a vault folder in your Session Config; glab or gh logged in.</dd>
@@ -698,7 +698,7 @@ expires-at: 2027-01-12</code></pre></li>
     <article class="cmd-card" id="tmux-layout" data-command="tmux-layout">
       <h3><a class="cmd-name" href="#tmux-layout"><code>/tmux-layout</code></a></h3>
       <dl class="cmd-facts">
-      <dt>When</dt><dd>During a long session you want STATE.md, CI and events visible side by side.</dd>
+      <dt>When</dt><dd>During a long session you want the session notes (STATE.md), CI and events visible side by side.</dd>
       <dt>You get</dt><dd>A tmux layout with 4 panes to watch. The chat stays in your terminal.</dd>
       <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/tmux-layout [--layout debug]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:tmux-layout</code></dd><dt>Cursor</dt><dd><code>/tmux-layout</code></dd><dt>Pi</dt><dd><code>/tmux-layout</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-read">Reads only</span> <span class="touch-note">opens panes for watching only</span></dd>
@@ -732,7 +732,7 @@ expires-at: 2027-01-12</code></pre></li>
     </details>
     <details class="bg-detail">
       <summary>14 agent roles</summary>
-      <p>The agents a wave sends out: each role does one kind of work, such as writing code, writing tests or reviewing.</p>
+      <p>The agents a round sends out: each role does one kind of work, such as writing code, writing tests or reviewing.</p>
       <ul class="chips"><li><code>analyst</code></li><li><code>architect-reviewer</code></li><li><code>code-implementer</code></li><li><code>db-specialist</code></li><li><code>dialectic-deriver</code></li><li><code>docs-writer</code></li><li><code>eval-judge</code></li><li><code>qa-strategist</code></li><li><code>security-reviewer</code></li><li><code>session-reviewer</code></li><li><code>skill-applied-judge</code></li><li><code>test-writer</code></li><li><code>ui-developer</code></li><li><code>ux-evaluator</code></li></ul>
     </details>
     <details class="bg-detail">
@@ -771,6 +771,7 @@ expires-at: 2027-01-12</code></pre></li>
         <ul class="stack">
           <li><a href="/impressum">Imprint</a></li>
           <li><a href="/datenschutz">Privacy</a></li>
+          <li><a href="/trust">Trust</a></li>
         </ul>
       </div>
     </div>

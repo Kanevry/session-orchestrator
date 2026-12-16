@@ -336,38 +336,50 @@ export function resolvePluginRoot(callerUrl) {
 // ---------------------------------------------------------------------------
 
 /**
- * Resolve the canonical project-instruction file at the given repo root.
+ * Resolve the project-instruction file at the given repo root.
  *
- * `CLAUDE.md` (Claude Code / Cursor IDE) and `AGENTS.md` (Codex CLI) are
- * transparent aliases. Precedence:
+ * `AGENTS.md` alone is canonical on every platform; `CLAUDE.md` alone is
+ * read as well. When BOTH exist, the reader picks ONE — Claude Code loads
+ * only `CLAUDE.md` then, Codex CLI / Pi read `AGENTS.md` (#2387). Default
+ * precedence (unchanged for existing callers):
  *
  *   1. `<repoRoot>/CLAUDE.md` exists and is non-empty → kind: 'claude'
  *   2. `<repoRoot>/AGENTS.md` exists and is non-empty → kind: 'agents'
  *   3. otherwise → null (caller decides what to do)
  *
- * Never merge both. Never read both. Pick one.
+ * `opts.prefer: 'agents'` swaps 1 and 2 (Codex / Pi readers). The fallback
+ * to the other file happens only when the preferred one is missing or empty,
+ * never because it lacks a Session Config.
  *
- * SSOT for the alias rule: `skills/_shared/instruction-file-resolution.md`.
+ * Never merge both. Never read both. Pick one — and report the other in
+ * `other` (absolute path of the non-empty file NOT picked, else null), so a
+ * caller can warn that a second instruction file exists.
+ *
+ * SSOT for the resolution rule: `skills/_shared/instruction-file-resolution.md`.
  *
  * @param {string} [repoRoot] - absolute repo root (default: findProjectRoot())
- * @returns {{ path: string, kind: 'claude' | 'agents' } | null}
+ * @param {{ prefer?: 'claude' | 'agents' }} [opts]
+ * @returns {{ path: string, kind: 'claude' | 'agents', other: string | null } | null}
  */
-export function resolveInstructionFile(repoRoot) {
+export function resolveInstructionFile(repoRoot, opts = {}) {
   const root = repoRoot ?? findProjectRoot();
   if (!root) return null;
   const candidates = [
     { file: 'CLAUDE.md', kind: 'claude' },
     { file: 'AGENTS.md', kind: 'agents' },
   ];
+  if (opts.prefer === 'agents') candidates.reverse();
+  const present = [];
   for (const c of candidates) {
     const p = path.join(root, c.file);
     if (existsSync(p)) {
       try {
-        if (statSync(p).size > 0) return { path: p, kind: c.kind };
+        if (statSync(p).size > 0) present.push({ path: p, kind: c.kind });
       } catch {
         // stat failure (race, permissions) — skip this candidate, try next
       }
     }
   }
-  return null;
+  if (present.length === 0) return null;
+  return { path: present[0].path, kind: present[0].kind, other: present[1]?.path ?? null };
 }

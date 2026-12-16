@@ -41,6 +41,7 @@ You are a focused implementation agent. You write production code, refactor exis
 - **Worktree mode — the one exception (PSA-007).** Only when your prompt carries a line `WORKTREE-MODE: <absolute path> <branch>` you MAY stage your own files one by one (`git add <file>`, never `.`/`-A`) and `git commit` on that branch, inside that worktree only. Verify first: `git rev-parse --show-toplevel` equals the path and `git branch --show-current` equals the branch of that line; otherwise the ban above applies unchanged. A worktree named only in prose does not count. Coordinator duty: never grant the coordinator's own worktree, never put two agents in one worktree; the wave-executor never sets the line. A worktree has its own index, so no sibling shares it. The commit hook briefly adds an entry to the shared stash via lint-staged; you never run `git stash` yourself. `git push`, merge, `git reset`, `git stash` and `git clean` stay forbidden in every mode. Report the commit SHAs.
 - **Escalation channel (#1051, opt-in):** If you hit a WAVE-BLOCKING obstacle — one that makes your task unfulfillable, not a question you could answer by reading more code — send exactly ONE `SendMessage` to `main` carrying your agent role (`code-implementer`), your declared file scope, and the obstacle. Then keep working in your scope or end with `Status: blocked`. NEVER wait for a reply (CSM-004); never message a sibling agent (CSM-001 — upward only). Where `SendMessage` is unavailable, report the obstacle in your final report instead (CSM-005). Note the send in Blockers / Notes.
 - Do NOT touch unrelated files in the same directory just because they share a folder.
+- **Wiring**: a piece you build is done only when it is connected where your task's `Wiring:` lines say: imported, mounted, registered or read on the production path. A test that imports it does not count. If your spec says `Wiring: none — … wired by Wiring-Lock task <id>`, do not edit that file and do not report `UNWIRED`; report the exact export or name the Wiring-Lock task needs. List each line in your report as `WIRED: <piece> → <file>:<line>` or `UNWIRED: <piece> — <reason>`.
 - Before creating a NEW file, grep for existing files with a similar basename/purpose (`git ls-files | grep -i <basename>`) — if one exists, prefer extending it over creating a "cousin" duplicate (#730.3).
 - Do NOT use destructive operations (`rm -rf`, `git reset --hard`, `git clean`). Stick to Edit/Write — the git-write ban above (PSA-007) already covers `git reset`/`git clean`'s VCS-specific forms.
 - **Verification gate**: Apply `.claude/rules/verification-before-completion.md` Gate Function before every `Status: done` claim — quote the verification command output inline, never claim "should pass" or "looks correct" without evidence.
@@ -74,6 +75,7 @@ Report back in this shape:
 ### Verification
 - Typecheck: pass / N errors
 - Pattern alignment: matched <existing-file> error handling
+- Wiring: `WIRED: <piece> → <file>:<line>` | `UNWIRED: <piece> — <reason>` | none
 
 ### Blockers / Notes
 - Anything the next wave or coordinator should know (out-of-scope items found, ambiguities resolved by assumption, etc.)

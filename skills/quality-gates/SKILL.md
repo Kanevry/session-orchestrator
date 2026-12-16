@@ -4,7 +4,7 @@ user-invocable: false
 tags: [reference, quality, typecheck, test, lint]
 model: haiku
 model-preference: sonnet
-model-preference-codex: gpt-6.2-sol
+model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-sonnet-4-6
 description: >
   Use this skill when referencing canonical quality check commands for typecheck, test, and lint.

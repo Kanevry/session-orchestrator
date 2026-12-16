@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-11-29T04:08:51.968Z",
-  "head": "3fd28f735eea39412e87d6fa4905295a16d91eff",
+  "generated_at": "2026-12-15T07:05:45.540Z",
+  "head": "b410c86eb9f05532584a2ec55ef528878c3dbf19",
   "entries": [
     {
       "file": "hooks/_lib/atomic-json.mjs",
@@ -17,8 +17,7 @@
         "enforce-commands.mjs",
         "loop-guard.mjs",
         "pre-bash-destructive-guard.mjs",
-        "pre-bash-memory-propose-audit.mjs",
-        "pre-bash-staging-fence.mjs"
+        "pre-bash-memory-propose-audit.mjs"
       ]
     },
     {
@@ -2341,12 +2340,6 @@
         "on-session-end.mjs",
         "on-session-start.mjs",
         "skill-invocation-telemetry.mjs"
-      ]
-    },
-    {
-      "file": "scripts/lib/wave-context.mjs",
-      "reachable_from": [
-        "pre-bash-staging-fence.mjs"
       ]
     },
     {

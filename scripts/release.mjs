@@ -30,18 +30,25 @@
 //                         route vs. the January-2027 token sunset (#1906;
 //                         SO_RELEASE_NOW overrides the clock of that row only), CI green
 //                         on HEAD, leakage gate over retained archive filenames and contents.
-//   --publish             Runs --check first, then STAGES the checked archive
-//                         with `npm stage publish` via temp userconfig
-//                         (NPM_TOKEN from .env.local; ADR-0018 route C, owner
-//                         decision queue #7906). The staged version is not
-//                         public until the owner approves it with 2FA on
-//                         npmjs.com; the script writes the publish proof,
+//   --publish             ADR-0018 route B, the default since 2026-12-14 (#1923;
+//                         5.23.0 was its first real run): no local npm publish.
+//                         Writes the proof, tags and pushes (the GitHub tag push
+//                         triggers .github/workflows/publish.yml), then waits for
+//                         the registry receipt (provenance + per-file content)
+//                         and the workflow's public npm install check.
+//                         `--trusted` is accepted as a no-op alias.
+//   --publish --stage     ADR-0018 route C (owner decision queue #7906): STAGES
+//                         the checked archive with `npm stage publish` via temp
+//                         userconfig (NPM_TOKEN from .env.local). The staged
+//                         version is not public until the owner approves it with
+//                         2FA on npmjs.com; the script writes the publish proof,
 //                         prints the approval step and stops. The tail is then
 //                         `--resume-tail --target X.Y.Z`, which refuses until the
 //                         registry serves the approved version.
 //   --publish --direct    The pre-ADR-0018 route: `npm publish` with a
 //                         Bypass-2FA token, receipt and tail in one run. npm
-//                         ends it in January 2027 (`publish-route` row). A
+//                         ends it with the token route on 2027-01-01
+//                         (`publish-route` row). A
 //                         target-confirmed npm receipt is the irreversible
 //                         boundary: before it, failure aborts normally; after it,
 //                         never rerun --publish. The tail tags AFTER receipt
@@ -56,11 +63,6 @@
 //                         site phases and returns reconciliation guidance.
 //                         After the receipt it writes the publish proof
 //                         .orchestrator/runtime/release-<target>.json (#1537).
-//   --publish --trusted   ADR-0018 route B (#1906): no local npm publish. Writes the
-//                         proof, tags and pushes (the GitHub tag push triggers
-//                         .github/workflows/publish.yml), then waits for the
-//                         registry receipt (provenance + per-file content)
-//                         and the workflow's public npm install check.
 //   --reconcile           Read-only resume after an accepted upload: from the
 //                         proof, verify the exact version is served as latest
 //                         with the checked integrity, then that a consumer
@@ -78,7 +80,7 @@
 // USAGE:
 //   node scripts/release.mjs --check [--json] [--skip-ci]
 //   node scripts/release.mjs --set-version 3.19.0
-//   node scripts/release.mjs --publish [--json]
+//   node scripts/release.mjs --publish [--stage | --direct] [--json]
 //   node scripts/release.mjs --reconcile [--target X.Y.Z] [--json]
 //   node scripts/release.mjs --resume-tail --target X.Y.Z [--json]
 //
@@ -92,7 +94,7 @@
 //      OR a published trusted release with a non-successful install check
 //   2  system/usage error before the npm receipt (git/npm spawn failure,
 //      missing NPM_TOKEN, unknown flag, --skip-ci combined with --publish)
-//   3  published, install job not measured (--publish --trusted, --reconcile
+//   3  published, install job not measured (--publish route B, --reconcile
 //      on a trusted proof) — look at the Actions URL; never rerun --publish
 //
 // FAIL-CLOSED IS THE HOUSE RULE (the defect class this file kept re-growing):
@@ -1138,7 +1140,7 @@ export function evaluateGithubMirrorPreflight(repoRoot, head) {
 
 /** Steps that run the test suite; a receipt without one proves only validate-plugin. */
 const SNAPSHOT_SUITE_STEPS = ['test', 'remote-gate'];
-const SNAPSHOT_PROBE_REMEDY = 'run: node scripts/snapshot-probe.mjs --local (--host <alias> only without an include policy)';
+const SNAPSHOT_PROBE_REMEDY = 'run: node scripts/snapshot-probe.mjs --host <alias> (or --local)';
 
 /**
  * Verdict of the `snapshot-probe` preflight row (#1712). Release 5.13.0 found
@@ -1259,7 +1261,8 @@ export function matchAbbreviatedNpmToken(fullToken, abbreviated) {
  * token's NAME. Fail-closed: anything it cannot confirm is red.
  *
  * `mode` is the publish route (ADR-0018): under `stage` (`npm stage publish`,
- * the default of `--publish` since queue #7906) the bypass flag is not needed,
+ * the explicit `--publish --stage` since #1923; the default of `--publish`
+ * from queue #7906 until 2026-12-14) the bypass flag is not needed,
  * because the 2FA happens at the owner's approval; write permission, scope,
  * expiry and revocation are judged the same. The parameter defaults to
  * `direct` so the historical judgement stays the one a caller gets without
@@ -1613,13 +1616,13 @@ export function describeTrustedPublisherEvidence(view) {
  * sunset and names it in the detail; from {@link TOKEN_ROUTE_SUNSET} on it is
  * red with the remedy.
  *
- * Under `mode: 'stage'` (ADR-0018 route C, the default of `--publish`) the
- * token route has no sunset: npm keeps `npm stage publish` for granular tokens
- * after January 2027, and the 2FA moves to the owner's approval. The row then
- * stays green and names route B (trusted publishing, due 2026-12-15) as the
- * planned successor.
+ * Under `mode: 'stage'` (ADR-0018 route C, the explicit `--publish --stage`)
+ * the token route has no sunset: npm keeps `npm stage publish` for granular
+ * tokens after January 2027, and the 2FA moves to the owner's approval. The
+ * row then stays green and names route B (trusted publishing, the default of
+ * `--publish` since 2026-12-14) as the default route.
  *
- * Under `mode: 'trusted'` (ADR-0018 route B, `--publish --trusted`) no token is
+ * Under `mode: 'trusted'` (ADR-0018 route B, the default `--publish`) no token is
  * involved: the row is green only when the workflow is armed
  * ({@link evaluateTrustedWorkflow}) AND the mirror mode is known and not `none`.
  * The trusted-publisher `evidence` is named in the detail but never decides.
@@ -1665,7 +1668,7 @@ function evaluateTokenRouteRow({ tokenPresent, trustedPublishing, now, mode = 'd
     return {
       ok: true,
       route,
-      detail: 'trusted-publishing — .github/workflows/publish.yml; route B runs with --publish --trusted (no NPM_TOKEN in .env.local, so the default --publish cannot stage)',
+      detail: 'trusted-publishing — .github/workflows/publish.yml; route B is the default --publish (no NPM_TOKEN in .env.local, so --stage cannot stage)',
     };
   }
   const also = trustedPublishing ? '; a trusted-publishing workflow is also present' : '';
@@ -1673,7 +1676,7 @@ function evaluateTokenRouteRow({ tokenPresent, trustedPublishing, now, mode = 'd
     return {
       ok: true,
       route,
-      detail: `token (stage) — npm stage publish keeps working after January 2027; the owner approves each release on npmjs.com (ADR-0018 route C); trusted publishing (route B) is due by 2026-12-15 (#1906)${also}`,
+      detail: `token (stage, --stage) — npm stage publish keeps working after January 2027; the owner approves each release on npmjs.com (ADR-0018 route C); trusted publishing (route B) is the default --publish since 2026-12-14 (#1923)${also}`,
     };
   }
   if (now.getTime() >= new Date(TOKEN_ROUTE_SUNSET).getTime()) {
@@ -1688,6 +1691,212 @@ function evaluateTokenRouteRow({ tokenPresent, trustedPublishing, now, mode = 'd
     route,
     detail: `token — npm ends this route in January 2027; switch to trusted publishing before then (#1906)${also}`,
   };
+}
+
+/** glab queries of the `release-followups` row: one label, two title phrases (#1923). */
+export const RELEASE_FOLLOWUP_QUERIES = [
+  ['issue', 'list', '--label', 'area:release', '--output', 'json', '--per-page', '100'],
+  ['issue', 'list', '--search', 'next release', '--in', 'title', '--output', 'json', '--per-page', '100'],
+  ['issue', 'list', '--search', 'nächsten Release', '--in', 'title', '--output', 'json', '--per-page', '100'],
+];
+
+const RELEASE_FOLLOWUP_TITLE = /next release|nächsten release/i;
+
+/**
+ * Verdict of the advisory `release-followups` preflight row (#1923): open issues
+ * labelled `area:release` plus open issues whose title names the next release.
+ * Pure over one `{status, stdout, stderr}` (or `{error}`) per entry of
+ * {@link RELEASE_FOLLOWUP_QUERIES}, in that order.
+ *
+ * Three states, never conflated: `listed` (N issues), `none` (every query read
+ * and empty), `not-measurable` (any query failed, timed out or returned no JSON
+ * array). `not-measurable` never reads as zero — the house rule above applies
+ * to the DETAIL. Deliberate exception to fail-closed for `ok`: the row is
+ * always `ok: true`, because a follow-up list is a reminder for the operator,
+ * not a release defect, and glab being absent or unauthenticated on this host
+ * must not block a publish. Ceiling: a full 100-item page is reported as
+ * "at least N"; revisit if the area:release label ever carries that many.
+ *
+ * @param {Array<{status?: number|null, stdout?: string, stderr?: string, error?: string}>} results
+ * @returns {{ok: true, state: 'listed'|'none'|'not-measurable', count: number|null, detail: string}}
+ */
+export function evaluateReleaseFollowupsRow(results) {
+  const notMeasurable = (why) => ({ ok: true, state: 'not-measurable', count: null, detail: `not measurable — ${why} (advisory; this is not "none open")` });
+  if (!Array.isArray(results) || results.length !== RELEASE_FOLLOWUP_QUERIES.length) return notMeasurable('glab queries not run');
+  const byIid = new Map();
+  let truncated = false;
+  for (const [i, res] of results.entries()) {
+    if (res?.error) return notMeasurable(`glab: ${String(res.error).slice(0, 160)}`);
+    if (res?.status !== 0) return notMeasurable(`glab exit ${res?.status ?? 'unknown'}: ${String(res?.stderr || '').trim().slice(0, 160)}`);
+    let list;
+    try {
+      list = JSON.parse(res.stdout || '');
+    } catch {
+      return notMeasurable('glab output is not JSON');
+    }
+    if (!Array.isArray(list)) return notMeasurable('glab output is not a JSON array');
+    if (list.length >= 100) truncated = true;
+    for (const issue of list) {
+      if (!Number.isInteger(issue?.iid)) return notMeasurable('glab issue without a numeric iid');
+      if (issue.state && issue.state !== 'opened') continue;
+      // `--search` is GitLab full-text, not a substring match: keep only titles
+      // that really name the next release. The label query needs no filter.
+      if (i > 0 && !RELEASE_FOLLOWUP_TITLE.test(String(issue.title ?? ''))) continue;
+      byIid.set(issue.iid, String(issue.title ?? '').slice(0, 80));
+    }
+  }
+  if (byIid.size === 0) {
+    return { ok: true, state: 'none', count: 0, detail: 'none open (label area:release, title "next release"/"nächsten Release")' };
+  }
+  const items = [...byIid.entries()].sort((a, b) => a[0] - b[0]).map(([iid, title]) => `#${iid} ${title}`);
+  const n = `${truncated ? 'at least ' : ''}${byIid.size}`;
+  return { ok: true, state: 'listed', count: byIid.size, detail: `${n} open — ${items.join('; ')} (advisory)` };
+}
+
+/** glab deadline per `release-followups` query. */
+const RELEASE_FOLLOWUP_TIMEOUT_MS = 20_000;
+
+/**
+ * The `release-followups` preflight row: runs {@link RELEASE_FOLLOWUP_QUERIES}
+ * through glab (read-only) and judges them with {@link evaluateReleaseFollowupsRow}.
+ * A thrown spawn (glab missing, timeout) becomes `{error}`, so the row can never
+ * abort a preflight.
+ *
+ * @param {string} repoRoot
+ * @param {{runImpl?: typeof run}} [deps]
+ */
+export function releaseFollowupsRow(repoRoot, { runImpl = run } = {}) {
+  const results = [];
+  for (const args of RELEASE_FOLLOWUP_QUERIES) {
+    let res;
+    try {
+      res = runImpl('glab', args, { cwd: repoRoot, timeout: RELEASE_FOLLOWUP_TIMEOUT_MS });
+    } catch (err) {
+      res = { error: err?.message ?? String(err) };
+    }
+    results.push(res);
+    if (res?.error || res?.status !== 0) break;
+  }
+  if (results.length < RELEASE_FOLLOWUP_QUERIES.length) {
+    const last = results[results.length - 1];
+    return evaluateReleaseFollowupsRow([...results, ...Array(RELEASE_FOLLOWUP_QUERIES.length - results.length).fill(last)]);
+  }
+  return evaluateReleaseFollowupsRow(results);
+}
+
+/** Advisory states of the `security-advisories` row: reports nobody has answered yet (#2472). */
+export const SECURITY_ADVISORY_OPEN_STATES = ['triage', 'draft'];
+
+/** SECURITY.md promises a fix or mitigation plan within 7 days of a report. */
+const SECURITY_ADVISORY_OVERDUE_DAYS = 7;
+
+/** gh deadline per `security-advisories` query. */
+const SECURITY_ADVISORY_TIMEOUT_MS = 20_000;
+
+/**
+ * Verdict of the advisory `security-advisories` preflight row (#2472): the
+ * GitHub mirror's repository security advisories still in `triage` or `draft`
+ * and older than the 7 days SECURITY.md promises. Pure over one
+ * `{status, stdout, stderr}` (or `{error}`) per entry of
+ * {@link SECURITY_ADVISORY_OPEN_STATES}, in that order; age is measured from
+ * `created_at` against the injected `now`.
+ *
+ * Three states, never conflated: `overdue` (N advisories older than 7 days),
+ * `none` (every query read, nothing overdue), `not-measurable` (gh missing,
+ * unauthenticated, no access, timeout, non-JSON, unreadable record).
+ * `not-measurable` never reads as `none`. The row is always `ok: true`, even
+ * when overdue: a release that ships the very security fix must stay possible,
+ * so an overdue advisory is a loud reminder, never a release blocker.
+ * Ceiling: a full 100-item page is reported as "at least N".
+ *
+ * @param {Array<{status?: number|null, stdout?: string, stderr?: string, error?: string}>} results
+ * @param {{now?: Date}} [opts]
+ * @returns {{ok: true, state: 'overdue'|'none'|'not-measurable', count: number|null, detail: string}}
+ */
+export function evaluateSecurityAdvisoriesRow(results, { now = new Date() } = {}) {
+  const notMeasurable = (why) => ({ ok: true, state: 'not-measurable', count: null, detail: `not measurable — ${why} (advisory; this is not "none overdue")` });
+  if (!Array.isArray(results) || results.length !== SECURITY_ADVISORY_OPEN_STATES.length) return notMeasurable('gh queries not run');
+  const nowMs = now instanceof Date ? now.getTime() : Number.NaN;
+  if (!Number.isFinite(nowMs)) return notMeasurable('no valid clock');
+  const limitMs = SECURITY_ADVISORY_OVERDUE_DAYS * 86_400_000;
+  const overdue = new Map();
+  let fresh = 0;
+  let truncated = false;
+  for (const [i, res] of results.entries()) {
+    if (res?.error) return notMeasurable(`gh: ${String(res.error).slice(0, 160)}`);
+    if (res?.status !== 0) return notMeasurable(`gh exit ${res?.status ?? 'unknown'}: ${String(res?.stderr || '').trim().slice(0, 160)}`);
+    let list;
+    try {
+      list = JSON.parse(res.stdout || '');
+    } catch {
+      return notMeasurable('gh output is not JSON');
+    }
+    if (!Array.isArray(list)) return notMeasurable('gh output is not a JSON array');
+    if (list.length >= 100) truncated = true;
+    for (const adv of list) {
+      if (typeof adv?.ghsa_id !== 'string' || adv.ghsa_id === '') return notMeasurable('advisory without a ghsa_id');
+      // The query filters by state; a record of another state is not ours to judge.
+      if (adv.state && adv.state !== SECURITY_ADVISORY_OPEN_STATES[i]) continue;
+      const created = Date.parse(String(adv.created_at ?? ''));
+      if (!Number.isFinite(created)) return notMeasurable(`${adv.ghsa_id} has no readable created_at`);
+      const ageMs = nowMs - created;
+      if (ageMs > limitMs) {
+        overdue.set(adv.ghsa_id, { days: Math.floor(ageMs / 86_400_000), severity: adv.severity || 'unrated', state: SECURITY_ADVISORY_OPEN_STATES[i] });
+      } else {
+        fresh += 1;
+      }
+    }
+  }
+  const freshNote = fresh > 0 ? `; ${fresh} open within ${SECURITY_ADVISORY_OVERDUE_DAYS} days` : '';
+  if (overdue.size === 0) {
+    return { ok: true, state: 'none', count: 0, detail: `none overdue (triage/draft older than ${SECURITY_ADVISORY_OVERDUE_DAYS} days)${freshNote}` };
+  }
+  const items = [...overdue.entries()]
+    .sort((a, b) => b[1].days - a[1].days || a[0].localeCompare(b[0]))
+    .map(([id, a]) => `${id} ${a.severity} ${a.state} ${a.days}d`);
+  const n = `${truncated ? 'at least ' : ''}${overdue.size}`;
+  return {
+    ok: true,
+    state: 'overdue',
+    count: overdue.size,
+    detail: `${n} overdue — ${items.join('; ')} (SECURITY.md promises a fix or plan within ${SECURITY_ADVISORY_OVERDUE_DAYS} days; advisory, not a blocker)${freshNote}`,
+  };
+}
+
+/**
+ * The `security-advisories` preflight row: asks the GitHub mirror (resolved
+ * like every other github call here, `resolveRepoSpec({vcs:'github'})`) for its
+ * repository security advisories per {@link SECURITY_ADVISORY_OPEN_STATES}
+ * through `gh api` (read-only GET) and judges them with
+ * {@link evaluateSecurityAdvisoriesRow}. A thrown spawn becomes `{error}`, so the
+ * row can never abort a preflight.
+ *
+ * @param {string} repoRoot
+ * @param {{runImpl?: typeof run, repoSpec?: string|null, now?: Date}} [deps]
+ */
+export function securityAdvisoriesRow(repoRoot, { runImpl = run, repoSpec, now = new Date() } = {}) {
+  const spec = repoSpec === undefined ? resolveRepoSpec({ repoRoot, vcs: 'github' }) : repoSpec;
+  const mirror = /^(?:(?<host>[a-z0-9.-]+(?::[0-9]+)?)\/)?(?<owner>[a-z0-9][a-z0-9-]*)\/(?<name>[a-z0-9_.-]+)$/i.exec(spec ?? '')?.groups;
+  if (!mirror || mirror.name === '.' || mirror.name === '..') {
+    return evaluateSecurityAdvisoriesRow(SECURITY_ADVISORY_OPEN_STATES.map(() => ({ error: 'GitHub mirror could not be resolved' })), { now });
+  }
+  const hostArgs = mirror.host && mirror.host !== 'github.com' ? ['--hostname', mirror.host] : [];
+  const results = [];
+  for (const state of SECURITY_ADVISORY_OPEN_STATES) {
+    let res;
+    try {
+      res = runImpl('gh', ['api', ...hostArgs, `repos/${mirror.owner}/${mirror.name}/security-advisories?state=${state}&per_page=100`], {
+        cwd: repoRoot,
+        timeout: SECURITY_ADVISORY_TIMEOUT_MS,
+      });
+    } catch (err) {
+      res = { error: err?.message ?? String(err) };
+    }
+    results.push(res);
+    if (res?.error || res?.status !== 0) break;
+  }
+  const last = results[results.length - 1];
+  return evaluateSecurityAdvisoriesRow([...results, ...Array(SECURITY_ADVISORY_OPEN_STATES.length - results.length).fill(last)], { now });
 }
 
 /**
@@ -1839,8 +2048,20 @@ export function validateFlags(values) {
   if (values.trusted && values.direct) {
     return { ok: false, code: 2, message: '--trusted cannot be combined with --direct: they select different publish routes (ADR-0018 route B vs. the token route).' };
   }
+  // --stage selects ADR-0018 route C (#1923: route B is the default since
+  // 2026-12-14). Same refusals as --trusted, plus: it names one route, so it
+  // never sits beside another route switch.
+  if (values.stage && (values.reconcile || values['resume-tail'] || values['set-version'])) {
+    return { ok: false, code: 2, message: '--stage cannot be combined with --reconcile, --resume-tail or --set-version: they read the route from the proof or publish nothing.' };
+  }
+  if (values.stage && !values.publish && !values.check) {
+    return { ok: false, code: 2, message: '--stage is only valid with --publish or --check: it stages the archive for the owner\'s approval on npmjs.com (ADR-0018 route C), --check shows its preflight.' };
+  }
+  if (values.stage && (values.direct || values.trusted)) {
+    return { ok: false, code: 2, message: '--stage cannot be combined with --direct or --trusted: they select different publish routes (ADR-0018 route C vs. B vs. the token route).' };
+  }
   if (values.direct && !values.publish) {
-    return { ok: false, code: 2, message: '--direct is only valid with --publish: it selects the direct npm publish route instead of the staged one (ADR-0018).' };
+    return { ok: false, code: 2, message: '--direct is only valid with --publish: it selects the direct npm publish route (ends with the token route on 2027-01-01) instead of route B (ADR-0018).' };
   }
   return { ok: true };
 }
@@ -2166,9 +2387,9 @@ export async function evaluateCiPreflightRows(repoRoot, head, {
 }
 
 /** Detail of both npm token rows under `--trusted`: the route involves no token. */
-export const TRUSTED_TOKEN_ROW_DETAIL = 'not used under --trusted (no npm token involved)';
+export const TRUSTED_TOKEN_ROW_DETAIL = 'not used under route B (no npm token involved)';
 
-async function preflight(repoRoot, target, { skipCi = false, mode = 'stage' } = {}) {
+async function preflight(repoRoot, target, { skipCi = false, mode = 'trusted' } = {}) {
   const checks = [];
   const add = (name, ok, detail = '') => checks.push({ name, ok, detail });
 
@@ -2349,11 +2570,20 @@ async function preflight(repoRoot, target, { skipCi = false, mode = 'stage' } = 
   }
 
   // 5d. Which publish route is configured, judged against the token-route
-  // sunset (#1906) for the direct route; the staged route (ADR-0018 C, the
-  // default) has no sunset. Presence only — this reads no token value into a
+  // sunset (#1906) for the direct route; the staged route (ADR-0018 C, --stage)
+  // has no sunset, route B (the default since #1923) needs no token. Presence only — this reads no token value into a
   // detail.
   const route = publishRouteRow(repoRoot, resolveReleaseNow(), undefined, mode);
   add('publish-route', route.ok, route.detail);
+
+  // 5e. Open release follow-ups (#1923): advisory, always ok — see releaseFollowupsRow.
+  const followups = releaseFollowupsRow(repoRoot);
+  add('release-followups', followups.ok, followups.detail);
+
+  // 5f. Unanswered security reports on the GitHub mirror (#2472): advisory,
+  // always ok — a release carrying the fix must never be blocked by its report.
+  const advisories = securityAdvisoriesRow(repoRoot, { now: resolveReleaseNow() });
+  add('security-advisories', advisories.ok, advisories.detail);
 
   // 6/6b. CI green on HEAD, both platforms — judged for the commit actually
   // being released, never whichever HEAD the queried platform reports (see
@@ -2581,7 +2811,7 @@ export function buildReleaseProof({ target, artifact, commit, receiptAt }) {
 }
 
 /**
- * The proof of a route-B hand-off (`--publish --trusted`): every field of
+ * The proof of a route-B hand-off (the default `--publish`): every field of
  * {@link buildReleaseProof} (`sha256`/`integrity` of the LOCAL checked archive,
  * so {@link readReleaseProof} still validates it) plus `route`, the per-file
  * content digest the registry tarball must reproduce, and `handedOff`.
@@ -2719,7 +2949,7 @@ function trustedCommitVersion(git, sha) {
 
 /**
  * The proof after a CONFIRMED trusted receipt: `receiptAt` + `receipt` added,
- * every other field kept. Shared by `--publish --trusted` and `--resume-tail`
+ * every other field kept. Shared by the default `--publish` and `--resume-tail`
  * so both persist the same shape.
  *
  * @param {object} proof a route-B proof ({@link buildTrustedReleaseProof})
@@ -3018,7 +3248,7 @@ export async function reconcileTrustedRelease(repoRoot, target, deps = {}) {
 /**
  * Exit code of a reconcile result. Without `installState` (staged/direct, or a trusted receipt
  * that was not confirmed): 0 when ok, else 1. With a confirmed trusted receipt: install job
- * passed 0, measured failure 1, not measured 3 — the --publish --trusted meaning of exit 3.
+ * passed 0, measured failure 1, not measured 3 — the route B `--publish` meaning of exit 3.
  */
 function reconcileExitCode(result) {
   if (result.installState === undefined) return result.ok ? 0 : 1;
@@ -3280,21 +3510,25 @@ export function stagePublish(repoRoot, target, deps = {}) {
 }
 
 /**
- * Which route `--publish` takes (ADR-0018): `direct` only when the operator
- * says so, `stage` otherwise. Exported so a test can pin the default — the
- * review of !328 asked for a test that turns red when `--publish` silently
- * publishes directly again — and so main() cannot carry a second copy of the
- * rule. Ceiling: this pins the mode VALUE, not that main() dispatches
- * `stagePublish` for it; main() is not testable without a registry.
+ * Which route `--publish` takes (ADR-0018): route B (`trusted`) by default
+ * since 2026-12-14 (#1923 — 5.23.0 went out through it with provenance and a
+ * green install check); `stage` (route C) only with `--stage`, `direct` only
+ * with `--direct` (ends with the token route on 2027-01-01). `--trusted` is a
+ * no-op alias kept for old runbooks. Exported so a test can pin the default —
+ * the review of !328 asked for a test that turns red when `--publish` silently
+ * changes route — and so main() cannot carry a second copy of the rule.
+ * Ceiling: this pins the mode VALUE, not that main() dispatches the matching
+ * publish function; main() is not testable without a registry.
  *
- * `--trusted` selects route B; `validateFlags` refuses it beside `--direct`.
+ * `validateFlags` refuses any two route switches together.
  *
- * @param {{direct?: boolean, trusted?: boolean}} values
+ * @param {{direct?: boolean, trusted?: boolean, stage?: boolean}} values
  * @returns {'trusted'|'direct'|'stage'}
  */
 export function resolvePublishMode(values) {
-  if (values?.trusted === true) return 'trusted';
-  return values?.direct === true ? 'direct' : 'stage';
+  if (values?.stage === true) return 'stage';
+  if (values?.direct === true) return 'direct';
+  return 'trusted';
 }
 
 /**
@@ -4666,6 +4900,7 @@ async function main() {
       publish: { type: 'boolean', default: false },
       direct: { type: 'boolean', default: false },
       trusted: { type: 'boolean', default: false },
+      stage: { type: 'boolean', default: false },
       'skip-ci': { type: 'boolean', default: false },
       reconcile: { type: 'boolean', default: false },
       'resume-tail': { type: 'boolean', default: false },
@@ -4677,16 +4912,22 @@ async function main() {
   });
 
   if (values.help) {
-    console.log('Usage: node scripts/release.mjs [--set-version X.Y.Z | --check [--trusted] | --publish [--direct | --trusted] | --reconcile [--target X.Y.Z] | --resume-tail --target X.Y.Z] [--skip-ci] [--json]');
-    console.log('Release als ein Dispatch: surface sync, preflight checks, staged publish, owner approval, tag AFTER the registry serves it.');
-    console.log('  --publish  stages the checked archive (npm stage publish, ADR-0018 route C), writes the proof and stops: the owner approves');
-    console.log('             the version on npmjs.com with 2FA, then `--resume-tail --target X.Y.Z` finishes tag, push, GitHub release and site.');
-    console.log('  --direct   with --publish only: the pre-2027 route (npm publish with a Bypass-2FA token, tail in the same run).');
-    console.log('  --trusted  with --publish (ADR-0018 route B): no local npm publish; proof, tag and push, then the GitHub workflow');
-    console.log('             publishes in environment npm-publish; waits for the provenance + content receipt (SO_RELEASE_TRUSTED_WAIT_MS).');
+    console.log('Usage: node scripts/release.mjs [--set-version X.Y.Z | --check [--stage] | --publish [--stage | --direct] | --reconcile [--target X.Y.Z] | --resume-tail --target X.Y.Z] [--skip-ci] [--json]');
+    console.log('Release als ein Dispatch: surface sync, preflight checks, publish, tag, and the registry receipt before the release counts.');
+    console.log('  --publish  ADR-0018 route B, the default since 2026-12-14 (#1923): no local npm publish; proof, tag and push, then the GitHub');
+    console.log('             workflow publishes in environment npm-publish; waits for the provenance + content receipt (SO_RELEASE_TRUSTED_WAIT_MS).');
     console.log(`             After a confirmed receipt, checks ${INSTALL_CHECK_JOB} every 20 s for up to ${INSTALL_CHECK_WAIT_MS / 60_000} min.`);
-    console.log('             With --check: the route-B preflight only, incl. the publish-route row with the trusted-publisher evidence; publishes nothing.');
-    console.log('             Refused with --direct, --reconcile, --resume-tail, --set-version and alone.');
+    console.log('  --stage    with --publish: ADR-0018 route C instead; stages the checked archive (npm stage publish), writes the proof and stops:');
+    console.log('             the owner approves the version on npmjs.com with 2FA, then `--resume-tail --target X.Y.Z` finishes tag, push, GitHub');
+    console.log('             release and site. With --check: the route-C preflight (token rows). Refused with --direct, --trusted, --reconcile,');
+    console.log('             --resume-tail, --set-version and alone.');
+    console.log('  --direct   with --publish only: the old token route (npm publish with a Bypass-2FA token, tail in the same run); npm ends it');
+    console.log('             with the classic token route on 2027-01-01.');
+    console.log('  --trusted  no-op alias for the default route B, kept for compatibility. Refused with --direct, --stage, --reconcile, --resume-tail,');
+    console.log('             --set-version and alone.');
+    console.log('  --check    preflight only, for the route --publish would take (route B unless --stage); publishes nothing. The release-followups');
+    console.log('             row lists open area:release / "next release" issues (glab); advisory, never fails --check.');
+    console.log('             The security-advisories row lists GitHub mirror advisories in triage/draft older than 7 days (gh); advisory too.');
     console.log('  Receipt boundary (--direct): before the confirmed npm receipt, failure aborts; after it, never rerun --publish.');
     console.log('  Tag/push failure after receipt skips GitHub-release and site phases and returns reconciliation guidance.');
     console.log('  --skip-ci  allowed with --check only; REFUSED with --publish (it verifies nothing).');
@@ -4699,7 +4940,7 @@ async function main() {
     console.log('               release commit, else refused before any push); a pending receipt still pushes missing tags (the GitHub tag starts');
     console.log('               the workflow); GitHub release and site wait for a confirmed receipt.');
     console.log(`               Every tail push/fetch runs in its own process group with a ${TAIL_CHILD_TIMEOUT_MS / 1000} s deadline; its PID is printed on stderr.`);
-    console.log('Exit codes: 0 success (--trusted: install job passed; --reconcile: installable, superseded, or trusted receipt confirmed with install job passed; --resume-tail: tail complete), 1 preflight/check failure, post-publish reconciliation, a measured non-successful --trusted or trusted --reconcile install-check, --reconcile pending/failed/proof missing or --resume-tail incomplete/refused, 2 system/usage error before any npm receipt, OR an unconfirmed --publish stage (npm exited 0 but no receipt could be read: the version MAY be staged and the proof is written with staged.confirmed=false; check npm stage list, never rerun --publish), 3 published, install job not measured (--trusted or trusted --reconcile) — look at the Actions URL; never rerun --publish.');
+    console.log('Exit codes: 0 success (route B: install job passed; --reconcile: installable, superseded, or trusted receipt confirmed with install job passed; --resume-tail: tail complete), 1 preflight/check failure, post-publish reconciliation, a measured non-successful route-B or trusted --reconcile install-check, --reconcile pending/failed/proof missing or --resume-tail incomplete/refused, 2 system/usage error before any npm receipt, OR an unconfirmed --publish --stage (npm exited 0 but no receipt could be read: the version MAY be staged and the proof is written with staged.confirmed=false; check npm stage list, never rerun --publish), 3 published, install job not measured (route B or trusted --reconcile) — look at the Actions URL; never rerun --publish.');
     return 0;
   }
 

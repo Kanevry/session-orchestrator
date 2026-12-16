@@ -23,7 +23,7 @@ Read and execute `skills/bootstrap/standard-template.md` Steps 1–8 in full. Do
 Before executing the Deep-specific steps, resolve the `VCS` value from Session Config:
 
 ```bash
-VCS=$(grep -m1 "^vcs:" "$REPO_ROOT/CLAUDE.md" 2>/dev/null | awk '{print $2}')
+VCS=$(grep -m1 "^vcs:" "$REPO_ROOT/AGENTS.md" "$REPO_ROOT/CLAUDE.md" 2>/dev/null | head -1 | awk '{print $NF}')  # AGENTS.md canonical; CLAUDE.md legacy fallback
 # Expected values: gitlab | github | none
 ```
 
@@ -638,7 +638,7 @@ After the commit succeeds, output a concise summary of all files created (Fast +
 
 ```
 Bootstrap (deep, <archetype>) complete. Created:
-  CLAUDE.md (or AGENTS.md)             — Session Config
+  AGENTS.md                            — Session Config
   .gitignore                            — stack-appropriate rules
   README.md                             — expanded with Installation, Usage, Dev
   .editorconfig                         — consistent editor settings

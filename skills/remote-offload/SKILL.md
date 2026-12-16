@@ -4,7 +4,7 @@ user-invocable: false
 tags: [reference, remote, offload, wave-executor, resource-gate]
 model: haiku
 model-preference: sonnet
-model-preference-codex: gpt-6.2-sol
+model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-sonnet-4-6
 description: Use when local resource pressure would shrink or coordinator-direct a wave, a wave plan carries heavy build/test/audit roles (test, ui, perf), or the operator says offload, remote host, or auslagern — reference for routing that wave role to a declared SSH-reachable host instead of reducing agent count
 ---

@@ -4,6 +4,8 @@
  * Ported from config-yaml-parser.sh (v2). Used by parseSessionConfig in config.mjs.
  */
 
+import { matchBlockHeader } from './block-header.mjs';
+
 // ---------------------------------------------------------------------------
 // Section extraction (ported from config-yaml-parser.sh)
 // ---------------------------------------------------------------------------
@@ -333,6 +335,61 @@ export function _parseKV(lines) {
     kv.set(k, v);
   }
   return kv;
+}
+
+/**
+ * Render the YAML block form of an object-valued key in the inline form
+ * `{ a: b, c: d }` that `_coerceObject` / `_coerceBoolObject` parse (#2422).
+ *
+ * `docs/session-config-template.md` writes `enforcement-gates:` (and may write
+ * `agent-mapping:`) as a header with one indented `key: value` per line.
+ * `_parseKV` never sees that header (it carries no value, or `''` in the bold
+ * form), so the coercers returned `null` and a gate switched off in the block
+ * stayed on, without any message. Returning the inline text instead of an
+ * object keeps ONE validation path: the block form meets exactly the role,
+ * channel and true/false checks the inline form always met.
+ *
+ * Reads only `lines`, the output of `_extractConfigSection`, so a block under
+ * another `##` heading or inside an HTML comment stays inert. Children end at
+ * the first non-blank line without indent. A child is read with `_matchKVLine`,
+ * the grammar `_parseKV` uses: plain, `- key:` and `- **key:**` forms, trailing
+ * ` # …` comments and surrounding double quotes dropped, split at the FIRST
+ * colon so channel values like `agy:gemini-4-neon-high` survive. A comment-only
+ * line is no pair. A child that is not a pair at all is skipped here, and
+ * `collectUnparsableLines` names it to the operator (#1097). The last header
+ * wins, like `_parseKV`.
+ *
+ * Ceiling: the rendered text is re-split on `,`, so a block value containing a
+ * comma breaks exactly as it does in the inline form. No value of either key
+ * can contain one today (role names, `<channel>:<target>`, true/false); revisit
+ * if a key with free-text values starts using this reader.
+ *
+ * @param {string[]} lines — Session Config section lines (`_extractConfigSection`)
+ * @param {string} key — the object-valued key, e.g. 'enforcement-gates'
+ * @returns {string|null} `{ k: v, … }`, or null when no header or no pair
+ */
+export function _readBlockObject(lines, key) {
+  let pairs = null;
+  let inBlock = false;
+  for (const line of lines) {
+    if (matchBlockHeader(line, key)) {
+      pairs = [];
+      inBlock = true;
+      continue;
+    }
+    if (!inBlock || line.trim() === '') continue;
+    if (!/^\s/.test(line)) {
+      inBlock = false;
+      continue;
+    }
+    // The same line grammar as `_parseKV`, so a child may also be written
+    // `- key: value` or `- **key:** value`: a second grammar here left those
+    // children silently unread, while `collectUnparsableLines` counts them as
+    // pairs and names nothing (review of #2422).
+    const match = _matchKVLine(line);
+    if (match && match.value !== '') pairs.push(`${match.key}: ${match.value}`);
+  }
+  return pairs && pairs.length > 0 ? `{ ${pairs.join(', ')} }` : null;
 }
 
 // ---------------------------------------------------------------------------

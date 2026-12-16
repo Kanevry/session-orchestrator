@@ -176,7 +176,10 @@ async function writeOwnReleaseMarker(repoRoot, sessionId) {
  * `exec ` prefix the ppid matched). Every run-node.sh command in
  * `hooks/hooks.json` therefore starts with `exec /bin/sh …` (absolute, so no
  * `sh` from PATH runs); run-node.sh itself
- * execs node on every branch, so both hops are exec and depth 1 holds.
+ * execs node on every branch without `--fail-closed` (SessionStart has none),
+ * so both hops are exec and depth 1 holds. Under `--fail-closed` (#2430) the
+ * shim's shell stays node's parent; readers of the harness pid use the
+ * exported SO_HOOK_HARNESS_PID there.
  * The other manifests (hooks-codex/-cursor/-pi.json) deliberately keep the
  * plain form: only a Claude hook can match its own CLAUDE_PID, so the prefix
  * would buy nothing there (their parent is that harness either way).

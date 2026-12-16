@@ -76,7 +76,7 @@ const TOOL_INPUTS = {
 // from the deny census below.
 const NO_DENY_PATH = {
   'hooks/skill-invocation-telemetry.mjs': 'telemetry only, never decides',
-  'hooks/pre-bash-staging-fence.mjs': 'records staging intent, never blocks the Bash call',
+  'hooks/pre-bash-staging-fence.mjs': 'records work trees before git commits, never blocks the Bash call',
   'hooks/pre-bash-memory-propose-audit.mjs': 'audit log only, never blocks',
 };
 

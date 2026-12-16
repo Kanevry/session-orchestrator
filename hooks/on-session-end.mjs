@@ -37,13 +37,14 @@
  * sending a reason that distinguishes a clean exec exit.
  */
 
-import { promises as fs } from 'node:fs';
+import { promises as fs, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { shouldRunHook } from './_lib/profile-gate.mjs';
 
-import { emitEvent } from '../scripts/lib/events.mjs';
-import { getProjectDir, resolveSessionRoot } from '../scripts/lib/platform.mjs';
+import { emitEvent, emitEventOnce } from '../scripts/lib/events.mjs';
+import { detectPlatform, getProjectDir, resolveSessionRoot } from '../scripts/lib/platform.mjs';
 import { execFileSync } from '../scripts/lib/native-command.mjs';
 import { hookProgram } from '../scripts/lib/program-lookup.mjs';
 import {
@@ -63,6 +64,8 @@ import {
   isLockOwnedByProof,
 } from '../scripts/lib/session-lock.mjs';
 import { parseSessionId } from '../scripts/lib/session-id.mjs';
+import { parseStateMd } from '../scripts/lib/state-md/yaml-parser.mjs';
+import { resolveStateMdPath } from '../scripts/lib/state-md/frontmatter-mutators.mjs';
 import { isMainModule } from '../scripts/lib/is-main-module.mjs';
 import { deregisterSelf, logSweepEvent } from '../scripts/lib/session-registry.mjs';
 import { readConfigFile, parseSessionConfig } from '../scripts/lib/config.mjs';
@@ -132,6 +135,209 @@ export function cleanupDispatchLedgers(input, lockRoot, projectRoot) {
 
 /** SessionEnd reasons after which the session continues or was cleared on purpose — never 'abandoned'. */
 const ABANDON_BACKFILL_SKIP_REASONS = new Set(['clear', 'resume']);
+
+/** #2442 — the one event of the learning-loop step (a plain literal for the events census). */
+const LEARNING_LOOP_EVENT = 'orchestrator.learning_loop.reported';
+
+/**
+ * #2442 — the ending session's type, read ONLY from a STATE.md that provably
+ * belongs to it. STATE.md is repo-global and outlives its session (one from
+ * 03.12. was still `status: active` on 12.12.), so its `session-type` speaks
+ * for this session only when its `session-id` equals the RAW stdin id, or —
+ * for a STATE.md without `session-id` — its `session` label equals the
+ * attested semantic id. Never the fallback `sessionId` of `resolveSession()`:
+ * that one is taken from the very file whose ownership is in question (F-A).
+ *
+ * CEILING (BV-004): a deep session with `/clear` and without `/close` gets NO
+ * report. STATE.md keeps the raw id from before the `/clear` (only `/close`
+ * 3.4 re-stamps it), and on-session-start.mjs mints a NEW semantic label on
+ * `/clear` (it reuses the old one only for the same raw id; `resolveSemanticSessionId`
+ * takes max+1 over all sources including STATE.md `session:`), so neither id
+ * links the new raw id to the old STATE.md — it reads `foreign-state-md`.
+ * A label fallback cannot close this: the labels never match. Revisit trigger:
+ * a continuation key in `current-session.json` (#2450).
+ *
+ * Three outcomes, never a guess: `measured` + `session_type`, or `unmeasurable`
+ * + `reason` (`no-own-id`, `no-state-md`, `unparseable-state-md`,
+ * `state-md-without-id`, `foreign-state-md`, `no-session-type`).
+ * `orchestrator.session.shape_resolved` is not read: it existed for 39 of 173
+ * started sessions (since 2026-11-11), and reading the ledger costs budget.
+ *
+ * @param {string} root
+ * @param {{rawSessionId: string|null, semanticSessionId: string|null}} ids
+ * @returns {{state: 'measured', session_type: string}|{state: 'unmeasurable', reason: string}}
+ */
+export function detectOwnSessionType(root, { rawSessionId, semanticSessionId }) {
+  if (!rawSessionId && !semanticSessionId) return { state: 'unmeasurable', reason: 'no-own-id' };
+  let raw;
+  try {
+    raw = readFileSync(resolveStateMdPath(root), 'utf8');
+  } catch {
+    return { state: 'unmeasurable', reason: 'no-state-md' };
+  }
+  const fm = parseStateMd(raw)?.frontmatter;
+  if (!fm || typeof fm !== 'object') return { state: 'unmeasurable', reason: 'unparseable-state-md' };
+  const fileRaw = typeof fm['session-id'] === 'string' ? fm['session-id'].trim() : '';
+  const fileLabel = typeof fm.session === 'string' ? fm.session.trim() : '';
+  let own;
+  if (fileRaw !== '') own = fileRaw === rawSessionId;
+  else if (fileLabel !== '') own = fileLabel === semanticSessionId;
+  else return { state: 'unmeasurable', reason: 'state-md-without-id' };
+  if (!own) return { state: 'unmeasurable', reason: 'foreign-state-md' };
+  const type = typeof fm['session-type'] === 'string' ? fm['session-type'].trim() : '';
+  if (type === '') return { state: 'unmeasurable', reason: 'no-session-type' };
+  return { state: 'measured', session_type: type };
+}
+
+/**
+ * Kill timeout and soft deadline of the learning-loop child — the HARD limit of
+ * step (c3), `{ killMs, budgetMs }`, per harness SessionEnd cap. Every hook
+ * run already spends ~100 ms on its own Node start and module load (64-85 ms
+ * over 15 runs on the M4 at load 3.2, 2026-12-12), up to 500 ms on stdin,
+ * ~845 ms (median) on the backfill and the flush
+ * ({@link resolveTelemetryFlushTimeoutMs}: 700 ms on Codex, 2 s elsewhere):
+ *   - Codex, cap 3 s (`hooks/hooks-codex.json`): kill 500 ms, sum ~2.65 s; the
+ *     flush's margin shrinks by the same 500 ms in the worst case.
+ *   - Cursor, cap 5 s (`hooks/hooks-cursor.json`): kill 1000 ms, sum ~4.45 s.
+ *   - Claude and Pi, cap 10 s (`hooks/hooks.json`, `hooks/hooks-pi.json`):
+ *     kill 3 s, sum ~6.45 s, which leaves the backfill tail several seconds.
+ * CEILING (BV-004): the remaining steps (event appends, lock release,
+ * registry) are not itemised; they share what the sum leaves, ~350 ms on
+ * Codex. Revisit on a measured Codex SessionEnd overrun.
+ * The soft deadline sits below the kill (150 / 200 / 500 ms), so a slow run
+ * still writes a partial report. Measured on the M4 at load 3.8-4.4
+ * (2026-12-12): 96-132 ms for the whole child, 77-83 ms of it Node start plus
+ * module load — a 4x margin on Codex only, which is why the others get more.
+ *
+ * The harness comes from `detectPlatform()` (SO_PLATFORM first, which the
+ * Cursor hook bridge sets to `cursor`), not from SO_PLATFORM alone as in the
+ * flush: that one never needed to tell Cursor apart. CEILING (BV-004): a
+ * Cursor run without SO_PLATFORM, CURSOR_RULES_DIR or a `.cursor/rules`
+ * ancestor of the cwd reads `claude` and gets the 3 s kill; revisit on a
+ * measured Cursor SessionEnd overrun.
+ *
+ * @param {string} [platform] `claude` | `codex` | `cursor` | `pi`
+ * @returns {{killMs: number, budgetMs: number}}
+ */
+export function resolveLearningLoopTimeouts(platform = detectPlatform()) {
+  if (platform === 'codex') return { killMs: 500, budgetMs: 350 };
+  if (platform === 'cursor') return { killMs: 1000, budgetMs: 800 };
+  return { killMs: 3000, budgetMs: 2500 };
+}
+const TAIL_RUNNER_PATH = fileURLToPath(new URL('../scripts/lib/session-end/tail-runner.mjs', import.meta.url));
+
+/**
+ * Run `tail-runner.mjs --learning-loop-report` as a child and return the event
+ * fields. Out of process on purpose: the kill timeout preempts (an in-process
+ * deadline cannot interrupt synchronous file work), a load failure stays in
+ * the child, and the module's import graph (reconcile engine, validators that
+ * launch `git`) stays out of this hook's (`hooks/_lib/hook-import-set.json`).
+ * Errors are distinct: `timeout`, `exit-<code>`, `spawn-failed`,
+ * `unparseable-output`, or the runner's own refusal reason. Never throws.
+ *
+ * @param {{root: string, rawSessionId: string|null, semanticSessionId: string|null}} ctx
+ * @returns {object}
+ */
+function runLearningLoopChild({ root, rawSessionId, semanticSessionId }) {
+  const { killMs, budgetMs } = resolveLearningLoopTimeouts();
+  let out;
+  try {
+    out = execFileSync(process.execPath, [
+      TAIL_RUNNER_PATH, '--learning-loop-report', '--repo-root', root,
+      '--session-id', String(rawSessionId ?? ''),
+      ...(semanticSessionId ? ['--semantic-session-id', semanticSessionId] : []),
+      '--budget-ms', String(budgetMs),
+    ], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: killMs,
+      killSignal: 'SIGKILL',
+    });
+  } catch (err) {
+    if (err?.code === 'ETIMEDOUT' || err?.signal === 'SIGKILL') return { ran: false, error: 'timeout' };
+    if (Number.isInteger(err?.status)) return { ran: false, error: `exit-${err.status}` };
+    return { ran: false, error: 'spawn-failed' };
+  }
+  let res;
+  try {
+    res = JSON.parse(String(out).trim().split('\n').pop());
+  } catch {
+    return { ran: false, error: 'unparseable-output' };
+  }
+  if (res?.ran !== true) return { ran: false, error: typeof res?.reason === 'string' ? res.reason : 'unparseable-output' };
+  return {
+    ran: true,
+    steps: res.steps,
+    skipped_steps: res.skipped_steps,
+    failed_steps: res.failed_steps,
+    report_path: res.report_path,
+    budget_ms: budgetMs,
+    kill_ms: killMs,
+  };
+}
+
+/**
+ * #2442 (owner decision queue #19400) — the learning loop's mechanical steps at
+ * the end of every DEEP session, as a report: reconcile backlog count, rule and
+ * learnings sweep dry runs, and the code analyzers of `/evolve analyze`, written
+ * to `.orchestrator/tmp/learning-loop/<id>.json` by `runLearningLoopReport()`
+ * (`scripts/lib/session-end/tail-runner.mjs`). Nothing becomes a rule here.
+ *
+ * The type counts only from a STATE.md this session owns by its raw id
+ * ({@link detectOwnSessionType}). CEILING (BV-004): a deep session with
+ * `/clear` and without `/close` gets no report — STATE.md carries the raw id
+ * from before the `/clear` and the start hook mints a new label, so the end
+ * reads `foreign-state-md`. Revisit trigger: a continuation key in
+ * `current-session.json` (#2450). The child gets a hard kill per harness
+ * ({@link resolveLearningLoopTimeouts}: Codex 500 ms, Cursor 1000 ms,
+ * otherwise 3000 ms).
+ *
+ * Skipped without a record for `clear`/`resume` (the logical session goes on;
+ * its real end reports). Every other end emits ONE
+ * `orchestrator.learning_loop.reported` with the detection state, once per raw
+ * id AND outcome (`emitEventOnce`). A new event on purpose: `reconcile.completed` and
+ * `evolve.completed` have readers (maintenance-due banner, instruction-budget
+ * guard) that a report must not satisfy.
+ *
+ * The report runs in a child process (`runLearningLoopChild`), only for a
+ * measured deep session. Never throws.
+ *
+ * @param {{root: string, reason: string, rawSessionId: string|null, semanticSessionId: string|null}} ctx
+ * @returns {Promise<void>}
+ */
+async function reportLearningLoop({ root, reason, rawSessionId, semanticSessionId }) {
+  if (ABANDON_BACKFILL_SKIP_REASONS.has(reason)) return;
+  const started = Date.now();
+  let payload;
+  try {
+    const detected = detectOwnSessionType(root, { rawSessionId, semanticSessionId });
+    if (detected.state !== 'measured') {
+      payload = { detection: 'unmeasurable', detection_reason: detected.reason, ran: false };
+    } else if (detected.session_type !== 'deep') {
+      payload = { detection: 'measured', session_type: detected.session_type, ran: false };
+    } else {
+      payload = {
+        detection: 'measured',
+        session_type: 'deep',
+        ...runLearningLoopChild({ root, rawSessionId, semanticSessionId }),
+      };
+    }
+  } catch {
+    payload = { ran: false, error: 'exception' };
+  }
+  // The outcome joins the once-key: a session that first ended before its
+  // STATE.md existed, or whose deep run timed out, and that ends again later
+  // still gets its record of the later outcome.
+  const outcome = [payload.session_type ?? payload.detection_reason, payload.ran ? 'ran' : payload.error ?? 'not-run'].join('/');
+  try {
+    await emitEventOnce(LEARNING_LOOP_EVENT, {
+      ...(rawSessionId ? { session_id: rawSessionId } : {}),
+      ...(semanticSessionId ? { semantic_session_id: semanticSessionId } : {}),
+      ...payload,
+      duration_ms: Date.now() - started,
+    }, rawSessionId ? { onceKey: `learning-loop|${rawSessionId}|${outcome}` } : {});
+  } catch { /* telemetry never blocks the hook (#1183) */ }
+}
 
 // ---------------------------------------------------------------------------
 // stdin reading (inline — SessionEnd hooks exit 0 always, never deny)
@@ -981,6 +1187,12 @@ async function main() {
   //      between the lock release and the deregistration. Before (d), which
   //      may touch the network.
   cleanupDispatchLedgers(input, lockRoot, projectRoot);
+
+  // (c3) #2442 — the learning-loop report of a deep session. Local file work
+  //      in a child killed after resolveLearningLoopTimeouts().killMs, so it sits before (d)
+  //      like every other local step. Reads the lock root: that is where this
+  //      session's own STATE.md and ledgers are.
+  await reportLearningLoop({ root: lockRoot, reason, rawSessionId: rawStdinId, semanticSessionId });
 
   // (d) #1138 — mechanical telemetry flush. Deliberately LAST: it is the only
   //     step here that may touch the network, so every local-fs guarantee above

@@ -8,7 +8,7 @@
  * it into the Codex plugin cache — 15742 files, `.env.local`, `.orchestrator/`
  * and `tests/` included (#1518, measured 2026-10-03).
  *
- * Exit codes:
+ * Installer exit codes (see --help for --check-trust):
  *   0 — installed, enabled, and verified
  *   1 — argument or user-correctable environment error
  *   2 — system, upstream command/JSON, or runtime postcondition failure
@@ -17,9 +17,10 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-import { validateCodexPluginContract } from './lib/codex/plugin-contract.mjs';
+import { checkHookTrust, validateCodexPluginContract } from './lib/codex/plugin-contract.mjs';
 import { compareVersions, MIN_CODEX_VERSION, parseCodexVersion } from './lib/codex/version.mjs';
 import { resolveStageDir, stagePackage } from './lib/plugin-package-stage.mjs';
 import { spawnSync } from './lib/native-command.mjs';
@@ -56,9 +57,19 @@ function parseArguments(argv) {
   let help = false;
   let version = false;
 
-  for (const argument of argv) {
+  const checkTrust = argv.includes('--check-trust');
+  const homes = [];
+  let source = STAGE_DIR;
+  for (let i = 0; i < argv.length; i++) {
+    const argument = argv[i];
     if (argument === '--json') json = true;
-    else if (argument === '--help' || argument === '-h') help = true;
+    else if (argument === '--check-trust') continue;
+    else if (checkTrust && (argument === '--home' || argument === '--source')) {
+      const value = argv[++i];
+      if (!value || !path.isAbsolute(value)) throw new InstallerError(`${argument} requires an absolute path`);
+      if (argument === '--home') homes.push(value);
+      else source = value;
+    } else if (argument === '--help' || argument === '-h') help = true;
     else if (argument === '--version') version = true;
     else {
       throw new InstallerError(
@@ -68,7 +79,49 @@ function parseArguments(argv) {
     }
   }
 
-  return { json, help, version };
+  if (checkTrust && !homes.length) {
+    const home = process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex');
+    if (!path.isAbsolute(home)) throw new InstallerError('CODEX_HOME requires an absolute path');
+    homes.push(home);
+  }
+  return { json, help, version, checkTrust, homes, source };
+}
+
+function reportTrust({ homes: paths, source, json }) {
+  const homes = paths.map((home) => checkHookTrust({ home, sourceRoot: source, pluginId: PLUGIN_ID }));
+  // BV-004: We cannot recompute the declaration hash. Compare measured sets
+  // across homes of the same version only. A single home's hash is unchecked.
+  // Revisit when Codex documents hook_hash or a per-version reference file exists.
+  const groups = new Map();
+  for (const entry of homes) {
+    entry.deklarationVergleich = 'nicht-verglichen';
+    // Only homes that passed their own check form the reference: a stale home
+    // (old approvals) must fail alone, never taint the healthy ones (#2273).
+    if (!entry.ok) continue;
+    if (!groups.has(entry.version)) groups.set(entry.version, []);
+    groups.get(entry.version).push(entry);
+  }
+  for (const group of groups.values()) {
+    if (new Set(group.map((entry) => path.resolve(entry.home))).size < 2) continue;
+    const equal = group.every((entry) => isDeepStrictEqual(entry.deklarationen, group[0].deklarationen));
+    for (const entry of group) {
+      entry.deklarationVergleich = equal ? 'gleich' : 'abweichend';
+      if (!equal) {
+        entry.ok = false;
+        entry.grund = 'deklaration-abweichend';
+      }
+    }
+  }
+  const ok = homes.every((entry) => entry.ok);
+  if (json) process.stdout.write(`${JSON.stringify({ ok, homes })}\n`);
+  else {
+    for (const entry of homes) {
+      const { home, grund, bestaetigt, erwartet, deklarationVergleich, fehler } = entry;
+      process.stdout.write(`${entry.ok ? 'ok' : 'FEHLT'} ${home} ${grund} ${bestaetigt}/${erwartet} ${deklarationVergleich}${fehler ? ` (${fehler})` : ''}\n`);
+    }
+  }
+  if (homes.some((entry) => entry.grund === 'unmeasurable')) return 6;
+  return ok ? 0 : 1;
 }
 
 function printHelp() {
@@ -77,9 +130,19 @@ function printHelp() {
 Install Session Orchestrator through the public Codex plugin lifecycle.
 
 Options:
+  --check-trust  Check stored hook approvals
+  --home <abs>   Codex home for --check-trust (repeatable, defaults to CODEX_HOME or ~/.codex)
+  --source <abs> Source for --check-trust (defaults to the staged package)
   --json     Print the verified final state as JSON
   --version  Print the package/plugin base version
   -h, --help Show this help
+
+--check-trust
+Read-only: starts no codex process and writes nothing; ok means the stored approval matches the installed tree, not that hooks run (a wrapper may pick another CODEX_HOME).
+A section without trusted_content_hash counts as not approved (Codex itself would fall back to a first-run baseline under .hook-trust/).
+ungebundener-eintrag is this check's own rule: names Codex does not hash (__pycache__, .venv, *.pyc, *.egg-info) would sit outside any approval.
+--check-trust exit codes: 0 all ok, 1 approval check failed, 2 usage error, 6 unmeasurable
+  (missing source, unreadable configuration or unsupported state syntax).
 
 Environment:
   SO_CODEX_COMMAND_TIMEOUT_MS  Override the per-command timeout in milliseconds
@@ -537,12 +600,14 @@ function install({ json }) {
 try {
   const options = parseArguments(process.argv.slice(2));
   if (options.help) printHelp();
+  else if (options.checkTrust) process.exitCode = reportTrust(options);
   else if (options.version) process.stdout.write(`${readBaseVersion()}\n`);
   else install(options);
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);
   process.stderr.write(`ERROR: ${message}\n`);
-  process.exitCode = error instanceof InstallerError && error.category === ERROR_CATEGORIES.USER
+  process.exitCode = !process.argv.slice(2).includes('--check-trust') &&
+    error instanceof InstallerError && error.category === ERROR_CATEGORIES.USER
     ? 1
     : 2;
 }

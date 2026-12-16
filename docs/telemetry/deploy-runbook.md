@@ -204,8 +204,9 @@ ssh <SSH_USER>@<SERVICE_HOST> \
   "docker exec telemetry-ingest node /app/server/ingest/digest.mjs --db /data/records.db --out /data/digests"
 ```
 
-Expected: one JSON line on stdout, e.g.
-`{"week":"2026-W33","jsonPath":"/data/digests/2026-W33.json","mdPath":"/data/digests/2026-W33.md","total":0}`.
+Expect one JSON line on stdout. For an empty week it might begin with
+`{"week":"2026-W33","jsonPath":"/data/digests/2026-W33.json","mdPath":"/data/digests/2026-W33.md","total":0,`.
+The line continues with `summary` (counts grouped by platform, OS, Node major, fleet status and plugin version core, without skill or command names) and the static `coverage` note.
 A `total` of `0` is a valid result for a week with no traffic — it is the
 *absence* of the artifacts that signals a broken job.
 

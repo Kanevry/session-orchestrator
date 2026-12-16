@@ -1,0 +1,419 @@
+{
+  "$comment": "Messaging SSOT (#2472). Every public one-liner, title and author field is checked against `canon` by scripts/lib/validate/check-messaging-parity.mjs. Rules are per surface, not blanket equality: titles are intentionally shorter than the tagline. Rule kinds: equals | startsWith | contains (canon = dotted canon key), mentionsAll (canon = canon list key), maxLength (value = N). Locators: a JSON pointer for JSON files, or one of html:title, html:meta-description, md:first-bold-line, llms:blockquote. Canon decided 2026-12-14 in #2472 (the decision record is internal and not shipped). Composition: manifest description = tagline + ' ' + platformsLine; Codex longDescription = subline + ' ' + flow + ' ' + platformsLine; site meta description = subline; llms blockquote = tagline + ' ' + subline. platformsShort exists because the German title has to drop 'CLI' to stay within 70 characters.",
+  "version": 1,
+  "mode": "strict",
+  "canon": {
+    "productName": "Session Orchestrator",
+    "packageName": "session-orchestrator",
+    "author": "Bernhard Götzendorfer",
+    "tagline": {
+      "en": "Your AI coding agent, with a plan, a check and a memory.",
+      "de": "Dein Coding-Agent, mit Plan, Prüfung und Gedächtnis."
+    },
+    "subline": {
+      "en": "It agrees on a plan with you, runs your tests after each round of changes, and writes notes in your repo so the next session can continue.",
+      "de": "Er stimmt den Plan mit dir ab, lässt nach jeder Runde deine Tests laufen und schreibt Notizen ins Repo, damit die nächste Session weitermachen kann."
+    },
+    "platformsLine": {
+      "en": "Free and open source (MIT license). For Claude Code, Codex CLI, Cursor and Pi.",
+      "de": "Kostenlos und quelloffen (MIT-Lizenz). Für Claude Code, Codex CLI, Cursor und Pi."
+    },
+    "flow": {
+      "en": "Three commands: /session plans, /go runs, /close checks and hands over.",
+      "de": "Drei Befehle: /session plant, /go arbeitet, /close prüft und übergibt."
+    },
+    "codexShortDescription": "Plan, check and remember",
+    "platforms": [
+      "Claude Code",
+      "Codex CLI",
+      "Cursor",
+      "Pi"
+    ],
+    "platformsShort": [
+      "Claude Code",
+      "Codex",
+      "Cursor",
+      "Pi"
+    ]
+  },
+  "surfaces": [
+    {
+      "id": "npm-description",
+      "file": "package.json",
+      "locator": "/description",
+      "rule": {
+        "kind": "startsWith",
+        "canon": "tagline.en"
+      }
+    },
+    {
+      "id": "npm-description-platforms",
+      "file": "package.json",
+      "locator": "/description",
+      "rule": {
+        "kind": "contains",
+        "canon": "platformsLine.en"
+      }
+    },
+    {
+      "id": "npm-description-length",
+      "file": "package.json",
+      "locator": "/description",
+      "rule": {
+        "kind": "maxLength",
+        "value": 200
+      }
+    },
+    {
+      "id": "npm-author",
+      "file": "package.json",
+      "locator": "/author",
+      "rule": {
+        "kind": "equals",
+        "canon": "author"
+      }
+    },
+    {
+      "id": "claude-plugin-description",
+      "file": ".claude-plugin/plugin.json",
+      "locator": "/description",
+      "rule": {
+        "kind": "startsWith",
+        "canon": "tagline.en"
+      }
+    },
+    {
+      "id": "claude-plugin-description-platforms",
+      "file": ".claude-plugin/plugin.json",
+      "locator": "/description",
+      "rule": {
+        "kind": "contains",
+        "canon": "platformsLine.en"
+      }
+    },
+    {
+      "id": "claude-plugin-description-length",
+      "file": ".claude-plugin/plugin.json",
+      "locator": "/description",
+      "rule": {
+        "kind": "maxLength",
+        "value": 200
+      }
+    },
+    {
+      "id": "claude-plugin-author",
+      "file": ".claude-plugin/plugin.json",
+      "locator": "/author/name",
+      "rule": {
+        "kind": "equals",
+        "canon": "author"
+      }
+    },
+    {
+      "id": "marketplace-metadata-description",
+      "file": ".claude-plugin/marketplace.json",
+      "locator": "/metadata/description",
+      "rule": {
+        "kind": "startsWith",
+        "canon": "tagline.en"
+      }
+    },
+    {
+      "id": "marketplace-metadata-description-platforms",
+      "file": ".claude-plugin/marketplace.json",
+      "locator": "/metadata/description",
+      "rule": {
+        "kind": "contains",
+        "canon": "platformsLine.en"
+      }
+    },
+    {
+      "id": "marketplace-metadata-description-length",
+      "file": ".claude-plugin/marketplace.json",
+      "locator": "/metadata/description",
+      "rule": {
+        "kind": "maxLength",
+        "value": 200
+      }
+    },
+    {
+      "id": "marketplace-owner",
+      "file": ".claude-plugin/marketplace.json",
+      "locator": "/owner/name",
+      "rule": {
+        "kind": "equals",
+        "canon": "author"
+      }
+    },
+    {
+      "id": "marketplace-plugin-entry-name",
+      "file": ".claude-plugin/marketplace.json",
+      "locator": "/plugins/0/name",
+      "rule": {
+        "kind": "equals",
+        "canon": "packageName"
+      }
+    },
+    {
+      "id": "marketplace-plugin-description",
+      "file": ".claude-plugin/marketplace.json",
+      "locator": "/plugins/0/description",
+      "rule": {
+        "kind": "startsWith",
+        "canon": "tagline.en"
+      }
+    },
+    {
+      "id": "marketplace-plugin-description-platforms",
+      "file": ".claude-plugin/marketplace.json",
+      "locator": "/plugins/0/description",
+      "rule": {
+        "kind": "contains",
+        "canon": "platformsLine.en"
+      }
+    },
+    {
+      "id": "marketplace-plugin-description-length",
+      "file": ".claude-plugin/marketplace.json",
+      "locator": "/plugins/0/description",
+      "rule": {
+        "kind": "maxLength",
+        "value": 200
+      }
+    },
+    {
+      "id": "marketplace-plugin-author",
+      "file": ".claude-plugin/marketplace.json",
+      "locator": "/plugins/0/author/name",
+      "rule": {
+        "kind": "equals",
+        "canon": "author"
+      }
+    },
+    {
+      "id": "cursor-plugin-description",
+      "file": ".cursor-plugin/plugin.json",
+      "locator": "/description",
+      "rule": {
+        "kind": "startsWith",
+        "canon": "tagline.en"
+      }
+    },
+    {
+      "id": "cursor-plugin-description-platforms",
+      "file": ".cursor-plugin/plugin.json",
+      "locator": "/description",
+      "rule": {
+        "kind": "contains",
+        "canon": "platformsLine.en"
+      }
+    },
+    {
+      "id": "cursor-plugin-description-length",
+      "file": ".cursor-plugin/plugin.json",
+      "locator": "/description",
+      "rule": {
+        "kind": "maxLength",
+        "value": 200
+      }
+    },
+    {
+      "id": "cursor-plugin-author",
+      "file": ".cursor-plugin/plugin.json",
+      "locator": "/author/name",
+      "rule": {
+        "kind": "equals",
+        "canon": "author"
+      }
+    },
+    {
+      "id": "codex-plugin-description",
+      "file": ".codex-plugin/plugin.json",
+      "locator": "/description",
+      "rule": {
+        "kind": "startsWith",
+        "canon": "tagline.en"
+      }
+    },
+    {
+      "id": "codex-plugin-description-platforms",
+      "file": ".codex-plugin/plugin.json",
+      "locator": "/description",
+      "rule": {
+        "kind": "contains",
+        "canon": "platformsLine.en"
+      }
+    },
+    {
+      "id": "codex-plugin-description-length",
+      "file": ".codex-plugin/plugin.json",
+      "locator": "/description",
+      "rule": {
+        "kind": "maxLength",
+        "value": 200
+      }
+    },
+    {
+      "id": "codex-short-description",
+      "file": ".codex-plugin/plugin.json",
+      "locator": "/interface/shortDescription",
+      "rule": {
+        "kind": "equals",
+        "canon": "codexShortDescription"
+      }
+    },
+    {
+      "id": "codex-short-description-length",
+      "file": ".codex-plugin/plugin.json",
+      "locator": "/interface/shortDescription",
+      "rule": {
+        "kind": "maxLength",
+        "value": 30
+      }
+    },
+    {
+      "id": "codex-long-description",
+      "file": ".codex-plugin/plugin.json",
+      "locator": "/interface/longDescription",
+      "rule": {
+        "kind": "startsWith",
+        "canon": "subline.en"
+      }
+    },
+    {
+      "id": "codex-long-description-flow",
+      "file": ".codex-plugin/plugin.json",
+      "locator": "/interface/longDescription",
+      "rule": {
+        "kind": "contains",
+        "canon": "flow.en"
+      }
+    },
+    {
+      "id": "codex-long-description-platforms",
+      "file": ".codex-plugin/plugin.json",
+      "locator": "/interface/longDescription",
+      "rule": {
+        "kind": "contains",
+        "canon": "platformsLine.en"
+      }
+    },
+    {
+      "id": "codex-plugin-author",
+      "file": ".codex-plugin/plugin.json",
+      "locator": "/interface/developerName",
+      "rule": {
+        "kind": "equals",
+        "canon": "author"
+      }
+    },
+    {
+      "id": "readme-lead",
+      "file": "README.md",
+      "locator": "md:first-bold-line",
+      "rule": {
+        "kind": "equals",
+        "canon": "tagline.en"
+      }
+    },
+    {
+      "id": "site-en-title",
+      "file": "site/index.html",
+      "locator": "html:title",
+      "rule": {
+        "kind": "mentionsAll",
+        "canon": "platforms"
+      }
+    },
+    {
+      "id": "site-en-title-product",
+      "file": "site/index.html",
+      "locator": "html:title",
+      "rule": {
+        "kind": "startsWith",
+        "canon": "productName"
+      }
+    },
+    {
+      "id": "site-en-title-length",
+      "file": "site/index.html",
+      "locator": "html:title",
+      "rule": {
+        "kind": "maxLength",
+        "value": 70
+      }
+    },
+    {
+      "id": "site-en-meta-description",
+      "file": "site/index.html",
+      "locator": "html:meta-description",
+      "rule": {
+        "kind": "equals",
+        "canon": "subline.en"
+      }
+    },
+    {
+      "id": "site-en-meta-description-length",
+      "file": "site/index.html",
+      "locator": "html:meta-description",
+      "rule": {
+        "kind": "maxLength",
+        "value": 160
+      }
+    },
+    {
+      "id": "site-de-title",
+      "file": "site/de/index.html",
+      "locator": "html:title",
+      "rule": {
+        "kind": "mentionsAll",
+        "canon": "platformsShort"
+      }
+    },
+    {
+      "id": "site-de-title-product",
+      "file": "site/de/index.html",
+      "locator": "html:title",
+      "rule": {
+        "kind": "startsWith",
+        "canon": "productName"
+      }
+    },
+    {
+      "id": "site-de-title-length",
+      "file": "site/de/index.html",
+      "locator": "html:title",
+      "rule": {
+        "kind": "maxLength",
+        "value": 70
+      }
+    },
+    {
+      "id": "site-de-meta-description",
+      "file": "site/de/index.html",
+      "locator": "html:meta-description",
+      "rule": {
+        "kind": "equals",
+        "canon": "subline.de"
+      }
+    },
+    {
+      "id": "site-de-meta-description-length",
+      "file": "site/de/index.html",
+      "locator": "html:meta-description",
+      "rule": {
+        "kind": "maxLength",
+        "value": 160
+      }
+    },
+    {
+      "id": "llms-blockquote",
+      "file": "site/llms.txt",
+      "locator": "llms:blockquote",
+      "rule": {
+        "kind": "startsWith",
+        "canon": "tagline.en"
+      }
+    }
+  ]
+}

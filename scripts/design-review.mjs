@@ -18,8 +18,8 @@
  * 3 check refused the close (only with close-gate: refuse).
  */
 
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { emitEvent, sessionAttribution } from './lib/events.mjs';
@@ -31,7 +31,7 @@ import { readLock } from './lib/session-lock.mjs';
 import { _parseDesignReview, resolveDesignReviewSettings } from './lib/config/design-review.mjs';
 import { DECISION_ID, readOwnerDesignReviewBlock, sessionKind } from './lib/design-review-host.mjs';
 import { SAFE_REF, classifyUiPaths, resolveSessionChangeSet } from './lib/ui-touch.mjs';
-import { VIEWPORT, combineCritiques, effectiveActions, resolveDesignerCommand, runCritique } from './lib/designer-critique.mjs';
+import { VIEWPORT, checkBrandProfile, combineCritiques, effectiveActions, resolveDesignerCommand, runCritique } from './lib/designer-critique.mjs';
 import {
   MAX_REVIEW_ROUNDS,
   NOT_JUDGED_VERDICTS,
@@ -46,6 +46,7 @@ import {
   findDesignInputs,
   normalizeSurface,
   probeRenderedTarget,
+  resolveBrandProfile,
   readOwnIds,
   readRecords,
   readWorkTreeKey,
@@ -67,6 +68,7 @@ const HELP = `Usage: design-review.mjs <detect|record|check|critique|would-refus
   critique --image <page-top png> --viewport <WxH> [--image … --viewport …]
            [--section-image <png> --section-viewport <WxH> …] [--context <file>] [--value <s>] [--json]
            --value reaches only --image (the first viewport-height shot of a page), never a section
+           --context must lie inside the repo; its brandProfile is the one the critique uses
   would-refuse [--repos <dir,dir>] [--json]   recorded would-refuse closes, for classification
   --repo-root <dir>  repo to read (default: git toplevel of the cwd)
 
@@ -522,10 +524,29 @@ async function runCritiqueCmd(repoRoot, values, config) {
     out(values, { reviewer: 'none', fallback: 'ux-evaluator', reason }, `critique: ${reason} — fall back to ux-evaluator`);
     return 0;
   }
-  const context = values.context ?? findDesignInputs(repoRoot).design_context;
+  const inputs = findDesignInputs(repoRoot);
+  let context = inputs.design_context;
+  let brandProfile = { state: inputs.brand_profile_state, brand_profile: inputs.brand_profile, reason: inputs.brand_profile_reason };
+  if (values.context !== undefined) {
+    // The brand profile of the context actually passed, never of the default context (MITTEL-4).
+    const contextAbs = resolve(values.context);
+    const realRoot = realpathSync(repoRoot);
+    const realCtx = existsSync(contextAbs) ? realpathSync(contextAbs) : contextAbs;
+    const ctxRel = relative(realRoot, realCtx);
+    if (ctxRel === '' || ctxRel === '..' || ctxRel.startsWith(`..${sep}`) || isAbsolute(ctxRel)) {
+      throw new InputError(`--context "${values.context}" lies outside the repo root`);
+    }
+    // Absolute, so the file checked here is the file designer reads even when the
+    // critique runs with cwd = repoRoot (present brand profile) from a subfolder.
+    context = contextAbs;
+    const b = resolveBrandProfile(repoRoot, contextAbs);
+    brandProfile = { state: b.state, brand_profile: b.brand_profile, reason: b.reason };
+  }
+  brandProfile = await checkBrandProfile({ command: designer.command, repoRoot, brandProfile });
   const results = await mapLimited(shots, CRITIQUE_CONCURRENCY, (s) => runCritique({
-    command: designer.command, image: resolve(repoRoot, s.image), viewport: s.viewport, context, value: s.value, role: s.role,
+    command: designer.command, image: resolve(repoRoot, s.image), viewport: s.viewport, context, value: s.value, role: s.role, repoRoot, brandProfile,
   }));
+  const brandWarning = results.find((r) => r.brand_profile_warning)?.brand_profile_warning ?? null;
   const critiques = results.map((res, i) => (res.ok ? { viewport: shots[i].viewport, ...res.critique } : { viewport: shots[i].viewport, error: res.error }));
   const errors = critiques.filter((c) => c.error).map(({ viewport, error }) => ({ viewport, error }));
   const roleFallback = results.find((r) => r.role_fallback)?.role_fallback ?? null;
@@ -553,11 +574,12 @@ async function runCritiqueCmd(repoRoot, values, config) {
     })),
     errors,
     role_fallback: roleNote,
+    brand_profile_warning: brandWarning,
   }, `critique: ${combined.verdict} → ${effective.actions.join(' + ')}` +
     (config.act_on_verdicts ? '' : ` (would be: ${effective.advisory_actions.join(' + ') || 'none'}; act-on-verdicts off)`) +
     ` (${combined.findings.length} finding(s)` +
     `${errors.length ? `, ${errors.length} image(s) failed and count as recapture` : ''})` + (broken ? `\n${broken}; used ${designer.command}` : '') +
-    (roleNote ? `\n${roleNote}` : ''));
+    (roleNote ? `\n${roleNote}` : '') + (brandWarning ? `\nWARNING ${brandWarning}` : ''));
   return 0;
 }
 

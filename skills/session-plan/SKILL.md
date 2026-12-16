@@ -4,7 +4,7 @@ user-invocable: false
 tags: [orchestration, planning, waves, agents]
 model: inherit
 model-preference: opus
-model-preference-codex: gpt-6.2-astra
+model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-opus-4-6
 description: >
   Creates a structured wave execution plan with role-based assignment after user alignment.
@@ -130,7 +130,7 @@ Extract these fields for planning:
 
 ## Step 1: Task Decomposition
 
-0. **Check for resume context**: > Skip if `persistence` is `false` in Session Config.
+0. **Check for resume context**: > Skip if `persistence` is `false` in Session Config, or if session-start Phase 1.5 left a foreign plan in place ("Not released", #2451).
    If `<state-dir>/STATE.md` exists with `status: active` or `status: paused`, read it to understand:
    - Which waves were completed in the prior session
    - Which agents completed, which were partial/failed
@@ -155,6 +155,7 @@ For each agreed task/issue:
 3. Map dependencies: which tasks must complete before others can start
 4. Estimate complexity: small (1 agent), medium (2-3 agents), large (dedicated wave)
 5. Identify synergies: tasks that touch the same files → same wave, same agent
+6. **Wiring:** for every piece the task adds or changes that something else has to reach (route, component, endpoint, job, hook, event, env var, config key, migration, flag, export), name the file that registers, mounts, imports or reads it and the anchor text that must appear there. Take the rows from the issue's `Wiring:` checklist when it has one (`skills/plan/SKILL.md` § 6.1). Otherwise find the place by grepping for how an existing sibling is registered. Do not guess. The wiring file belongs to the task's `Files:`. A task whose piece has no reachable place is re-scoped before the plan is shown, not wired later.
 
 ## Step 1.5: Agent Discovery
 
@@ -300,7 +301,7 @@ When `docs-orchestrator.enabled: true`, apply the following concrete dispatch ru
 
 **Impl-Polish**
 - Targeted fix agents + new implementation agents
-- Tasks: Bug fixes from Impl-Core, secondary features, integration, edge cases
+- Tasks: Bug fixes from Impl-Core, secondary features, the Wiring-Lock task (Step 3.5 point 0), edge cases
 - Output: Complete implementation with integrations working
 
 **Quality**
@@ -357,6 +358,12 @@ If project intelligence (learnings) suggests different sizing based on historica
 For each role's wave, distribute its classified tasks across the allocated agent count from Step 3:
 
 **Distribution algorithm:**
+0. **Wiring-Lock (#2466)** — runs FIRST, before point 1, and is the counterpart to the Contract-Lock (point 6). Step 1 point 6 puts each wiring file into its task's `Files:`. When ≥2 tasks have wiring rows in the same shared registration file (router table, nav config, `index` or barrel file, plugin or hook registry, env schema, DI container), point 1 would otherwise put all of them on one agent because of that single file, and the fan-out is lost. So:
+   a. Remove that file from every implementing task's `Files:`. MOVE (never copy) those `Wiring:` lines out of the tasks. Each task keeps `Wiring: none — <piece> → <file> wired by Wiring-Lock task <id>`, exports or names its piece, and does not report it as `UNWIRED`.
+   b. Create ONE Wiring-Lock task on a single agent. Its `Files:` are the shared registration files, its `Wiring:` lines are all moved lines. Place it in the next implementing wave after the fan-out. Implementing waves are those with role Impl-Core or Impl-Polish, including a combined Impl-Polish+Quality wave. When no implementing wave follows (the fan-out is in the last one), the coordinator does the Wiring-Lock task itself right after that wave's agents return and before its inter-wave gate. Then the shared registration files go into the coordinator's own `coordinator.json` record of that wave, folded into the per-wave scope like any agent's (`docs/scope-collision-guard.md` § The two-shape trap); without it, strict scope enforcement blocks the coordinator's edit (#2467).
+   c. Never let that wave be dropped as empty while it holds a Wiring-Lock task.
+   d. Record in Risk Mitigation: "Wiring-Lock: <files> wired by <agent|coordinator> after <N> implementing agents".
+   A wiring file only one task touches stays in that task, and point 1 groups it normally.
 1. **Group by file affinity**: Tasks touching the same files or the same directory MUST go to the same agent (prevents parallel merge conflicts).
 2. **One task per agent** (preferred): If task count ≤ agent count, assign one task per agent. Leave unused agent slots empty — do not invent tasks to fill them.
 3. **Merge small tasks**: If task count > agent count, merge the smallest tasks (by file count) that share a directory. Never merge tasks that touch different top-level modules.

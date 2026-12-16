@@ -369,7 +369,7 @@ export function isResumeCandidate(entry, now) {
 }
 
 /** `at` that makes the probe's TTL fallback read "finished" — so only a definite RUNNING state yields `false`. */
-const EPOCH_AT = new Date(0).toISOString();
+const EPOCH_AT = '1970-01-01T00:00:00.000Z';
 
 /**
  * Count running agents per class.

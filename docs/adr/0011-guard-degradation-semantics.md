@@ -242,6 +242,27 @@ loader runs unless an import already threw.
   `node:*` builtins only. This is a hard constraint on that file, not a style
   preference.
 
+### Amendment 2026-12-11 — `run-node.sh --fail-closed` no longer execs (#2430)
+
+Two statements above describe the state before #2430 and are kept as written:
+that `run-node.sh` uses `exec node` on every branch, and that the three statically
+bound hooks keep the full silent-disarm exposure.
+
+- Under `--fail-closed` the shim now runs node as a child of its own shell and turns
+  every status other than 0 and 2 into 2. A guard whose hook file or static import
+  fails to load (Node exits 1 before any hook code runs) therefore blocks instead of
+  passing as a non-blocking exit 1. For `config-protection`, `pre-bash-issue-budget`
+  and `pre-bash-templates-first` this closes the static-import half of the
+  silent-disarm exposure; a module they load dynamically and catch still fails
+  open. Hooks without `--fail-closed` (and `--require-node`, used by
+  `scripts/mcp-server.sh`) still exec.
+- The banner key no longer depends on `exec`: the shim exports
+  `SO_HOOK_HARNESS_PID=$PPID` on every branch, which is what `process.ppid` was
+  under `exec`, and `resolveBannerKey` reads it first (digits only), falling back to
+  `process.ppid`.
+- Native Windows Codex starts its hooks through `hooks/codex-win.cjs`, which passes
+  the status through unchanged; the block above does not apply there yet.
+
 ## Rejected Alternatives
 
 ### R1 — An on-disk source cache under `.orchestrator/runtime/`

@@ -45,10 +45,20 @@ Claude Code also has a `claude plugin` shell CLI (`claude plugin --help` lists s
 /plugin install session-orchestrator@kanevry
 ```
 
-**From a local clone (for contributors or offline work):**
+**Local install for contributors**
+
+Never register a checkout you work in. Claude Code copies the entire directory into the plugin cache, including ignored files such as `.env.local`. Prepare a separate, clean load worktree from your clone in a terminal.
+
+```bash
+git worktree add --detach /absolute/path/to/so-load HEAD
+cd /absolute/path/to/so-load
+npm ci --omit=dev --ignore-scripts
+```
+
+Register only that worktree in the Claude Code prompt.
 
 ```text
-/plugin marketplace add /absolute/path/to/session-orchestrator
+/plugin marketplace add /absolute/path/to/so-load
 /plugin install session-orchestrator@kanevry
 ```
 
@@ -1451,10 +1461,10 @@ Confirm that `session-orchestrator@kanevry` appears exactly once with `installed
 
 The installer removes only the allowlisted legacy IDs `session-orchestrator@openai-curated` and `session-orchestrator@local`; those exact IDs can also be removed through `codex plugin remove`. For a conflicting `kanevry` source, use `codex plugin marketplace remove kanevry` and rerun the installer from the intended clone. Any other pre-public plugin/config/cache/hook-state residue is unsupported: do not modify private Codex files; file an issue with `codex --version` plus the public plugin and marketplace list output.
 
-For Claude Code, run these commands inside a Claude Code session, not in your shell:
+For Claude Code, prepare the [clean load worktree](#claude-code) first. Register it in the Claude Code prompt. Never use your working checkout here because the cache would also receive ignored files.
 
 ```text
-/plugin marketplace add /absolute/path/to/session-orchestrator
+/plugin marketplace add /absolute/path/to/so-load
 /plugin install session-orchestrator@kanevry
 ```
 
@@ -1472,7 +1482,14 @@ and also checks Windows locations under `ProgramFiles`/`PROGRAMFILES` (`nodejs`)
 `LOCALAPPDATA` (`Volta/bin`), and `NVM_SYMLINK` when `SO_NODE_SEARCH_DIRS` is unset.
 If Node is missing, PreToolUse guards for Bash, PowerShell, Edit, Write, and
 MultiEdit block the tool call and report the fix every time; other hooks are
-skipped with **one** warning per 6 hours.
+skipped with **one** warning per 6 hours. The same guards also block when Node
+starts but the hook file or one of its static imports does not load (the shim
+turns any exit other than 0 and 2 into a block, #2430), for example after an
+interrupted `git pull` of the plugin checkout; a module a guard loads itself and
+catches still fails open (see `SECURITY.md`). A
+blocked session cannot repair that itself, because Bash and Edit are among the
+blocked tools and no hook profile switch applies before the module loads:
+complete the checkout from a terminal outside the session.
 Install Node.js 24+, expose it on the harness PATH as an absolute directory
 (relative PATH entries are never searched), or set `SO_NODE_BIN`.
 The same absolute-only rule applies to `SO_NODE_BIN` and to the script's search

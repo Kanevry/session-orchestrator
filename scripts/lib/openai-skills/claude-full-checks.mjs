@@ -265,7 +265,7 @@ export const OUTPUT_REWRITES = [
     file: 'skills/bootstrap/SKILL.md',
     from: '- `public`: the resolved baseline is absent, empty, or points to a missing directory. Use plugin-bundled templates.\n',
     to: '- `public`: the resolved baseline is absent, empty, or points to a missing directory. This edition creates the project-instruction ' +
-      'file (CLAUDE.md, or AGENTS.md on Codex) as the public-path steps describe (on Claude Code `claude init` first), and README.md and .gitignore from the bundled `templates/_minimal/` files; ' +
+      'file (`AGENTS.md` on every platform) as the public-path steps describe, and README.md and .gitignore from the bundled `templates/_minimal/` files; ' +
       'an archetype scaffold needs a configured baseline.\n',
     reason: 'the edition bundles only the minimal templates, no archetype scaffold (#2409)',
   },
@@ -279,7 +279,7 @@ export const OUTPUT_REWRITES = [
   {
     file: 'skills/bootstrap/references.md',
     from: 'When `PATH_TYPE = public`, no `projects-baseline` is available. Use the plugin-bundled templates and platform-appropriate ' +
-      'CLAUDE.md generation described below.\n',
+      'instruction-file generation described below. The only instruction file bootstrap writes is `AGENTS.md`, on every platform (Claude Code reads it directly from v2.1.277; v2.1.281 for Amazon Bedrock and telemetry-disabled sessions). Never write a `CLAUDE.md` or a symlink to one.\n',
     to: 'When `PATH_TYPE = public`, no `projects-baseline` is available. This edition creates the platform-appropriate project-instruction ' +
       'file as described below, and README.md and .gitignore from the bundled `templates/_minimal/` files. An archetype scaffold is only ' +
       'available with a configured baseline; the Standard tier below skips it.\n',

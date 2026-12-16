@@ -61,6 +61,18 @@
 - {{excluded-1 — and why it's excluded}}
 - {{excluded-2}}
 
+### Walking Skeleton
+{{The thinnest end-to-end path the first issue makes run on the production path: entry point → … → storage or output, each layer a stub at most (e.g. "nav entry → page → API route → one table row"). Every later scope item extends a layer that is already connected, instead of being connected afterwards.}}
+
+### Wiring
+> One row per piece that something else has to reach: route, page, component, endpoint, handler, job, hook, event, env var, config key, migration, flag, export. A piece that is built but not reachable is not done. A piece with no row is either out of scope or not needed.
+
+| Piece | Wired into (file) | Anchor (text that must appear there) | Reached by | Issue |
+|-------|-------------------|--------------------------------------|------------|-------|
+| {{piece}} | `{{path where it is registered, mounted, imported or read}}` | `{{identifier, route path, key name}}` | {{user action or system trigger on the production path}} | {{sub-issue, filled in Phase 4}} |
+
+Proof per row: `grep -nF '<anchor>' <file>` finds the line after implementation; an acceptance contract drafted from this PRD runs it per row (`plan/SKILL.md` § 5.2a). A row that needs more than that names its own check, which travels as `check: <command>` into the issue checklist and the agent's `Wiring:` line. The wiring belongs to the same sub-issue as the piece, never to a trailing "connect everything" issue.
+
 ### Future Phases
 - Phase 2: {{what comes after MVP}}
 - Phase 3: {{long-term vision}}

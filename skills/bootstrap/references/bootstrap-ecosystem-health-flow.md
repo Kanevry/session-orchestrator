@@ -25,7 +25,7 @@ Entered when `$ARGUMENTS` contains `--ecosystem-health`. This is a **standalone 
    - Prompt for critical issue labels (comma-separated strings)
 
 2. **Wizard writes two files** (or skips each if already present):
-   - `CLAUDE.md` (or `AGENTS.md`) — appends `ecosystem-health:` block inside `## Session Config`
+   - `AGENTS.md` (legacy: `CLAUDE.md`) — appends `ecosystem-health:` block inside `## Session Config`
    - `.orchestrator/policy/ecosystem.json` — full policy file (schema: `.orchestrator/policy/ecosystem.schema.json`)
 
 3. **No auto-commit.** The wizard prints what it wrote. The user reviews with `git status && git diff` and commits manually.
@@ -34,7 +34,7 @@ Entered when `$ARGUMENTS` contains `--ecosystem-health`. This is a **standalone 
 
 ```
 Ecosystem-Health Wizard complete.
-Written: .orchestrator/policy/ecosystem.json, CLAUDE.md
+Written: .orchestrator/policy/ecosystem.json, AGENTS.md
 Skipped (already present): (none)
 
 Review changes with: git status && git diff

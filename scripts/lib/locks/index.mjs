@@ -3,9 +3,7 @@
  * split out of session-lock.mjs in #630 (A1 barrel-preserving split).
  *
  * @deprecated since 5.2.0, removed in 6.0.0. Import directly from
- * `./state-md-lock.mjs` / `./staging-fence-lock.mjs`, or from
- * `scripts/lib/session-lock.mjs` for the canonical 22-symbol barrel that
- * preserves the original import surface for all its importers.
+ * `./state-md-lock.mjs` or from `scripts/lib/session-lock.mjs`.
  *
  * This file shipped in 5.1.0 with zero in-repo importers and was deleted in
  * dd05e0f8 (`check-unwired-features` S4: no hook, npm script, CI job or husky
@@ -30,9 +28,10 @@
 
 console.warn(
   '[deprecated] scripts/lib/locks/index.mjs is deprecated since 5.2.0 and will be removed in 6.0.0 — ' +
-    "import from './state-md-lock.mjs' / './staging-fence-lock.mjs' directly, or from " +
+    "import from './state-md-lock.mjs' directly, or from " +
     'scripts/lib/session-lock.mjs for the canonical surface.',
 );
 
 export * from './state-md-lock.mjs';
+// Staging mutex kept for consumers until 6.0.0 (#2480), unused in this repo.
 export * from './staging-fence-lock.mjs';

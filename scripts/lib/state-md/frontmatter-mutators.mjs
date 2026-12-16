@@ -129,13 +129,16 @@ function stateArtifactCandidates(repoRoot, filename) {
  *     behaviour: one checkout has one session.lock owner, and after `/clear`
  *     the process carries a NEW raw id while its own active STATE.md still
  *     names the old one — refusing that file made `/close` unable to finish.
+ *     Whether its owner is still registered is {@link writeStateMd}'s question.
  *     `completedHandoff` (Idle Reset) may take a completed record too: that
  *     rewrite IS the hand-over to the next session.
  *
  * CEILING (BV-004): a `/clear`ed session's active file is still identified by
  * its OLD id until close, where {@link markStateMdCompletedOnDisk} re-stamps
- * it; a live parallel session in the same checkout is PSA territory, not
- * this guard's. Revisit when the raw id survives `/clear` (resume linkage).
+ * it. So this synchronous rule, which readers use too, cannot tell it from the
+ * plan of a live parallel session; only the write asks the host registry
+ * ({@link liveForeignOwner}, #2451). Revisit when the raw id survives `/clear`
+ * (resume linkage).
  *
  * @param {string} candidate
  * @param {string[]} ownIds
@@ -450,6 +453,13 @@ function writeFileAtomic(filePath, contents) {
  * If STATE.md does not exist on disk, the transformer receives an empty
  * string. Callers that need to assert presence should `existsSync` upfront.
  *
+ * Foreign-plan guard (#2451): when the contents read under the lock name
+ * another session that is still registered on this host, or the registry cannot
+ * be read, nothing is written and the transformer is never called: one stderr
+ * line, `reason: 'foreign-state-md'`. An own, `idle` or id-less file costs no
+ * registry read, and a process without an own id is not checked (it cannot tell
+ * its own plan from a foreign one). See {@link liveForeignOwner}.
+ *
  * Size-ceiling guard (issue #739): before writing, `after` is checked against
  * an absolute byte-size ceiling and a ratio-vs-`before` ceiling (see
  * `evaluateSizeCeiling`). A breach REFUSES the write (leaves the prior
@@ -496,7 +506,17 @@ function writeFileAtomic(filePath, contents) {
  *   or repo-relative; still ownership-checked. A foreign existing target is
  *   refused with `reason: 'foreign-state-md'`, never overwritten.
  * @param {boolean} [opts.completedHandoff]  — Idle Reset only: a preferred
- *   `status: completed` record qualifies as write target (#1640).
+ *   `status: completed` record qualifies as write target (#1640). Also skips the
+ *   foreign-plan guard, which would hide the reset's own, finer reasons
+ *   (`owner-live`, `plan-paused` …): the reset changes a record that is not
+ *   `completed` only after `releaseEndedPlan` proved, under this lock, that the
+ *   owner ended, and any registry entry of the owner rules that out (#2451).
+ * @param {boolean} [opts.takeover]  — skips the foreign-plan guard. ONLY after a
+ *   person chose, in a dialog, to resume or replace this plan: a crashed owner
+ *   stays registered for up to 60 min. Never for a lead-guided or headless
+ *   session. The target rules ({@link isWritableStateMd}) still apply.
+ * @param {boolean} [opts.guardWithoutOwnId]  — run the foreign-plan guard also
+ *   when this process has no measurable own id ({@link markStateMdCompletedOnDisk}).
  * @returns {Promise<{ written: boolean, path: string, contents: string|null, reason?: string }>}
  */
 export async function writeStateMd(repoRoot, transformer, opts = {}) {
@@ -516,6 +536,13 @@ export async function writeStateMd(repoRoot, transformer, opts = {}) {
     repoRoot,
     async () => {
       const before = existsSync(statePath) ? readFileSync(statePath, 'utf8') : '';
+      const refusal = opts.takeover === true || opts.completedHandoff === true
+        ? null
+        : await foreignPlanRefusal(before, opts.guardWithoutOwnId === true);
+      if (refusal) {
+        process.stderr.write(`⚠ writeStateMd: refusing ${statePath} — ${refusal}; nothing written (#1640/#2451)\n`);
+        return { written: false, path: statePath, contents: null, reason: 'foreign-state-md' };
+      }
       const after = await transformer(before);
       if (after === null || after === undefined) {
         return { written: false, path: statePath, contents: null, ...foreign };
@@ -611,20 +638,20 @@ export async function updateFrontmatterFieldsOnDisk(repoRoot, fields, opts = {})
 }
 
 /**
- * Why the STATE.md `session-id` `sessionId` may NOT be taken over by this
- * process (#1640 review MED-1), or `null` when it may. A non-completed record
- * passes the write rule even with a foreign id (a `/clear`ed session's own
- * file still names its pre-`/clear` id), so before re-stamping the id and
- * completing the file we ask the host session registry whether that id is
- * still REGISTERED at all (`readRegistry()`; the caller already excludes our
- * own id). A registered session owns the file: completing it would lock that
- * session out of its own record. No freshness window: the heartbeat is only
- * written at turn end (hooks/on-stop.mjs), and 92 of 954 consecutive
+ * Why a STATE.md naming the foreign `session-id` `sessionId` may NOT be written
+ * by this process (#1640 review MED-1, for every writer since #2451), or `null`
+ * when it may. A non-completed record passes the write rule even with a foreign
+ * id (a `/clear`ed session's own file still names its pre-`/clear` id), so
+ * before changing it we ask the host session registry whether that id is still
+ * REGISTERED at all (`readRegistry()`; the caller already excludes our own id).
+ * A registered session owns the file: writing would mix our state into its
+ * plan, completing it would lock that session out of its own record.
+ * No freshness window: the heartbeat is only written at turn end (hooks/on-stop.mjs), and 92 of 954 consecutive
  * `orchestrator.turn.stopped` gaps (48 of 64 sessions) exceeded 15 min —
  * an idle-but-live peer would look dead. Measured 2026-10-15: 13 of 13
  * sessions that ended with SessionEnd `reason: clear` were already
  * deregistered (on-session-end.mjs deregisters on every reason), so a
- * `/clear` predecessor does not block its successor's close.
+ * `/clear` predecessor does not block its successor's writes.
  *
  * Fail-closed: a registry directory that exists but cannot be read refuses.
  * An absent registry (ENOENT) means no live peers.
@@ -634,17 +661,22 @@ export async function updateFrontmatterFieldsOnDisk(repoRoot, fields, opts = {})
  * that crashed without SessionEnd (or whose deregistration failed) stays
  * registered until `sweepZombies()` removes it after 60 min of inactivity at
  * the next SessionStart of ANY session — until then no other session can
- * complete its STATE.md (fail-closed direction, refused loudly). Revisit if
- * that refusal shows up in close transcripts.
+ * write its STATE.md (fail-closed direction, refused loudly) unless a person
+ * takes the plan over (`opts.takeover`); a lead-guided or headless session
+ * works without an own STATE.md. Revisit if that refusal shows up in
+ * transcripts of sessions whose predecessor had ended cleanly.
+ * The same sweep opens the other direction: a live owner whose single turn runs
+ * longer than 60 min loses its entry, and `heartbeat()` never recreates one, so
+ * its plan counts as free until its next SessionStart. Cursor never registers.
+ * Revisit when the registry re-registers a live session.
  *
  * Lazy import: this module is in the hook import closure; the registry is
- * only needed on this async session-end path.
+ * only needed when a write meets a foreign id.
  *
  * @param {string} sessionId
- * @param {string|undefined} ownId
  * @returns {Promise<string|null>}
  */
-async function liveForeignOwner(sessionId) {
+export async function liveForeignOwner(sessionId) {
   try {
     const { activeDir, readRegistry } = await import('../session-registry.mjs');
     const { readdir } = await import('node:fs/promises');
@@ -664,6 +696,27 @@ async function liveForeignOwner(sessionId) {
 }
 
 /**
+ * The foreign-plan guard of {@link writeStateMd}: why `contents` may not be
+ * changed, or `null`. Asks {@link liveForeignOwner} only for a `session-id`
+ * that is not ours on a record that is not `idle`. A `completed` one gets here
+ * only without an own id, or when its owner finished it after the target was
+ * resolved.
+ *
+ * @param {string} contents  what was read under the STATE.md lock
+ * @param {boolean} guardWithoutOwnId
+ * @returns {Promise<string|null>}
+ */
+async function foreignPlanRefusal(contents, guardWithoutOwnId) {
+  const frontmatter = parseStateMd(contents)?.frontmatter;
+  const raw = frontmatter?.['session-id'];
+  const sessionId = typeof raw === 'string' ? raw.trim() : '';
+  if (!sessionId || frontmatter.status === 'idle') return null;
+  const ownIds = readProcessLocalSessionIds();
+  if (ownIds.includes(sessionId) || (ownIds.length === 0 && !guardWithoutOwnId)) return null;
+  return liveForeignOwner(sessionId);
+}
+
+/**
  * session-end Phase 3.4 (#1640): finalize THIS session's STATE.md in one
  * locked write — `status: completed`, `updated`, optionally `current-wave`,
  * and `session-id` re-stamped to the closing process's own raw id when one is
@@ -675,8 +728,8 @@ async function liveForeignOwner(sessionId) {
  *
  * Refused (`reason: 'foreign-state-md'`, one stderr line, file byte-identical)
  * when the record's `session-id` is neither this process's nor free to take
- * over — see {@link liveForeignOwner}. Placeholder (no `session-id`), idle and
- * own records are never checked against the registry.
+ * over: the foreign-plan guard of {@link writeStateMd}, here also without a
+ * measurable own id, because `completed` ends the plan for its owner.
  *
  * @param {string} repoRoot  — absolute path to the repository root (required)
  * @param {object} [opts]  — `writeStateMd` options; pass the SAME `statePath` as Phase 3.7a.
@@ -691,24 +744,7 @@ export async function markStateMdCompletedOnDisk(repoRoot, opts = {}) {
   if (Number.isInteger(currentWave)) fields['current-wave'] = currentWave;
   const [ownId] = readProcessLocalSessionIds();
   if (ownId) fields['session-id'] = ownId;
-  let refusal = null;
-  const result = await writeStateMd(
-    repoRoot,
-    async (contents) => {
-      const frontmatter = parseStateMd(contents)?.frontmatter;
-      const raw = frontmatter?.['session-id'];
-      const sessionId = typeof raw === 'string' ? raw.trim() : '';
-      if (sessionId && sessionId !== ownId && frontmatter.status !== 'idle') {
-        refusal = await liveForeignOwner(sessionId);
-        if (refusal) return null;
-      }
-      return updateFrontmatterFields(contents, fields);
-    },
-    writeOpts,
-  );
-  if (!refusal) return result;
-  process.stderr.write(`⚠ markStateMdCompletedOnDisk: refusing ${result.path} — ${refusal}; nothing written (#1640)\n`);
-  return { ...result, written: false, reason: 'foreign-state-md' };
+  return updateFrontmatterFieldsOnDisk(repoRoot, fields, { ...writeOpts, guardWithoutOwnId: true });
 }
 
 /**

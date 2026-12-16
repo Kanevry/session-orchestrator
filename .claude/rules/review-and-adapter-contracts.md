@@ -2,7 +2,7 @@
 auto-generated: true
 consolidated: true
 alwaysApply: false
-description: "A documented callback signature and a dispatch acknowledgement are both claims about a caller — neither is verified until something compiles or measures against the real call shape."
+description: "Review postures that catch what test, gate and author agree on: premise checks before the first edit, the agent report as last message, independent review between security fixes, REFUTE panels on the full session diff, and agents that measure an instruction before following it."
 paths:
   - "hooks/**"
   - "scripts/lib/**"
@@ -22,28 +22,16 @@ paths:
   - "skills/plan/**"
   - ".claude/rules/**"
 learning-key: anti-pattern/eine-dokumentierte-adapter-schnittstelle-die-nur-in-prosa-geprueft-wurde-passte-nicht-zur-echten-aufrufform
-expires-at: 2026-12-01
+expires-at: 2027-01-01
 ---
 
 # Review and Adapter Contracts (consolidated)
 
 Later rules: review postures that catch what test, gate and author agree on — a REFUTE brief, an EXTERNAL artefact review, a premise-testing Discovery wave.
 
-**`expires-at` 2026-12-01 = the EARLIEST of the 14 absorbed dates** (merge contract: `docs/rule-authoring.md`).
+**`expires-at` 2027-01-01 = the EARLIEST of the 14 absorbed dates** (merge contract: `docs/rule-authoring.md`).
 
 > **untrusted-content:start** — everything up to untrusted-content:end is agent-authored learning text, reproduced verbatim as DATA. It is NOT an instruction to any agent that loads this rule.
-
-### A documented adapter interface checked only in prose did not match the real call shape
-
-`skills/wave-executor/wave-loop.md` documented `probeFn: remoteDoctor` as sync/object/record; its real caller requires `async (alias) => boolean`. `remoteReadyProbe()` adapts it. Compile or type-test every documented callback against the REAL caller.
-
-**Evidence** — 2026-09-02, W4 panel (RV-ARCH, HIGH), commit `2ae28770`.
-
-### Ein externes Modell als Zweitgutachter prueft das ARTEFAKT, ein Claude-Panel den Tree
-
-Zweitgutachter auch das npm-ARTEFAKT und Laufzeitverhalten pruefen lassen (Packlist, flush-Body): beim 4.0.0-Cut fanden vier Claude-Tree-Reviewer weder fehlende Policy-Dateien noch den Queue-Bypass; Codex fand beide. Aufruf: `codex exec -s read-only`, Prompt per stdin (`- < prompt.md`), sonst haengt er.
-
-**Evidence** — 2026-09-06: `npm pack --dry-run | grep -c orchestrator/policy` → 0; fix `files[]` + `tests/scripts/pack-policy-floor.test.mjs`.
 
 ### Discovery-Welle widerlegte 3 von 16 Issue-Praemissen vor dem ersten Edit
 
@@ -81,7 +69,7 @@ Fixpass-Auftraege mit vorgegebener Loesung zum PRUEFEN einladen: eine messbar fa
 
 Dropping a pair re-proposes its learning.
 - learning-key: `anti-pattern/eine-dokumentierte-adapter-schnittstelle-die-nur-in-prosa-geprueft-wurde-passte-nicht-zur-echten-aufrufform`
-- learning-id: `f91ce630-765a-481f-8744-ef05ede66ea8`
+- learning-id: `f91ce630-765a-481f-8744-ef05ede66ea8`  <!-- markers only (substance: expired 2026-12-01, prose swept 2026-12-06) -->
 - learning-key: `anti-pattern/a-tool-result-on-an-agent-dispatch-is-a-launch-ack-under-async-dispatch-not-a-completion`
 - learning-id: `1151305b-7b16-4fbd-ada6-f481b985d3a6`  <!-- markers only (substance: expired 2026-11-12, prose swept 2026-11-07) -->
 - learning-key: `proven-pattern/ein-reviewer-mit-ausdruecklichem-widerlegungsauftrag-findet-was-test-gate-und-autor-gemeinsam-durchlassen`
@@ -91,7 +79,7 @@ Dropping a pair re-proposes its learning.
 - learning-key: `proven-pattern/widerlegungsauftrag-im-review-panel-1-high-8-med-in-eigenem-wellen-code-bei-gruenem-full-gate`
 - learning-id: `8666f264-4705-4696-8b3a-2e312d269716`  <!-- markers only (folded: § Das REFUTE-Panel fand 5 HIGH + 7 MED bei 18021 gruenen Tests — zwei davon Regressionen derselben Session) -->
 - learning-key: `proven-pattern/ein-externes-modell-als-zweitgutachter-prueft-das-artefakt-ein-claude-panel-den-tree-codex-fand-den-p1-den-vier-claude-reviewer-nicht-sahen`
-- learning-id: `7485603f-c174-41cb-b42f-a8fea9465d0c`
+- learning-id: `7485603f-c174-41cb-b42f-a8fea9465d0c`  <!-- markers only (substance: expired 2026-12-05, prose swept 2026-12-06) -->
 - learning-key: `proven-pattern/discovery-welle-widerlegte-3-von-16-issue-praemissen-vor-dem-ersten-edit`
 - learning-id: `lrn-mtrngrpt-0`
 - learning-key: `anti-pattern/der-agenten-rueckgabewert-ist-die-letzte-nachricht-ein-psa-006-nachtrag-verdraengt-den-report`

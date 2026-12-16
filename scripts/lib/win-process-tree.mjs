@@ -1,6 +1,7 @@
 /** Windows tree cleanup: CIM identities via PowerShell 7 or 5.1, then taskkill and readback. */
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { spawnSync } from './native-command.mjs';
 
 // Ceiling per native call: 5 s. Revisit if measured CIM startup exceeds this;
@@ -87,14 +88,15 @@ export function readWindowsProcessTable({ env = process.env, existsSyncFn = exis
     if (hostTimedOut) { reasons.push(`${path.win32.basename(file)}: skipped after timeout (host overloaded)`); continue; }
     const budget = Math.min(timeout, total - spent);
     if (budget <= 0) { reasons.push(`${path.win32.basename(file)}: no budget left`); continue; }
-    const started = Date.now();
+    const started = performance.now(); // #2458: monotonic, like every budget here
     try {
       return parseSnapshot(spawnSyncFn(file, ['-NoProfile', '-NonInteractive', '-Command', CIM_PROCESS_QUERY],
         { ...OPTIONS, timeout: budget }));
     } catch (err) {
       // A timed-out call consumes its whole budget even if the clock reads less.
       const timedOut = err.message === 'ETIMEDOUT';
-      spent += timedOut ? budget : Math.max(Date.now() - started, 0);
+      // Rounded up: spawnSync rejects a non-integer timeout, and up is the safe side.
+      spent += timedOut ? budget : Math.max(Math.ceil(performance.now() - started), 0);
       hostTimedOut ||= timedOut;
       reasons.push(`${path.win32.basename(file)}: ${err.message}`);
     }
@@ -142,7 +144,7 @@ export function killWindowsProcessTree(pid, {
   verifyTree = true,
 } = {}) {
   const base = { signalsSent: [], aborted: null };
-  const startedAt = Date.now();
+  const startedAt = performance.now(); // #2458: monotonic kill budget
   const unknown = reason => ({ ...base, ok: false, survivors: null, error: `nicht messbar auf win32: ${reason}` });
   // The reason text, without `Error:` noise, prefixed with the step that failed.
   const failedAt = (step, err) => `${step}: ${err?.unmeasurable ?? err?.message ?? String(err)}`;
@@ -198,7 +200,7 @@ export function killWindowsProcessTree(pid, {
 
   // The kill itself was attempted above; only the read-back is skipped when the
   // whole-kill budget is spent, and that reads as unmeasurable, never as 0.
-  const left = KILL_TREE_BUDGET_MS - (Date.now() - startedAt);
+  const left = KILL_TREE_BUDGET_MS - Math.ceil(performance.now() - startedAt);
   if (left <= 0) return unknown('post-kill snapshot skipped: no budget left (step: cim-snapshot-after)');
   let after;
   try {

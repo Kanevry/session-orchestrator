@@ -50,6 +50,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 
 import { writeJsonAtomicSync } from './io.mjs';
 import { hostnamesMatch, lockHostCandidate, stableHostname } from './host-identity.mjs';
@@ -533,13 +534,14 @@ export function releaseFileLock(lockPath, opts = {}) {
   const budget = typeof guardTimeoutMs === 'number' && guardTimeoutMs >= 0
     ? guardTimeoutMs
     : DEFAULT_RELEASE_GUARD_MS;
-  const deadline = Date.now() + budget;
+  // #2458: Use monotonic time for the deadline, wall time for lock age.
+  const deadline = performance.now() + budget;
   for (;;) {
     const guard = createAcquireGuard(lockPath, '.file.lock');
     if (guard.ok) break;
     if (guard.reason === 'fs-error') return { ok: false, reason: 'fs-error', error: guard.error, code: guard.code };
     // Never steal the guard (same rule as acquisition): wait, then give up.
-    if (Date.now() >= deadline) return { ok: false, reason: 'busy' };
+    if (performance.now() >= deadline) return { ok: false, reason: 'busy' };
     sleepSync(RELEASE_GUARD_POLL_MS);
   }
 
@@ -610,12 +612,12 @@ function releaseGuardedFileLock(lockPath, holder) {
  * @param {number} ms
  */
 function sleepSync(ms) {
-  const end = Date.now() + ms;
+  const end = performance.now() + ms;
   try {
     const sab = new Int32Array(new SharedArrayBuffer(4));
     Atomics.wait(sab, 0, 0, ms);
   } catch {
-    while (Date.now() < end) { /* spin */ }
+    while (performance.now() < end) { /* spin */ }
   }
 }
 
@@ -667,7 +669,8 @@ export async function withFileLock(lockPath, fn, opts = {}) {
 
   const effectiveTimeout = typeof timeoutMs === 'number' && timeoutMs >= 0 ? timeoutMs : 10000;
   const effectivePoll = typeof pollMs === 'number' && pollMs > 0 ? pollMs : 100;
-  const deadline = Date.now() + effectiveTimeout;
+  // #2458: Use monotonic time for the deadline, wall time for lock age.
+  const deadline = performance.now() + effectiveTimeout;
 
   let acquired;
   // First iteration runs unconditionally so timeoutMs:0 still attempts once.
@@ -680,7 +683,7 @@ export async function withFileLock(lockPath, fn, opts = {}) {
     if (attempt.reason === 'fs-error') {
       return { ok: false, reason: 'fs-error', error: attempt.error, code: attempt.code };
     }
-    if (Date.now() >= deadline) {
+    if (performance.now() >= deadline) {
       return { ok: false, reason: 'timeout', existing: attempt.existing ?? null };
     }
     if (sync) {

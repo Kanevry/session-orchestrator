@@ -14,13 +14,12 @@ import {
   checkPaths,
   FOREGROUND_BUDGET_S,
   GATE_CHECK,
-  criteriaFromMvp,
-  criteriaFromPrd,
   draftContract,
   gateArgv,
   goalFileName,
   goalLine,
   goalRecord,
+  isDraftedWiringCheck,
   isCommitSha,
   isValidContractId,
   parseVersionFileName,
@@ -29,6 +28,7 @@ import {
   resultLines,
   reviewHash,
   reviseContract,
+  sourceCriteriaOf,
   sourceDrift,
   verifyContract,
   verifyRecord,
@@ -53,7 +53,12 @@ yourself afterwards; only its exit 0 counts.
 Verbs:
   draft   --from <MVP.md|prd.md>   Write v001 from the MVP.md "MVP Scope (IN)" items
                                    (MVP-NNN) or the PRD "3. Acceptance Criteria"
-                                   gherkin blocks (<area>-<n>). Every criterion starts at
+                                   gherkin blocks (<area>-<n>) plus its "Wiring" rows
+                                   (wiring-<piece>). A wiring row starts as required with
+                                   check grep -nF -e <anchor> -- <file> (10 s); one without
+                                   anchor, with a path outside the repo or with its own
+                                   check: stays unset. Wiring rows without an MVP item or
+                                   gherkin block are refused. Every other criterion starts at
                                    level "unset": set required/optional, and give each
                                    required criterion check.argv (run without a shell)
                                    or external.issue (its [Abnahme] issue; "pending" until
@@ -80,7 +85,8 @@ Verbs:
                                    its argv that was in approval.commit changed since,
                                    added-since-approval when a path that was not in that commit
                                    exists now, or paths-not-measurable when that cannot be told;
-                                   the verdict stays the same. Every run, a refused one too,
+                                   the verdict stays the same. A drafted wiring grep is never
+                                   marked: its file is meant to change. Every run, a refused one too,
                                    replaces vNNN.verify.json (per-criterion result, no check
                                    output): beside the contract, or in the main checkout when
                                    verify runs in a linked worktree.
@@ -246,7 +252,7 @@ function sourceCriteria(repoRoot, contract) {
   } catch {
     return null;
   }
-  return contract.source.kind === 'prd' ? criteriaFromPrd(text) : criteriaFromMvp(text);
+  return sourceCriteriaOf(text, contract.source.kind === 'prd' ? 'prd' : 'mvp').criteria;
 }
 
 /**
@@ -353,7 +359,7 @@ function pathDriftFor(check, repoRoot, commit) {
 function approvalPathWarnings(contract, repoRoot, commit) {
   if (!isCommitSha(commit)) return [];
   const out = [];
-  for (const c of contract.criteria.filter((x) => x.level === 'required' && x.check)) {
+  for (const c of contract.criteria.filter((x) => x.level === 'required' && x.check && !isDraftedWiringCheck(x))) {
     const { paths = [] } = reviewedPaths(c.check, repoRoot);
     for (const p of paths) {
       if (!inCommit(repoRoot, commit, p)) {
@@ -406,10 +412,24 @@ function runtimePath(repoRoot, id, fileName) {
   return mapped === verifiedMainCheckout(repoRoot) && gitIgnores(mapped, rel) === true ? join(mapped, rel) : join(repoRoot, rel);
 }
 
-/** The measuring checkout may differ from the checkout that receives its record. */
+/**
+ * The measuring checkout may differ from the checkout that receives its record.
+ * `main` only for a checkout whose `.git` is a directory; a directory without
+ * git, or a worktree the tool cannot verify (relative back-pointers, a forged
+ * `.git` file), is `unverified` (#2355).
+ */
 function runtimeProvenance(repoRoot) {
   const head = gitHead(repoRoot);
-  if (!verifiedMainCheckout(repoRoot)) return { checkout: { kind: 'main', name: null }, head };
+  if (!verifiedMainCheckout(repoRoot)) {
+    const root = dotGitAncestor(repoRoot);
+    let kind = 'unverified';
+    try {
+      if (root && statSync(join(root, '.git')).isDirectory()) kind = 'main';
+    } catch {
+      // `.git` vanished between the two reads: stays unverified.
+    }
+    return { checkout: { kind, name: null }, head };
+  }
   const root = dotGitAncestor(repoRoot);
   let name = basename(root);
   try {
@@ -471,10 +491,11 @@ async function main(argv) {
     } catch (error) {
       throw new CliError(`cannot read ${values.from}: ${error.message}`, EXIT.SYSTEM);
     }
-    const mvp = criteriaFromMvp(text);
-    const prd = mvp.length ? [] : criteriaFromPrd(text);
-    const criteria = mvp.length ? mvp : prd;
-    if (criteria.length === 0) throw new CliError(`${values.from}: no "MVP Scope (IN)" items and no "3. Acceptance Criteria" gherkin blocks found`);
+    const { kind, criteria } = sourceCriteriaOf(text);
+    // Wiring rows alone are no acceptance contract: a full PRD keeps its criteria in § 5.A (EARS), which draft does not read,
+    // and a draft of GATES plus wiring would approve without a single feature criterion (#2467 review).
+    const wiringRows = criteria.filter((c) => c.wiring).length;
+    if (criteria.length === wiringRows) throw new CliError(`${values.from}: no "MVP Scope (IN)" items and no "3. Acceptance Criteria" gherkin blocks found${wiringRows ? ` (${wiringRows} Wiring rows alone are not drafted; § 5.A EARS criteria are not read)` : ''}`);
     if (listVersions(contractDir(repoRoot, id)).length) throw new CliError(`acceptance contract "${id}" exists; use revise for a change`);
     const path = join(contractDir(repoRoot, id), versionFileName(1));
     const relPath = relative(repoRoot, path).split('\\').join('/');
@@ -483,14 +504,14 @@ async function main(argv) {
     const contract = draftContract({
       id,
       sourcePath: relative(repoRoot, sourcePath).split('\\').join('/'),
-      sourceKind: mvp.length ? 'mvp' : 'prd',
+      sourceKind: kind,
       criteria,
     });
     writeNew(path, contract);
     const rel = relative(repoRoot, path);
     return {
-      json: { verb, id, version: 1, path: rel, criteria: criteria.length },
-      text: `drafted ${rel} with ${criteria.length} criteria (level unset; set required/optional and checks, then approve)\n`,
+      json: { verb, id, version: 1, path: rel, criteria: criteria.length, wiring: wiringRows },
+      text: `drafted ${rel} with ${criteria.length} criteria (${wiringRows ? `${wiringRows} Wiring rows; those with a grep check start required, ` : ''}every other level unset; set required/optional and checks, then approve)\n`,
       code: 0,
     };
   }
@@ -604,7 +625,8 @@ async function main(argv) {
   const pathChanges = new Map(
     contract.criteria
       .filter((c) => c.level === 'required' && c.check)
-      .map((c) => [c.id, pathDriftFor(c.check, repoRoot, commit)]),
+      // A wiring grep names the file the piece is wired into: that file is meant to change after approval (#2467).
+      .map((c) => [c.id, isDraftedWiringCheck(c) ? 'none' : pathDriftFor(c.check, repoRoot, commit)]),
   );
   if ([...pathChanges.values()].includes('not-measurable')) {
     if (!commit) notes.push('the approval records no commit, so changes to check paths since approval are not measurable');

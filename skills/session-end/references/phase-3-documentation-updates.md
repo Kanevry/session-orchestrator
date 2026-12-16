@@ -73,7 +73,7 @@ Review `<state-dir>/rules/` files that are relevant to this session's work:
    console.log(res.written ? 'STATE.md completed: ' + res.path : 'STATE.md NOT written (' + (res.reason ?? 'no change') + '): ' + res.path);
    "
    ```
-   No-op if the file has no frontmatter. `reason: 'foreign-state-md'` means the path holds another session's completed record — report it as a Deviation, never hand-edit it.
+   No-op if the file has no frontmatter. `reason: 'foreign-state-md'` means the path holds another session's completed record or the plan of a session still registered on this host — report it as a Deviation, never hand-edit it.
 2. Keep the file as a record — do NOT delete it (next session-start reads it)
 
 If STATE.md doesn't exist, skip this subsection.
