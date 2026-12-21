@@ -23,7 +23,7 @@ import { join } from 'node:path';
 
 import { createGitRunner, findExcludedCitations, readSourcePolicy, writeSnapshotTree } from './github-export.mjs';
 import { isPublicExportExcluded } from './validate/check-owner-leakage.mjs';
-import { writeJsonAtomicSync } from './io.mjs';
+import { sleepSync, writeJsonAtomicSync } from './io.mjs';
 import { runRemoteGate } from './pre-push-remote-gate.mjs';
 import { registerExitCleanup, spawnInGroup } from './process-group.mjs';
 import { spawnSync } from './native-command.mjs';
@@ -343,7 +343,7 @@ function removeTreeOnExit(dir) {
       return;
     } catch (err) {
       if (attempt > 3 || !RM_RETRY_CODES.has(err?.code)) throw err;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * attempt);
+      sleepSync(50 * attempt);
     }
   }
 }

@@ -26,7 +26,7 @@
  * Identity (#1839): the semantic id collides across repos on the same day. When
  * this process's native id (`readProcessLocalSessionIds()`: platform-selected
  * `CLAUDE_CODE_SESSION_ID` / `CODEX_THREAD_ID`, none when an inherited id
- * contradicts the other) is a native UUID, it is stamped as `session_uuid`
+ * contradicts the other) is a UUID matching the declared platform, it is stamped as `session_uuid`
  * (a process-local witness, overriding any input value); otherwise an input
  * `session_uuid` is kept and validated. When the semantic file is
  * occupied by another repo and a `session_uuid` is set, the check-in is written
@@ -61,7 +61,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { kontextK, measureContext } from './lib/context-threshold.mjs';
-import { emitEvent } from './lib/events.mjs';
+import { attributionForRecord, emitEvent } from './lib/events.mjs';
 import {
   checkinPath,
   fleetIntegrationEnabled,
@@ -239,25 +239,30 @@ async function main() {
     lead: null,
     vorgaenger: handoverPredecessor(input.auftrag_ref),
   };
-  // A process-local witness replaces a shared one (#1839, #1845). Precedence:
-  // the native id from readProcessLocalSessionIds() overrides an input
-  // `session_uuid`; with no native id the input value is kept and validated.
-  // The reader confirms the platform: SO_PLATFORM=claude reads only
-  // CLAUDE_CODE_SESSION_ID, =codex only CODEX_THREAD_ID, =cursor/pi neither — so
-  // a declared Codex child that inherited the parent's Claude id stamps nothing.
-  // Unset SO_PLATFORM still stamps the single id present (none when the two
-  // contradict): no Claude hook command sets SO_PLATFORM (hooks/hooks.json),
-  // and hook env never reaches the Bash shell this CLI runs in, so requiring it
-  // would drop the UUID from every Claude Code check-in.
-  // BV-004 ceiling: a child with unset SO_PLATFORM that inherits ONLY
-  // CLAUDE_CODE_SESSION_ID still stamps its parent's UUID (the repo check
-  // confines any mix-up to one repo); revisit when harness shells export SO_PLATFORM.
-  const [nativeId] = readProcessLocalSessionIds();
-  if (isNativeUuid(nativeId)) record.session_uuid = nativeId;
+  // Select before checking stdin. A declared check-in platform can veto an
+  // inherited id, never disambiguate two process ids (#1839, #1845).
+  const [candidate] = readProcessLocalSessionIds();
+  const selected = process.env.SO_PLATFORM?.trim();
+  const claudeId = process.env.CLAUDE_CODE_SESSION_ID?.trim();
+  const codexId = process.env.CODEX_THREAD_ID?.trim();
+  const claude = candidate && candidate === claudeId;
+  const codex = candidate && candidate === codexId;
+  // Headless describes the invocation, not the harness. Preserve the single
+  // native id there even in a shell without SO_PLATFORM.
+  const platform = record.plattform === 'kopflos' ? selected : record.plattform;
+  const compatible = !selected || selected === platform;
+  const matches = !platform || (platform === 'claude' && claude) || (platform === 'codex' && codex);
+  const nativeId = isNativeUuid(candidate) && compatible && matches ? candidate : undefined;
+  if (nativeId) {
+    record.session_uuid = nativeId;
+  } else {
+    // CLI process only. emitEvent reads the environment again for both the
+    // lock and wave, including on rejection. Neither may restore a vetoed id.
+    delete process.env.CLAUDE_CODE_SESSION_ID;
+    delete process.env.CODEX_THREAD_ID;
+  }
   if (!Object.hasOwn(input, 'kontext_k')) {
-    const ownClaudeSession = isNativeUuid(nativeId)
-      && nativeId === process.env.CLAUDE_CODE_SESSION_ID?.trim()
-      && !['codex', 'cursor', 'pi'].includes(process.env.SO_PLATFORM?.trim());
+    const ownClaudeSession = nativeId && claude && platform !== 'codex';
     // The transcript lives under the folder the session was STARTED in, which
     // differs from the explicit worktree or cwd when the session works in a
     // worktree (#2320). locateOwnTranscript() tries the path derived from
@@ -303,10 +308,23 @@ async function main() {
   }
   const navigatorAdresse = record.lead?.adresse ?? null;
 
-  const repoRoot = explicitRoot ?? ((process.env.CLAUDE_PROJECT_DIR || '').trim() || process.cwd());
+  // A nested shell can inherit its parent's CLAUDE_PROJECT_DIR. Keep the
+  // legacy Claude default unless the process ids disagree or another harness
+  // was selected. An explicit project always wins, even from the plugin root.
+  const ambiguous = !platform && claudeId && codexId && claudeId !== codexId;
+  const launcher = platform || (codex && !claude ? 'codex' : 'claude');
+  const project = compatible && !ambiguous && ['claude', 'codex', 'cursor', 'pi'].includes(launcher)
+    ? process.env[`${launcher.toUpperCase()}_PROJECT_DIR`] : undefined;
+  // Whitespace can distinguish two project directories. Test for a blank
+  // variable without trimming a path into a different repository.
+  const repoRoot = explicitRoot ?? (project?.trim() ? project : process.cwd());
+  const requireEventRoot = () => {
+    if (!path.isAbsolute(repoRoot)) throw Object.assign(new Error('Invalid project directory'), { code: 'EINVAL' });
+  };
   /** @param {string} reason @param {'uuid'|'none'} fallback */
   const emitRejected = async (reason, fallback) => {
     try {
+      requireEventRoot();
       await emitEvent(
         'orchestrator.fleet.checkin_rejected',
         { session: record.session, repo: record.repo, reason, fallback },
@@ -347,17 +365,20 @@ async function main() {
 
   let event = true;
   try {
-    await emitEvent(
-      'orchestrator.fleet.checkin',
-      {
-        session: record.session,
-        repo: record.repo,
-        modus: record.modus,
-        kandidaten: record.kandidaten,
-        navigator_state: navigatorState,
-      },
-      { repoRoot },
-    );
+    requireEventRoot();
+    const payload = {
+      session: record.session,
+      repo: record.repo,
+      modus: record.modus,
+      kandidaten: record.kandidaten,
+      navigator_state: navigatorState,
+    };
+    // A caller-supplied id suppresses emitEvent's lock pair and semantic wave.
+    // Only fill a gap, using the process witness (never stdin's session_uuid).
+    const local = nativeId && !attributionForRecord(repoRoot).session_id
+      ? { ...payload, session_id: nativeId }
+      : payload;
+    await emitEvent('orchestrator.fleet.checkin', local, { repoRoot, webhookPayload: payload });
   } catch (err) {
     event = false;
     process.stderr.write(

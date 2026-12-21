@@ -6,9 +6,8 @@
  * `./lib/security/contract.mjs`) and prints its Result. The CLI only reads: it
  * writes no file and emits no event — the skill layer does that.
  */
-import { existsSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { statSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -18,7 +17,6 @@ import { MODES, renderText, resultProblem } from './lib/security/contract.mjs';
 const PREFIX = 'security:';
 const EXIT_DEGRADED = 1;
 const EXIT_USAGE = 2;
-const MODULE_DIR = join(dirname(fileURLToPath(import.meta.url)), 'lib', 'security');
 
 // Literal specifiers (not a computed path) so the repo's reachability census
 // sees every mode module as reached from this CLI. Keys must equal MODES.
@@ -140,18 +138,18 @@ export async function main(argv = process.argv.slice(2)) {
     return 0;
   }
 
-  const file = join(MODULE_DIR, `${opts.mode}.mjs`);
-  if (!existsSync(file)) {
-    process.stderr.write(`${PREFIX} mode ${opts.mode} not available in this build\n`);
-    return EXIT_USAGE;
-  }
-
+  // Full plugin exports load chunks. Only the loader knows the module path.
+  let mod;
   let result;
   try {
-    const mod = await LOADERS[opts.mode]();
+    mod = await LOADERS[opts.mode]();
     if (typeof mod.run !== 'function') throw new TypeError(`${opts.mode}.mjs exports no run()`);
     result = await mod.run({ repoRoot: opts.repoRoot, ref: opts.ref, env: process.env, now: new Date() });
   } catch (err) {
+    if (mod === undefined && err instanceof Error && 'code' in err && err.code === 'ERR_MODULE_NOT_FOUND') {
+      process.stderr.write(`${PREFIX} mode ${opts.mode} not available in this build\n`);
+      return EXIT_USAGE;
+    }
     process.stderr.write(`${PREFIX} mode ${opts.mode} failed: ${err instanceof Error ? `${err.name}: ${err.message.split('\n')[0]}` : String(err)}\n`);
     return EXIT_USAGE;
   }

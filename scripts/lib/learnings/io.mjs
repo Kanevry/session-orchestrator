@@ -16,14 +16,18 @@ import {
 } from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { withFileLock } from '../file-lock.mjs';
+import { isPathInside } from '../path-utils.mjs';
+import { openNoFollow } from '../no-follow-open.mjs';
 import { atomicWriteText, envelopeToError } from '../io.mjs';
 import { digestSha256 } from '../crypto-digest-utils.mjs';
 import {
   validateLearning,
   normalizeLearning,
+  SessionMaskError,
   CURRENT_SCHEMA_VERSION,
   deriveExpiresAt,
   ValidationError,
@@ -56,13 +60,14 @@ import {
 // measured.
 
 /**
- * Raw text of `filePath`, or `null` when the file does not exist.
+ * File contents, or `null` when the file does not exist.
  * @param {string} filePath
- * @returns {Promise<string|null>}
+ * @param {'utf8'|null} [encoding] Pass null to keep even a torn UTF-8 suffix verbatim.
+ * @returns {Promise<string|Buffer|null>}
  */
-async function readRawOrNull(filePath) {
+async function readRawOrNull(filePath, encoding = 'utf8') {
   try {
-    return await readFile(filePath, 'utf8');
+    return await readFile(filePath, encoding);
   } catch (err) {
     if (err?.code === 'ENOENT') return null;
     throw err;
@@ -71,11 +76,11 @@ async function readRawOrNull(filePath) {
 
 /**
  * Ids of every JSONL line in `raw` that parses to an object with a non-empty
- * string `id`. Malformed lines are tolerated (skipped).
+ * string `id`. The prompt projection needs complete exclusion lists.
  * @param {string|null} raw
  * @returns {Set<string>}
  */
-function idsOfJsonl(raw) {
+function idsOfJsonl(raw, strict = false) {
   const ids = new Set();
   if (!raw) return ids;
   for (const line of raw.split('\n')) {
@@ -83,8 +88,9 @@ function idsOfJsonl(raw) {
     try {
       const rec = JSON.parse(line.charCodeAt(0) === 0xfeff ? line.slice(1) : line);
       if (rec && typeof rec.id === 'string' && rec.id.length > 0) ids.add(rec.id);
+      else if (strict) throw new Error('Missing exclusion ID');
     } catch {
-      // another file's malformed line — not ours to report
+      if (strict) throw new Error('Incomplete inbox exclusions');
     }
   }
   return ids;
@@ -101,23 +107,26 @@ function idsOfJsonl(raw) {
  *
  * @param {string} filePath
  * @param {object[]} liveEntries
+ * @param {{redactDiagnostics?: boolean, strictHardwareMask?: boolean}} [options] Export-only checks.
+ * @param {(path: string) => Promise<string|null>} [projectRead] Confined prompt reader, without ID diagnostics.
  * @returns {Promise<null | {visible: object[], visibleIds: Set<string>,
  *   unreceiptedArchivedIds: Set<string>, unreceiptedLiveIds: Set<string>,
  *   counts: {visible: number, hidden: number, malformed: number}, tokenText: string}>}
  */
-async function readInboxView(filePath, liveEntries) {
+async function readInboxView(filePath, liveEntries, options, projectRead) {
+  const read = projectRead ?? readRawOrNull;
   if (!isCanonicalStore(filePath)) return null;
-  const inboxRaw = await readRawOrNull(inboxPathFor(filePath));
+  const inboxRaw = await read(inboxPathFor(filePath));
   if (inboxRaw === null) return null;
-  const receiptsRaw = (await readRawOrNull(receiptsPathFor(filePath))) ?? '';
-  const archiveRaw = (await readRawOrNull(archivePathFor(filePath))) ?? '';
-  const receiptedIds = idsOfJsonl(receiptsRaw);
-  const archivedIds = idsOfJsonl(archiveRaw);
+  const receiptsRaw = (await read(receiptsPathFor(filePath))) ?? '';
+  const archiveRaw = (await read(archivePathFor(filePath))) ?? '';
+  const receiptedIds = idsOfJsonl(receiptsRaw, !!projectRead);
+  const archivedIds = idsOfJsonl(archiveRaw, !!projectRead);
   const excluded = new Set([...receiptedIds, ...archivedIds]);
   for (const e of liveEntries) {
     if (typeof e?.id === 'string' && e.id.length > 0) excluded.add(e.id);
   }
-  const parsed = parseLearningsText(inboxRaw);
+  const parsed = parseLearningLines(inboxRaw, !projectRead, options);
   const visible = [];
   const visibleIds = new Set();
   // Inbox ids the LOCAL archive hides but no receipt covers: a writer that
@@ -132,9 +141,13 @@ async function readInboxView(filePath, liveEntries) {
     liveEntries.map((e) => e?.id).filter((id) => typeof id === 'string' && id.length > 0)
   );
   const unreceiptedLiveIds = new Set();
+  let unkeyed = 0;
   for (const e of parsed.entries) {
     const id = e?.id;
-    if (typeof id !== 'string' || id.length === 0) continue;
+    if (typeof id !== 'string' || id.length === 0) {
+      if (projectRead) unkeyed++;
+      continue;
+    }
     if (archivedIds.has(id) && !receiptedIds.has(id)) unreceiptedArchivedIds.add(id);
     if (liveIds.has(id) && !receiptedIds.has(id)) unreceiptedLiveIds.add(id);
     if (excluded.has(id) || visibleIds.has(id)) continue;
@@ -148,8 +161,8 @@ async function readInboxView(filePath, liveEntries) {
     unreceiptedLiveIds,
     counts: {
       visible: visible.length,
-      hidden: parsed.entries.length - visible.length,
-      malformed: parsed.malformed.length,
+      hidden: parsed.entries.length - visible.length - unkeyed,
+      malformed: parsed.malformed.length + unkeyed,
     },
     tokenText: `\u0000${inboxRaw}\u0000${receiptsRaw}\u0000${archiveRaw}`,
   };
@@ -390,6 +403,51 @@ function serializeLearningLineChecked(validated, { legacyTolerant = false } = {}
 // ---------------------------------------------------------------------------
 
 /**
+ * Read the live file once for the local prompt projection. Preserve the active
+ * reader's raw fields and avoid normalizer diagnostics containing private IDs.
+ * Missing live store skips the phase, even when an inbox exists. Incomplete
+ * inbox reads preserve the live surface without guessing which IDs are visible.
+ * @param {string} filePath
+ * @param {string} ledgerRoot The owning checkout selected by resolveLedgerRoot.
+ */
+export async function readLearningSurface(filePath, ledgerRoot) {
+  const root = realpathSync(ledgerRoot);
+  async function projectRead(file) {
+    let target;
+    try {
+      target = realpathSync(file);
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+    if (!isPathInside(target, root)) throw new Error('Ledger outside project');
+    const handle = await openNoFollow(target);
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.nlink !== 1) throw new Error('Invalid project ledger');
+      return await handle.readFile('utf8');
+    } finally {
+      await handle.close();
+    }
+  }
+
+  const raw = await projectRead(filePath);
+  if (raw === null) return null;
+  const { entries, malformed } = parseLearningLines(raw, false);
+  let view;
+  try {
+    view = await readInboxView(filePath, entries, undefined, projectRead);
+  } catch {
+    return { entries, malformed: malformed.length, inboxUnavailable: true };
+  }
+  return {
+    entries: view ? entries.concat(view.visible) : entries,
+    malformed: malformed.length + (view?.counts.malformed ?? 0),
+    inboxUnavailable: false,
+  };
+}
+
+/**
  * Read all learnings from the given JSONL path. Returns normalized entries
  * (missing extended fields are defaulted). Malformed lines are skipped with
  * their raw text preserved in the result's `malformed` array, and their
@@ -402,14 +460,15 @@ function serializeLearningLineChecked(validated, { legacyTolerant = false } = {}
  * an inbox file the result is unchanged (no `inbox` key).
  *
  * @param {string} filePath — absolute or project-relative path to learnings.jsonl
+ * @param {{redactDiagnostics?: boolean, strictHardwareMask?: boolean}} [options] Export-only checks.
  * @returns {Promise<{entries: object[], malformed: string[], malformedLineNumbers: number[],
  *   inbox?: {visible: number, hidden: number, malformed: number}}>}
  */
-export async function readLearnings(filePath) {
+export async function readLearnings(filePath, options) {
   const base = existsSync(filePath)
-    ? parseLearningsText(await readFile(filePath, 'utf8'))
+    ? parseLearningsText(await readFile(filePath, 'utf8'), options)
     : { entries: [], malformed: [], malformedLineNumbers: [] };
-  const view = await readInboxView(filePath, base.entries);
+  const view = await readInboxView(filePath, base.entries, options);
   if (!view) return base;
   return { ...base, entries: [...base.entries, ...view.visible], inbox: view.counts };
 }
@@ -462,10 +521,15 @@ export async function readLearningsSnapshot(filePath) {
  * artefact the drop-malformed preview reports as `bom`.
  *
  * @param {string} raw
+ * @param {{redactDiagnostics?: boolean, strictHardwareMask?: boolean}} [options] Export-only checks.
  * @returns {{entries: object[], malformed: string[], malformedLineNumbers: number[]}}
  *   `malformedLineNumbers[i]` is the 1-based line of `malformed[i]` in `raw`
  */
-export function parseLearningsText(raw) {
+export function parseLearningsText(raw, options) {
+  return parseLearningLines(raw, true, options);
+}
+
+function parseLearningLines(raw, normalize, options) {
   const entries = [];
   const malformed = [];
   const malformedLineNumbers = [];
@@ -476,8 +540,9 @@ export function parseLearningsText(raw) {
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new TypeError('not a JSON object');
       }
-      entries.push(normalizeLearning(parsed));
-    } catch {
+      entries.push(normalize ? normalizeLearning(parsed, options) : parsed);
+    } catch (error) {
+      if (error instanceof SessionMaskError) throw error;
       malformed.push(line);
       malformedLineNumbers.push(i + 1);
     }
@@ -710,6 +775,9 @@ async function rotateBackups(dir, baseName, keep = BACKUP_KEEP) {
  *   `NaN`) is still caught by the #662 checked serializer regardless of this
  *   flag — see {@link serializeLearningLineChecked}. Pass `false` to restore
  *   the fully-strict behaviour from before the legacy-store tolerance.
+ * - `preserveExisting`: require the live normalized records as the exact
+ *   prefix of the supplied batch. Keep their original bytes (including
+ *   malformed lines) and append only the validated suffix under the same lock.
  * - `malformedLines` (#1489): raw text of store lines that did not parse —
  *   the `malformed` array {@link readLearnings} returns. Written back
  *   verbatim, one per line, AFTER the validated records. A round-trip writer
@@ -724,7 +792,7 @@ async function rotateBackups(dir, baseName, keep = BACKUP_KEEP) {
  *
  * @param {string} filePath
  * @param {object[]} entries
- * @param {{dryRun?: boolean, backup?: boolean, legacyTolerant?: boolean, malformedLines?: string[]}} [opts]
+ * @param {{dryRun?: boolean, backup?: boolean, legacyTolerant?: boolean, malformedLines?: string[], preserveExisting?: boolean, redactDiagnostics?: boolean, strictHardwareMask?: boolean}} [opts]
  * @returns {Promise<object[]>} validated entries (always returned, even dryRun)
  * @throws {LearningsStoreRoleError} non-dry rewrite of the canonical store while
  *   the host's store role is invalid (#1516; nothing written)
@@ -732,8 +800,11 @@ async function rotateBackups(dir, baseName, keep = BACKUP_KEEP) {
 export async function rewriteLearnings(
   filePath,
   entries,
-  { dryRun = false, backup = true, legacyTolerant = true, malformedLines } = {}
+  { dryRun = false, backup = true, legacyTolerant = true, malformedLines, preserveExisting = false, redactDiagnostics = false, strictHardwareMask = false } = {}
 ) {
+  if (preserveExisting && malformedLines !== undefined) {
+    throw new TypeError('rewriteLearnings: preserveExisting cannot replace malformed lines');
+  }
   if (
     malformedLines !== undefined &&
     (!Array.isArray(malformedLines) ||
@@ -773,20 +844,27 @@ export async function rewriteLearnings(
   // and the rename. The CALLER's read must sit inside the same lock for a
   // read-modify-write to be safe — this call joins it reentrantly.
   await withLearningsLock(filePath, async () => {
-    const liveRaw = canonical || malformedLines === undefined ? await readRawOrNull(filePath) : null;
-    // Default: the store's own malformed lines as they stand right now, read
-    // under the lock that guards the rename below.
-    const kept =
-      malformedLines ?? (liveRaw !== null ? parseLearningsText(liveRaw).malformed : []);
+    const raw = canonical || malformedLines === undefined
+      ? await readRawOrNull(filePath, preserveExisting ? null : 'utf8') : null;
+    const live = raw === null ? { entries: [], malformed: [] } : parseLearningsText(raw.toString(), { redactDiagnostics, strictHardwareMask });
     // Inbox records visible BEFORE this rewrite (#1516); those the batch now
     // carries into the live store get a receipt after the rename.
-    const inboxView = canonical
-      ? await readInboxView(filePath, liveRaw !== null ? parseLearningsText(liveRaw).entries : [])
-      : null;
-    // Malformed lines last, each newline-terminated: a truncated final line
-    // otherwise fuses with the next append into one more unparseable line.
-    const body = lines.join('') + kept.map((l) => `${l}\n`).join('');
-
+    const inboxView = canonical ? await readInboxView(filePath, live.entries, { redactDiagnostics, strictHardwareMask }) : null;
+    let body;
+    if (preserveExisting) {
+      // Only live rows are already on disk. Visible inbox rows still belong
+      // in the suffix so the normal ingestion and receipt contract holds.
+      const count = live.entries.length;
+      if (!isDeepStrictEqual(live.entries, entries.slice(0, count))) {
+        throw new ValidationError('rewriteLearnings: live prefix changed');
+      }
+      const lead = raw?.length && raw.at(-1) !== 10 ? '\n' : '';
+      body = Buffer.concat([raw ?? Buffer.alloc(0), Buffer.from(lead + lines.slice(count).join(''))]);
+    } else {
+      // Always terminate a torn line before any future append (#1489).
+      const kept = malformedLines ?? live.malformed;
+      body = lines.join('') + kept.map((l) => l + '\n').join('');
+    }
 
     // Backup-before-rewrite (#721): snapshot the current store to a timestamped
     // sidecar BEFORE the destructive rename, then prune to keep-N. Only meaningful

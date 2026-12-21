@@ -5,7 +5,7 @@ discipline rules that *consumer* repos adopt via `/bootstrap --sync-rules`
 (sync logic: [`scripts/lib/rules-sync.mjs`](../scripts/lib/rules-sync.mjs)).
 
 It is **not** the always-on rule set of *this* repository — those live in
-[`.claude/rules/`](../.claude/rules/). The two directories share the name
+[`.claude/rules/`](https://github.com/Kanevry/session-orchestrator/tree/main/.claude/rules). The two directories share the name
 "rules" but play opposite roles: `rules/` ships rules **out** to other repos,
 `.claude/rules/` is what this repo runs on day-to-day.
 

@@ -516,6 +516,17 @@ under four contracts, all of them consequences of the four merge rules above:
    absorbed date stays absorbed after its prose is gone, and all 7 live
    sentences carry that number.
 
+**Reading the deep-session preview (#2442).** In the local
+`.orchestrator/tmp/learning-loop/<id>.json` report, `steps.rules_sweep.expired_entries`
+and each `details.rules_sweep.plans[].expired` count the seven-day selection.
+The per-file `current` object counts `expired`, `unexpired` and `unresolved`
+entries at report time, excluding provenance-only markers. Consolidated
+entries expire strictly after their stored timestamp. Single-entry files
+use the later deadline described below. An unsafe mapping gives `current: null`.
+`current.header_expired` reports the SO expiry gate alone. Path matches and
+native harness delivery require separate checks. Only the local report
+contains these details.
+
 **The `description:` is reported, never rewritten (#2023).** It is authored
 summary prose — it may enumerate the very lessons a rewrite removes — and no
 sweep can regenerate it honestly. Every `reason: 'expired-entries'` rewrite

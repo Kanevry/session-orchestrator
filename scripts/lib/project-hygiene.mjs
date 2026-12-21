@@ -43,6 +43,7 @@
 
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import * as yaml from 'js-yaml';
 import { tokenizeCommand, splitChainSegments, resolveSegmentVerb } from './command-blocker.mjs';
 import { parsePorcelainEntries } from './git-porcelain.mjs';
@@ -197,8 +198,8 @@ function isOwnRuntimeArtifact(porcelainPath) {
  * @param {string} repoRoot
  * @param {number} ballastMb
  * @param {{platform?: string, deadline?: number, clock?: () => number}} [host]
- *   platform and clock seams for regression tests; `deadline` (epoch ms on
- *   `clock`) bounds the whole sizing pass
+ *   `deadline` bounds the whole sizing pass, in ms on `clock`. Existing
+ *   callers without a clock pass epoch ms. SessionStart supplies both.
  * @returns {object[]}
  */
 export function checkIgnoredBallast(repoRoot, ballastMb = DEFAULT_BALLAST_MB, host = {}) {
@@ -311,12 +312,13 @@ function stripTrailingSlash(p) {
  * @param {string} repoRoot
  * @param {string[]} relPaths porcelain paths relative to repoRoot
  * @param {{platform?: string, deadline?: number, clock?: () => number}} [host]
- *   platform and clock seams for regression tests
+ *   A caller deadline defaults to epoch ms. Local chunk budgets are monotonic.
  * @returns {{sizes: Map<string, number>, expired: boolean}}
  */
-function duBytesBatch(repoRoot, relPaths, { platform = process.platform, deadline, clock = Date.now } = {}) {
+function duBytesBatch(repoRoot, relPaths, { platform = process.platform, deadline, clock: suppliedClock } = {}) {
   const sizes = new Map();
   const bounded = Number.isFinite(deadline);
+  const clock = suppliedClock ?? (bounded ? Date.now : () => performance.now());
   let expired = false;
   const existing = relPaths.filter((p) => existsSync(join(repoRoot, p)));
   for (let i = 0; i < existing.length; i += DU_CHUNK_SIZE) {
@@ -340,7 +342,10 @@ function duBytesBatch(repoRoot, relPaths, { platform = process.platform, deadlin
     }
     let out;
     try {
-      out = execFileSync(hookProgram('du', repoRoot), ['-skl', '--', ...chunk], {
+      const du = hookProgram('du', repoRoot);
+      const remaining = bounded ? deadline - clock() : 30_000;
+      if (remaining <= 0) { expired = true; break; }
+      out = execFileSync(du, ['-skl', '--', ...chunk], {
         cwd: repoRoot,
         // macOS du rewrites a non-ASCII name's bytes under the C locale (`ä`,
         // c3 a4, comes back as e4), so the echoed path no longer matched the
@@ -352,7 +357,7 @@ function duBytesBatch(repoRoot, relPaths, { platform = process.platform, deadlin
         stdio: ['ignore', 'pipe', 'ignore'],
         // A synchronous child is not preempted by the caller's deadline, so
         // its own timeout is the time left (at least 1 ms: 0 means "none").
-        timeout: bounded ? Math.max(1, Math.min(30_000, deadline - clock())) : 30_000,
+        timeout: Math.max(1, Math.min(30_000, Math.floor(remaining))),
       });
     } catch (err) {
       // Killed by a deadline-clamped timeout: its stdout is a partial sum.
@@ -384,11 +389,11 @@ const WALK_EXPIRED = Symbol('walk-expired');
  * {@link WALK_EXPIRED} when the deadline passed (unsized, never a partial
  * undercount).
  * @param {string} root
- * @param {number} deadline epoch ms on `clock`
- * @param {() => number} [clock]
+ * @param {number} deadline ms on `clock`
+ * @param {() => number} clock
  * @returns {number|null|typeof WALK_EXPIRED} bytes (KiB multiple)
  */
-function walkWinBytes(root, deadline, clock = Date.now) {
+function walkWinBytes(root, deadline, clock) {
   let blocks512 = 0;
   const stack = [root];
   let first = true;
@@ -989,12 +994,13 @@ export function checkTrackedSessionsLedger(repoRoot) {
  * read past roughly 25 findings. The caller renders the summary plus the top
  * findings and can use `mechanical` to route the fixable subset separately.
  *
- * @param {{ repoRoot: string, now?: number, thresholds?: object, deadline?: number }} opts
- *   `deadline` (epoch ms, #84) bounds the ignored-ballast sizing; omitted, the
- *   sizing keeps its own per-chunk 30 s budget
+ * @param {{ repoRoot: string, now?: number, thresholds?: object, deadline?: number, clock?: () => number }} opts
+ *   `deadline` bounds ignored-ballast sizing in ms on `clock` (default epoch ms).
+ *   SessionStart supplies a monotonic pair (#2463). Without a deadline each
+ *   chunk keeps its 30 s budget. Artifact ages still use epoch ms in `now`.
  * @returns {{ severity: 'warn', message: string, findings: object[], mechanical: number } | null}
  */
-export function checkProjectHygiene({ repoRoot, now = Date.now(), thresholds = {}, deadline } = {}) {
+export function checkProjectHygiene({ repoRoot, now = Date.now(), thresholds = {}, deadline, clock } = {}) {
   if (!repoRoot || typeof repoRoot !== 'string') return null;
   if (!existsSync(join(repoRoot, '.git'))) return null;
 
@@ -1009,7 +1015,7 @@ export function checkProjectHygiene({ repoRoot, now = Date.now(), thresholds = {
     const release = checkReleaseHygiene(repoRoot, releaseDriftCommits);
     if (release) findings.push(release);
 
-    findings.push(...checkIgnoredBallast(repoRoot, ballastMb, { deadline }));
+    findings.push(...checkIgnoredBallast(repoRoot, ballastMb, { deadline, clock }));
 
     const stale = checkStaleArtifacts(repoRoot, artifactAgeDays, now);
     if (stale) findings.push(stale);

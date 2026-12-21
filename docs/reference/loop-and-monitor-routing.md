@@ -264,6 +264,52 @@ Known limit: a source criterion switched to `external` and then struck from the
 PRD reports no drift, because nothing tells it apart from a hand-added External
 Acceptance row.
 
+**A green check must be able to turn red (#2519).** A check that cannot fail,
+such as `true`, proves nothing. A criterion therefore names the state its check
+must catch, next to `check.argv`:
+
+```json
+"check": {
+  "argv": ["node", "--test", "tests/login.test.mjs"],
+  "broken": {
+    "state": "the login accepts an empty password",
+    "edits": [{ "path": "src/login.mjs", "find": "if (!password) deny();", "replace": "" }]
+  }
+}
+```
+
+An edit replaces every occurrence of `find` in the file, or deletes the file
+with `"remove": true`. When the check passes in the checkout, `verify` runs it
+twice more in temporary copies of the work tree: with the edits, where it must
+fail, and without them, where it must pass. Only then is the criterion `PASS`.
+Otherwise it is `UNPROVEN`, the verdict is at best `UNPROVEN` (exit 6), and the
+line names the reason. The checkout itself is never edited. A wiring grep from
+`draft` needs no `broken`: its broken state is the file without the anchor.
+`GATES` is not probed, because it runs the project's own commands. `status` and
+`approve` name each required check without a broken state.
+
+A contract with `check.broken` carries `"schema": 2`. A plugin from before #2519
+refuses that version, so it cannot report `MET` without the probe. `revise`
+raises an older contract to version 2.
+
+Break the product, not the check. Deleting the test file turns every test run
+red and proves nothing about the test. The tool cannot tell the two apart, so
+whoever approves the contract reads the edits.
+
+| `oracle` | Meaning |
+|---|---|
+| `proven` | red on the broken state, green without it |
+| `no-broken-state` | the criterion names none |
+| `stayed-green` | the check passes on the broken state too |
+| `edit-not-applicable` | an edit found no regular file or no `find` text, so the broken state was never created |
+| `red-without-edits` | the check fails in an unchanged copy as well, for example because it needs a file git ignores |
+| `absolute-path` | the check names the checkout by absolute path and would not see the copy |
+| `probe-timeout`, `probe-spawn`, `probe-survivors`, `probe-signal`, `probe-overflow` | a run in the copy gave no answer: it timed out, never started, left processes behind, was killed, or printed too much |
+| `no-copy` | the copy could not be made (no git repository, no space) |
+
+The copy holds the tracked and untracked files as they are on disk, the same
+HEAD, and a link to `node_modules`. Other files git ignores are missing.
+
 **Result file (#2348).** Every `verify` run replaces
 `.orchestrator/acceptance/<id>/vNNN.verify.json` beside the contract it ran
 (in a linked worktree: in the main checkout, see below),
@@ -287,8 +333,8 @@ read-only consumer (a dashboard that never runs `check.argv`) can show it withou
   "refused": null,
   "notes": [],
   "criteria": [
-    { "id": "GATES", "level": "optional", "result": "not-run", "exit_code": null, "reason": null, "duration_ms": null, "issue": null, "paths": null },
-    { "id": "MVP-001", "level": "required", "result": "met", "exit_code": 0, "reason": null, "duration_ms": 29, "issue": null, "paths": "unchanged" }
+    { "id": "GATES", "level": "optional", "result": "not-run", "exit_code": null, "reason": null, "duration_ms": null, "issue": null, "paths": null, "oracle": null },
+    { "id": "MVP-001", "level": "required", "result": "met", "exit_code": 0, "reason": null, "duration_ms": 29, "issue": null, "paths": "unchanged", "oracle": "proven" }
   ]
 }
 ```
@@ -302,13 +348,14 @@ read-only consumer (a dashboard that never runs `check.argv`) can show it withou
 | `approval_commit` | `approval.commit` of the contract, or `null` (approved before #2315, or no commit at approval) |
 | `checkout` | where the run measured (#2352): `{ "kind": "worktree", "name": <folder name of the linked worktree> }`, `{ "kind": "main", "name": null }` (a checkout whose `.git` is a directory) or `{ "kind": "unverified", "name": null }` (a directory without git, a submodule, or a worktree the tool could not verify, e.g. one with relative back-pointers; #2355). Files written before #2355 carry `main` for both cases. Absent in files written before #2352 — read absence as unknown, not as `main` |
 | `head` | full HEAD commit of the measuring checkout, or `null` (not readable). Absent before #2352 |
-| `verdict` | `MET`, `NOT-MET`, `EXTERNAL-PENDING`, or `REFUSED` when nothing ran |
+| `verdict` | `MET`, `NOT-MET`, `UNPROVEN` (#2519), `EXTERNAL-PENDING`, or `REFUSED` when nothing ran |
 | `refused` | `null`, or why nothing ran: `not-approved`, `changed-after-approval`, `invalid` (approved but no longer a valid contract) |
 | `notes` | the `note:` lines of the run, as text |
-| `criteria[].result` | `met`, `not-met`, `timeout`, `not-started` (the check could not be spawned, or the GATES Session Config was unreadable), `external-pending` (checked in `issue`), `not-run` (optional criterion, or a refused run) |
+| `criteria[].result` | `met`, `oracle-unproven` (the check passed but was not seen red, see `oracle`), `not-met`, `timeout`, `not-started` (the check could not be spawned, or the GATES Session Config was unreadable), `external-pending` (checked in `issue`), `not-run` (optional criterion, or a refused run) |
 | `criteria[].exit_code` | exit code of the check (`124` for `timeout`), `null` when none ran or it never started |
 | `criteria[].reason` | `timeout`, `spawn`, `survivors` (processes outlived the kill; result `not-met`), or `null` |
 | `criteria[].paths` | `unchanged`, `changed-since-approval`, `added-since-approval` (a path not in `approval_commit` exists now), `not-measurable`, `none` (the check names no path, e.g. GATES), or `null` (no check ran) |
+| `criteria[].oracle` | `proven` or the reason from the table above; `null` when the check did not pass or is the gate. Absent before #2519: read absence as not probed |
 
 A refused run (exit 5, or exit 1 for `invalid`) still writes the file, with
 every criterion `not-run`: an earlier MET of that version must not stay visible

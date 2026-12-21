@@ -86,12 +86,12 @@ import {
  */
 export const SESSIONS_PATH = '.orchestrator/metrics/sessions.jsonl';
 
-/** Max session_ids listed inline before the message collapses to "+N more". */
+/** Max IDs or line numbers listed before the message collapses to "+N more". */
 export const MAX_LISTED_IDS = 5;
 
 /**
- * Read the ledger's non-empty lines. Returns `null` when the file is absent
- * or unreadable, `[]` when it exists but has no non-empty lines. Never throws.
+ * Preserve blank lines so diagnostic line numbers match the file.
+ * Returns `null` when the file is absent or unreadable. Never throws.
  *
  * @param {string} filePath
  * @returns {string[]|null}
@@ -104,7 +104,7 @@ function readJsonlLines(filePath) {
   } catch {
     return null;
   }
-  return raw.split('\n').filter((line) => line.length > 0);
+  return raw.split('\n');
 }
 
 /**
@@ -160,15 +160,19 @@ function mirrorSkipReason(record) {
 }
 
 /**
- * Render `<id>, <id>, … (+N more)` for a bounded id list.
+ * Only local diagnostics should name sessions. The startup hook forwards
+ * the message to the model, so it uses physical ledger positions.
  *
- * @param {{sessionId: string}[]} rows
+ * @param {{line: number, sessionId: string}[]} rows
+ * @param {boolean} includeSessionIds
  * @returns {string}
  */
-function formatIds(rows) {
-  const ids = rows.map((r) => r.sessionId);
-  const shown = ids.slice(0, MAX_LISTED_IDS).join(', ');
-  const rest = ids.length - MAX_LISTED_IDS;
+function formatLocations(rows, includeSessionIds) {
+  const prefix = includeSessionIds ? '' : `sessions.jsonl ${rows.length === 1 ? 'line' : 'lines'} `;
+  const shown = prefix + rows.slice(0, MAX_LISTED_IDS)
+    .map((row) => includeSessionIds ? row.sessionId : row.line)
+    .join(', ');
+  const rest = rows.length - MAX_LISTED_IDS;
   return rest > 0 ? `${shown} (+${rest} more)` : shown;
 }
 
@@ -185,8 +189,10 @@ function formatIds(rows) {
  * corruption (matching the sibling banners' malformed-line handling). Never
  * throws.
  *
- * @param {{repoRoot: string}} opts
+ * @param {{repoRoot: string, includeSessionIds?: boolean}} opts
  *   - `repoRoot`: REQUIRED absolute path to the repo root.
+ *   - `includeSessionIds`: include IDs in the message (default true).
+ *     Structured findings always retain IDs for local filtering and repair.
  * @returns {null | {
  *   severity: 'warn'|'alert',
  *   message: string,
@@ -195,7 +201,7 @@ function formatIds(rows) {
  *   mirrorSkipped: {line: number, sessionId: string, error: string}[],
  * }}
  */
-export function checkSessionsIntegrity({ repoRoot } = {}) {
+export function checkSessionsIntegrity({ repoRoot, includeSessionIds = true } = {}) {
   try {
     if (!repoRoot || typeof repoRoot !== 'string') return null;
 
@@ -211,6 +217,7 @@ export function checkSessionsIntegrity({ repoRoot } = {}) {
     let total = 0;
 
     for (let i = 0; i < lines.length; i++) {
+      if (!lines[i]) continue;
       let record;
       try {
         record = JSON.parse(lines[i]);
@@ -252,12 +259,12 @@ export function checkSessionsIntegrity({ repoRoot } = {}) {
     const parts = [];
     if (schemaInvalid.length > 0) {
       parts.push(
-        `${schemaInvalid.length} of ${total} records fail validateSession (${formatIds(schemaInvalid)})`
+        `${schemaInvalid.length} of ${total} records fail validateSession (${formatLocations(schemaInvalid, includeSessionIds)})`
       );
     }
     if (mirrorSkipped.length > 0) {
       parts.push(
-        `${mirrorSkipped.length} are dropped by vault-mirror as skipped-invalid — those sessions have NO vault note (${formatIds(mirrorSkipped)})`
+        `${mirrorSkipped.length} are dropped by vault-mirror as skipped-invalid — those sessions have NO vault note (${formatLocations(mirrorSkipped, includeSessionIds)})`
       );
     }
 

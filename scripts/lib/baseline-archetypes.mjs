@@ -3,6 +3,9 @@
  */
 import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { resolveProjectParents } from './platform.mjs';
+import { appendNoFollow } from './orphan-reaper/no-follow-append.mjs';
+import { defaultQualityGateCommands, detectPackageManager } from './package-manager.mjs';
 import { homedir, tmpdir } from 'node:os';
 import { readConfigFile } from './config/io.mjs';
 import { _extractConfigSection, _parseKV, findSessionConfigBlock } from './config/section-extractor.mjs';
@@ -58,13 +61,21 @@ function signal(value, allowAll = true) {
   if (value.kind === 'path') relative(value.value, true); else text(value.value);
 }
 
+function validateQualityGates(gates) {
+  array(gates, (gate) => { shape(gate, ['id', 'command'], ['packageScript']); text(gate.id); text(gate.command); if (gate.packageScript !== undefined) text(gate.packageScript); });
+  check(new Set(gates.map((gate) => gate.id)).size === gates.length);
+}
+
 /** Validate the public-safe schema without an installed dependency or private ID matrix. */
 export function validateBaselineContract(value) {
   shape(value, ['schemaVersion', 'source', 'browserAutomation', 'rulePolicy', 'archetypes']);
-  check(value.schemaVersion === 1 && value.source === 'templates/archetypes.json');
+  check([1, 2].includes(value.schemaVersion) && value.source === 'templates/archetypes.json');
   shape(value.browserAutomation, ['agent', 'repeatable', 'browserMcp']);
   text(value.browserAutomation.agent); text(value.browserAutomation.repeatable); check(typeof value.browserAutomation.browserMcp === 'boolean');
   shape(value.rulePolicy, ['conditional']);
+  // A v2 producer already included all matching rules in each archetype,
+  // including explicit exceptions. Never apply generic conditions again.
+  if (value.schemaVersion === 2) check(value.rulePolicy.conditional?.length === 0);
   array(value.rulePolicy.conditional, (rule) => {
     shape(rule, ['id', 'dependencies', 'dependencyPrefixes', 'targets']); text(rule.id);
     strings(rule.dependencies); strings(rule.dependencyPrefixes); strings(rule.targets, BASENAME);
@@ -84,8 +95,7 @@ export function validateBaselineContract(value) {
     shape(item.deploy, ['default', 'alternatives']); text(item.deploy.default); strings(item.deploy.alternatives);
     shape(item.detection, ['priority', 'signals']); check(Number.isSafeInteger(item.detection.priority) && item.detection.priority >= 0);
     array(item.detection.signals, (part) => signal(part), 1);
-    array(item.qualityGates, (gate) => { shape(gate, ['id', 'command'], ['packageScript']); text(gate.id); text(gate.command); if (gate.packageScript !== undefined) text(gate.packageScript); });
-    check(new Set(item.qualityGates.map((gate) => gate.id)).size === item.qualityGates.length);
+    validateQualityGates(item.qualityGates);
     array(item.commands, (command) => { shape(command, ['command', 'description']); text(command.command); text(command.description); });
     shape(item.ci, ['required', 'profile']); check(typeof item.ci.required === 'boolean'); text(item.ci.profile);
     strings(item.ruleTargets, BASENAME);
@@ -104,8 +114,15 @@ export function resolveConfiguredBaselinePath({ repoRoot, committed, hostPaths }
   return named.path ?? resolveHostPath('baseline-path', committed, context) ?? null;
 }
 
+// Use the caller's project for the exporter, revalidation and the copy destination.
+function projectRoot({ repoRoot = process.cwd() }) {
+  return path.resolve(resolveProjectParents(repoRoot));
+}
+
 /** Internal host-local location; never serialize this value into bootstrap artifacts. */
-export async function resolveBaselineLocation({ repoRoot = process.cwd(), hostPaths } = {}) {
+export async function resolveBaselineLocation(options = {}) {
+  const { hostPaths } = options;
+  const repoRoot = projectRoot(options);
   let content = '';
   try { content = await readConfigFile(repoRoot); } catch { /* A new repo has no instruction file yet. */ }
   const kv = _parseKV(_extractConfigSection(content));
@@ -218,16 +235,25 @@ export function pluginRuleTargets(pluginRoot = DEFAULT_PLUGIN_ROOT) {
 
 /** Resolve private selection and expectations; no baseline means the public flow. */
 export async function loadBaselineArchetypes(options = {}) {
-  const { repoRoot = process.cwd(), archetype, pluginRoot = DEFAULT_PLUGIN_ROOT } = options;
+  const { archetype, pluginRoot = DEFAULT_PLUGIN_ROOT } = options;
   try {
+    // The exporter runs in the baseline checkout. Resolve relative paths in the caller first.
+    const repoRoot = projectRoot(options);
     const root = await resolveBaselineLocation({ ...options, repoRoot });
     if (!root) return { status: 'public', reason: 'baseline-absent', archetypes: [], selected: null };
+    let facts;
+    try { facts = collectFacts(repoRoot); }
+    catch (error) {
+      if (error instanceof BaselineContractError && error.reason !== 'repository-unavailable') throw error;
+      fail('repository-unavailable', 'Check that --repo points to a readable project directory and that any package.json is a valid JSON object.');
+    }
+    // Both projections must describe the same project. Older producers ignore
+    // --repo on export and still supply generic conditions for local matching.
     let manifest;
-    try { manifest = validateBaselineContract(JSON.parse(projection(root, ['export'], options))); }
+    try { manifest = validateBaselineContract(JSON.parse(projection(root, ['export', '--repo', repoRoot], options))); }
     catch (error) { if (error instanceof BaselineContractError) throw error; fail(); }
     // An absent declared source is an incomplete baseline, not a security refusal (#1447 3a).
     for (const item of manifest.archetypes) baselineSourcePath(root, item.templatePath, true, { missingReason: 'invalid-contract' });
-    const facts = collectFacts(repoRoot);
     const ordered = [...manifest.archetypes].sort((a, b) => a.order - b.order);
     const archetypes = ordered.map(({ id, order, runtimes, packageManagers, ui, api, deploy }) => ({ id, order, runtimes, packageManagers, ui, api, deploy }));
     const selected = archetype
@@ -238,10 +264,12 @@ export async function loadBaselineArchetypes(options = {}) {
       if (archetype) fail('unknown-archetype');
       return { status: 'private', reason: 'insufficient-evidence', archetypes, selected: null };
     }
-    const conditional = manifest.rulePolicy.conditional.filter((rule) => facts.dependencies.some((name) => rule.dependencies.includes(name) || rule.dependencyPrefixes.some((prefix) => name.startsWith(prefix))));
+    // v1 shares conditions across all stacks. A vault opts in only to global rules.
+    const conditional = selected.id === 'pkm-vault' ? [] : manifest.rulePolicy.conditional.filter((rule) => facts.dependencies.some((name) => rule.dependencies.includes(name) || rule.dependencyPrefixes.some((prefix) => name.startsWith(prefix))));
     const ruleTargets = unique([...selected.ruleTargets, ...conditional.flatMap((rule) => rule.targets)]);
     const owned = pluginRuleTargets(pluginRoot);
-    const sources = projection(root, ['rules', selected.id, '--repo', repoRoot], options).trim().split('\n').filter(Boolean);
+    const ruleCommand = manifest.schemaVersion === 2 ? 'project-rules' : 'rules';
+    const sources = projection(root, [ruleCommand, selected.id, '--repo', repoRoot], options).trim().split('\n').filter(Boolean);
     const baselineRules = [];
     const seen = new Set();
     for (const source of sources) {
@@ -278,9 +306,10 @@ function isInstructionAlias(root, name) {
   } catch { return false; }
 }
 const SAFE_NAME = /^[A-Za-z0-9_.@/{}[\]()-]{1,256}$/;
-function unsafeSourceNext(name) {
-  const shown = SAFE_NAME.test(name) ? name : 'a rendered file';
-  return `${shown} is a symlink or special file; only a top-level CLAUDE.md -> AGENTS.md link is accepted. Check the baseline template or renderer output.`;
+function unsafeSourceNext(name, rendered) {
+  const shown = SAFE_NAME.test(name) ? name : 'the unsafe file';
+  if (!rendered) return `Replace ${shown} in the baseline template with a regular file. Templates cannot contain symlinks or special files.`;
+  return `Check ${shown} in the rendered output. The only permitted symlink is a top-level CLAUDE.md -> AGENTS.md.`;
 }
 
 /** List regular files below `root`. With `links`, the instruction alias is
@@ -293,14 +322,11 @@ function sourceFiles(root, links) {
     for (const entry of readdirSync(path.join(root, relativePath), { withFileTypes: true })) {
       if (++entries > 20000) fail('unsafe-source');
       const name = relativePath ? `${relativePath}/${entry.name}` : entry.name;
-      if (entry.isSymbolicLink()) {
-        if (links && isInstructionAlias(root, name)) { links.push(name); continue; }
-        fail('unsafe-source', undefined, unsafeSourceNext(name));
-      }
+      if (entry.isSymbolicLink() && links && isInstructionAlias(root, name)) { links.push(name); continue; }
+      if (!entry.isDirectory() && !entry.isFile()) fail('unsafe-source', undefined, unsafeSourceNext(name, Boolean(links)));
       relative(name);
       if (entry.isDirectory()) visit(name, depth + 1);
-      else if (entry.isFile()) files.push(name);
-      else fail('unsafe-source', undefined, unsafeSourceNext(name));
+      else files.push(name);
     }
   }
   visit('', 0);
@@ -388,16 +414,37 @@ function selectedCommands(selected) {
   const commands = Object.fromEntries(ids.map((id) => [id, { command: selected.qualityGates.find((gate) => gate.id === id)?.command ?? 'false', required: true }]));
   return { commands, unavailableGates };
 }
-function normalizeStagedCommands(staging, selected, files) {
+function gateConfig(selected) {
   const { commands, unavailableGates } = selectedCommands(selected);
   const ids = Object.keys(commands);
   const lines = ids.map((id) => {
     const { command } = commands[id];
     const line = `${id}-command: ${command}${unavailableGates.includes(id) ? ` # ${id} unavailable in selected baseline contract` : ''}`;
     // Existing Session Config parsing must preserve the command verbatim.
-    if (_parseKV([line]).get(`${id}-command`) !== command) fail('unsupported-command-config');
+    if (_coerceString(_parseKV([line]), `${id}-command`) !== command) fail('unsupported-command-config');
     return line;
   });
+  return { ids, lines, unavailableGates };
+}
+
+/** Append a complete Fast block without writing through an owner link. */
+export function appendBootstrapInstructions(repoRoot, { rules, config = '' }) {
+  const root = projectRoot({ repoRoot });
+  const { to, exists } = destinationState(root, 'AGENTS.md');
+  if (!exists && lstatSync(path.join(root, 'CLAUDE.md'), { throwIfNoEntry: false })) fail('unsafe-destination');
+  const prefix = rules ? readFileSync(path.join(DEFAULT_PLUGIN_ROOT, 'templates/_shared/harte-regeln.md'), 'utf8') : '';
+  appendNoFollow(to, (exists && prefix ? '\n' : '') + prefix + config);
+}
+
+/** Reuse the staged commands for an owner's instruction file without a Session Config. */
+export function baselineGateLines(contract, archetype) {
+  check(contract?.status === 'private' && typeof archetype === 'string' && ID.test(archetype) && contract.selected?.id === archetype);
+  validateQualityGates(contract.selected.qualityGates);
+  return gateConfig(contract.selected).lines;
+}
+
+function normalizeStagedCommands(staging, selected, files) {
+  const { ids, lines, unavailableGates } = gateConfig(selected);
   for (const name of ['CLAUDE.md', 'AGENTS.md']) {
     if (!files.includes(name)) continue;
     const filename = baselineSourcePath(staging, name);
@@ -420,9 +467,10 @@ function normalizeStagedCommands(staging, selected, files) {
 export async function scaffoldBaselineArchetype(options = {}) {
   let staging;
   try {
-    const { repoRoot = process.cwd(), projectName } = options;
+    const { projectName } = options;
+    const repoRoot = projectRoot(options);
     if (typeof projectName !== 'string' || !ID.test(projectName)) fail('invalid-project-name');
-    const { root, selected } = await selectedContext(options);
+    const { root, selected } = await selectedContext({ ...options, repoRoot });
     const template = baselineSourcePath(root, selected.templatePath, true, { missingReason: 'invalid-contract' });
     sourceFiles(template);
     const shared = baselineSourcePath(root, 'templates/shared', true);
@@ -435,7 +483,7 @@ export async function scaffoldBaselineArchetype(options = {}) {
     staging = mkdtempSync(path.join(tmpdir(), 'baseline-bootstrap-'));
     const result = spawnSync(bash, ['-euo', 'pipefail', '-c', [
       'source "$1"', 'source "$2"', 'export TEMPLATES_DIR="$3/templates"',
-      'render_archetype_dir "$4" "$6"', 'render_shared_and_substitute "$5" "$6"',
+      'render_archetype_dir "$4" "$6"', 'render_shared_and_substitute "$5" "$6" "$4"',
       'render_archetype_metadata "$4" "$5" "$6"',
     ].join('\n'), 'baseline-render', common, renderer, root, selected.id, projectName, staging], {
       cwd: root, encoding: 'utf8', shell: false, timeout: 30000, maxBuffer: MAX_BYTES, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'],
@@ -449,12 +497,13 @@ export async function scaffoldBaselineArchetype(options = {}) {
     // The alias is never in `files`, so normalization writes AGENTS.md only.
     const unavailableGates = normalizeStagedCommands(staging, selected, files);
     const plan = copyPlan(staging, repoRoot, files.map((name) => ({ source: name, target: name })));
-    // The alias belongs to the AGENTS.md this run creates. Beside a preserved
-    // owner AGENTS.md it is dropped (no link, no copy), so bootstrap's own
-    // CLAUDE.md step runs as before and never appends to the owner's file.
-    const agentsCreated = plan.some((item) => item.target === INSTRUCTION_ALIAS.target && !item.exists);
-    // The link comes after its target: a failed copy leaves no dangling link.
-    if (agentsCreated) plan.push(...links.map(() => aliasPlan(staging, repoRoot)));
+    if (links.length) {
+      // Check existing destinations even beside a preserved owner AGENTS.md.
+      // Only a new AGENTS.md gets a new link, always after its target.
+      const alias = aliasPlan(staging, repoRoot);
+      const agentsCreated = plan.some((item) => item.target === INSTRUCTION_ALIAS.target && !item.exists);
+      if (agentsCreated || alias.exists) plan.push(alias);
+    }
     return { ...applyCopies(plan, { symlink: options.symlink }), unavailableGates };
   } catch (error) {
     const failure = applyFailure(error);
@@ -469,8 +518,8 @@ export async function scaffoldBaselineArchetype(options = {}) {
  */
 export async function applyBaselineRules(options = {}) {
   try {
-    const { repoRoot = process.cwd() } = options;
-    const { root, selected } = await selectedContext(options);
+    const repoRoot = projectRoot(options);
+    const { root, selected } = await selectedContext({ ...options, repoRoot });
     return applyCopies(copyPlan(root, repoRoot, selected.baselineRules));
   } catch (error) { return applyFailure(error); }
 }
@@ -493,7 +542,8 @@ function hasUnselectedFastLock(repoRoot) {
  */
 export async function syncBootstrapRules(options = {}) {
   try {
-    const { repoRoot = process.cwd(), pluginRoot = DEFAULT_PLUGIN_ROOT, dryRun = false } = options;
+    const { pluginRoot = DEFAULT_PLUGIN_ROOT, dryRun = false } = options;
+    const repoRoot = projectRoot(options);
     const archetype = resolveArchetype(repoRoot, options.archetype).archetype;
     // Standalone Fast has no selected archetype and deliberately uses only
     // ordinary plugin rules, just as its minimal scaffold does.
@@ -517,19 +567,30 @@ export async function syncBootstrapRules(options = {}) {
   } catch (error) { return { ...applyFailure(error), written: [], skipped: [], errors: [], warnings: [], sanitizer: [] }; }
 }
 
-/** Explicit private policy action. Existing owner policy is never overwritten;
- * absent generic slots fail honestly instead of inheriting package defaults.
- */
+async function policyDefaults(options) {
+  if (options.pathType === 'public') {
+    return {
+      commands: defaultQualityGateCommands(detectPackageManager(options.repoRoot)),
+      rationale: 'Canonical quality-gate commands. Generated by bootstrap. Edit to change test/typecheck/lint invocations across skills. Schema: .orchestrator/policy/quality-gates.schema.json',
+      unavailableGates: [],
+    };
+  }
+  check(options.pathType === undefined || options.pathType === 'private');
+  const { selected } = await selectedContext(options);
+  const { commands, unavailableGates } = selectedCommands(selected);
+  const rationale = ['Commands from the selected baseline contract; only exact test/typecheck/lint IDs are used.',
+    ...unavailableGates.map((id) => `${id} unavailable in selected baseline contract; false prevents a passing substitute.`)].join(' ');
+  return { commands, rationale, unavailableGates };
+}
+
+/** Both paths preserve owner files. Only an explicit public request uses package defaults. */
 export async function writeBaselineQualityPolicy(options = {}) {
   try {
-    const { repoRoot = process.cwd() } = options;
+    const repoRoot = projectRoot(options);
     const target = '.orchestrator/policy/quality-gates.json';
     const destination = destinationState(repoRoot, target);
     if (destination.exists) return { status: 'applied', created: [], preserved: [target] };
-    const { selected } = await selectedContext(options);
-    const { commands, unavailableGates } = selectedCommands(selected);
-    const rationale = ['Commands from the selected baseline contract; only exact test/typecheck/lint IDs are used.',
-      ...unavailableGates.map((id) => `${id} unavailable in selected baseline contract; false prevents a passing substitute.`)].join(' ');
+    const { commands, unavailableGates, rationale } = await policyDefaults({ ...options, repoRoot });
     mkdirSync(path.dirname(destination.to), { recursive: true });
     writeFileSync(destination.to, `${JSON.stringify({ version: 1, rationale, commands }, null, 2)}\n`, { flag: 'wx' });
     return { status: 'applied', created: [target], preserved: [], unavailableGates };

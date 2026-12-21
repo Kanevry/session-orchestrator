@@ -1,0 +1,3 @@
+- insert:
+    - id: session-orchestrator
+      name: ./commands.mjs

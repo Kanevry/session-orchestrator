@@ -146,7 +146,7 @@ import { _parseExpressPath } from './express-path.mjs';
 // Re-export the two functions that external callers import directly from this module.
 export { _coerceEnum, _coerceCollisionRisk } from './config/coercers.mjs';
 
-// readConfigFile lives in the dependency-free leaf config/io.mjs so that
+// readConfigFile lives in the parser-independent I/O module config/io.mjs so that
 // config/cross-repo.mjs (and other parsers) can import it without forming a
 // cycle back through config.mjs (issue #664). Re-exported here unchanged for
 // back-compat — every existing `import { readConfigFile } from '.../config.mjs'`
@@ -161,6 +161,15 @@ export { readConfigFile } from './config/io.mjs';
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
+
+/**
+ * The role keys an `agent-mapping` may carry (canonical list:
+ * skills/_shared/config-reading.md). Exported so the never-foreign lock test
+ * (#2485) can classify every key; the parser itself stays import-free because
+ * it is hook-reachable.
+ * @type {readonly string[]}
+ */
+export const AGENT_MAPPING_ROLES = Object.freeze(['impl', 'test', 'db', 'ui', 'security', 'compliance', 'docs', 'perf']);
 
 /**
  * Parse ## Session Config block from markdown content.
@@ -333,7 +342,7 @@ export function parseSessionConfig(mdContent, { hostPaths } = {}) {
   const agentMapping = _coerceObject(kv, 'agent-mapping');
   if (agentMapping !== null) {
     // Validate role keys against canonical list from skills/_shared/config-reading.md
-    const ALLOWED_ROLES = ['impl', 'test', 'db', 'ui', 'security', 'compliance', 'docs', 'perf'];
+    const ALLOWED_ROLES = AGENT_MAPPING_ROLES;
     // Dispatch channels a mapping value may name via a `<channel>:<target>`
     // prefix (#1150). Without a colon the value is a plain agent name and is
     // dispatched natively, exactly as before.
@@ -341,6 +350,7 @@ export function parseSessionConfig(mdContent, { hostPaths } = {}) {
     //   impl: cursor:composer-2.5   → foreign model over the Cursor channel
     //   impl: agy:gemini-4-neon-high → foreign model over the official
     //                                  Antigravity CLI `agy` (#2420)
+    //   impl: codex:gpt-6.3-astra   → foreign model over `codex exec` (#2485)
     //   test: ssh:build-host        → same Claude, another host (#1160)
     // An unknown prefix is a typo or a channel this build cannot route, and
     // must fail loudly: silently accepting it would dispatch to an agent that
@@ -348,7 +358,15 @@ export function parseSessionConfig(mdContent, { hostPaths } = {}) {
     // Every key of FOREIGN_CHANNELS (wave-executor/foreign-dispatch.mjs) must
     // appear here; a literal, not an import, because this parser is hook-
     // reachable. tests/lib/config-agent-mapping.test.mjs pins the parity.
-    const KNOWN_CHANNELS = ['cursor', 'agy', 'session-orchestrator', 'ssh'];
+    const KNOWN_CHANNELS = ['cursor', 'agy', 'codex', 'session-orchestrator', 'ssh'];
+    // Keys the never-foreign lock holds (NEVER_FOREIGN_ROLES in
+    // wave-executor/dispatch-common.mjs, #2485 lead decision 2026-12-19, way A).
+    // The adapters refuse them at dispatch time; refusing the mapping here
+    // makes the config fail at parse time instead of producing a refused wave.
+    // Literals for the same hook-reachability reason as KNOWN_CHANNELS;
+    // tests/lib/config-agent-mapping.test.mjs pins them to the lock.
+    const LOCKED_KEYS = ['security', 'db', 'compliance'];
+    const LOCKED_CHANNELS = ['cursor', 'agy', 'codex', 'ssh'];
     // Accumulate every defect, then report once. A config with two bad entries
     // must name BOTH — throwing on the first one makes the operator re-run the
     // parse per defect, and each re-run hides the ones behind it.
@@ -376,6 +394,11 @@ export function parseSessionConfig(mdContent, { hostPaths } = {}) {
           valueProblems.push(
             `role '${k}' has channel '${channel}' but no target in value '${v}' ` +
               `(expected '${channel}:<model-or-agent>')`
+          );
+        } else if (LOCKED_KEYS.includes(k) && LOCKED_CHANNELS.includes(channel)) {
+          valueProblems.push(
+            `role '${k}' may not use channel '${channel}' in value '${v}' ` +
+              `(never-foreign role, runs on Claude only; use a plain agent name)`
           );
         } else if (channel === 'ssh' && !remoteHosts.some((h) => h.alias === target)) {
           // An ssh target is a host ALIAS, and the only place aliases are declared

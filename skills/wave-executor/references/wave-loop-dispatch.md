@@ -1,308 +1,32 @@
-# Wave Loop — Dispatch (Steps 0 → 1)
+# Wave Loop — Dispatch (Step 1)
 > Project-instruction file resolution: `CLAUDE.md` and `AGENTS.md` (Codex CLI) are transparent aliases — see [skills/_shared/instruction-file-resolution.md](../../_shared/instruction-file-resolution.md). Wherever this file mentions a project's `CLAUDE.md`, the alias rule applies.
 
-> Reference of the wave-executor skill, split out of `wave-loop.md` (#1157). Body moved **byte-identical**; only this header is new.
-> **Sibling-file paths inside this body are relative to the parent directory, not to `references/`**: `SKILL.md` → `../SKILL.md`, `circuit-breaker.md` → `../circuit-breaker.md`, `../_shared/…` → `../../_shared/…`. They were deliberately NOT rewritten, so the moved bytes stay verifiable against the pre-split file.
-> **Mandatory before every dispatch:** run `wave-loop-scope-manifest.md` § Scope Manifest 3.1/3.2 FIRST, then § 1. Dispatch Agents below, then § Started-Set Verification below — an agent counts as started on its `meta.json` sidecar, never on the launch ack.
-> After the batch completes, continue in `wave-loop-review.md`.
-
-## Wave Execution Loop
-
-### 0. Wave-Executor Self-Report (C4 — #724)
-
-Run this ONCE at the start of wave execution (before the first wave — not per-wave). The `PreToolUse` skill-invocation matcher does NOT fire for prose-invoked skills, so `wave-executor` is under-counted in `skill-invocations.jsonl` (verified gap: 0 `wave-executor` rows despite a 25-agent session). Emit one `selected` record here so telemetry reflects reality. Best-effort — a write failure NEVER blocks dispatch.
-
-```js
-import { appendSkillInvocation } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/skill-invocations-schema.mjs';
-import { resolveLedgerPath } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/ledger-path.mjs';
-try {
-  await appendSkillInvocation(
-    // In a linked worktree the main checkout's ledger when it is gitignored there (#1722).
-    resolveLedgerPath('.orchestrator/metrics/skill-invocations.jsonl', process.cwd()),
-    { timestamp: new Date().toISOString(), event: 'selected', skill: 'session-orchestrator:wave-executor', session_id: '<session_id>', phase: 'wave-execution' },
-  );
-} catch { /* telemetry is best-effort — swallow and continue to dispatch */ }
-```
-
-For each wave, resolve its assigned role(s) from the session plan's role-to-wave mapping:
-
-**Empty waves:** If the session plan shows a wave with 0 agents (role had no tasks), skip it entirely:
-1. Log in progress update: `## Wave [N] ([Role]) — Skipped (no tasks)`
-2. Update STATE.md: increment `current-wave`, add to Wave History: `### Wave N — [Role] (skipped, no tasks)`
-3. Proceed to next wave immediately
-4. Do NOT write wave-scope.json for skipped waves
-
-### 0a. Scope Baseline Freeze (S2 — #896)
-
-Run this ONCE, immediately after the Self-Report above and before Wave 1 dispatches — never per-wave, same "before the first wave" anchor as the empty-waves rule above. Freezes the session's scope baseline into STATE.md frontmatter so the drift tripwire in `wave-loop-scope-manifest.md` step 7a has a denominator to compare the rest of the session against.
-
-```js
-import { writeBaseline } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/scope-baseline.mjs';
-
-const result = await writeBaseline({
-  repoRoot: process.cwd(),
-  intent: '<one-line session intent, from the agreed session plan>',
-  ownerBoundary: '<the plan\'s file-scope boundary, e.g. the union of declared agent file scopes>',
-  plannedFiles: <the RAW array of declared agent file-scope paths, unfiltered
-    — the UNION of every wave's per-agent "Files:" specs. Pass the array as-is;
-    `writeBaseline()` filters it internally via `DRIFT_EXCLUDE_PATTERNS`
-    (the same `filterExcluded()` helper the S2 drift tripwire's numerator
-    uses in step 7 below), so both sides of the ratio are produced by ONE
-    code path (#894 review finding F1 — the coordinator no longer has to
-    remember to pre-filter in prose). MUST be an array — issue #903 removed
-    the previously-accepted plain pre-counted-number call shape (it was an
-    unverified re-entry vector for the same F1 filter-bypass bug); anything
-    else is rejected up front with `reason: 'invalid-planned-files'`.>,
-});
-```
-
-Best-effort — never blocks Wave 1 from dispatching. `result.written === false` with `reason: 'already-frozen'` is expected and silent (a prior wave-executor pass in this same session already froze the baseline — do not re-freeze, do not log). Log any OTHER `reason` (`invalid-planned-files`, `no-state-md`, `unreadable-state-md`, `lock-timeout`, `lock-fs-error`, `unexpected-error`, `size-ceiling`, `frontmatter-unsafe`, `foreign-state-md`) as an informational note in the wave progress update — none of these block dispatch.
-
-Skip entirely when `persistence: false` in Session Config (no STATE.md exists in that mode).
-
-### 0.5. Pre-Dispatch Resource Gate (#193)
-
-Before dispatching agents, the coordinator runs a resource gate to decide whether the wave should proceed as planned, reduce its agent count, or escalate to coordinator-direct. Gated on `$CONFIG["resource-awareness"]` (default: true).
-
-The agent caps of the fleet conditions (Auflagen file or Standard-Auflagen) and the memory emergency brake (< 15 % free by default) are no longer this gate's job: `hooks/pre-agent-cap.mjs` enforces them mechanically on every `Agent` dispatch and denies one above the cap (#1959; default 6 + 6, configurable via `agent-caps`, see `docs/session-config-reference.md` § Agent Caps). This gate stays for sizing and offload decisions.
-
-```js
-import {evaluateWaveResourceGate, formatGateReport} from "scripts/lib/wave-resource-gate.mjs";
-
-const gate = await evaluateWaveResourceGate({
-  config: $CONFIG,
-  plannedAgents: <wave's planned agent count>,
-  waveRole: "<Discovery|Impl-Core|Impl-Polish|Quality|Finalization>"
-});
-```
-
-**Act on the decision:**
-
-| Decision | Coordinator action |
-|----------|---------------------|
-| `proceed` | Dispatch at `gate.agents` (= `plannedAgents`). Include `gate.reasons` in the wave progress update (informational). |
-| `reduce` | Dispatch at `gate.agents` (< `plannedAgents`). Log the reduction as a deviation in STATE.md. Include `gate.reasons` in the wave progress update. |
-| `coordinator-direct` | Do NOT dispatch subagents. Coordinator executes the wave's tasks directly. Log as a deviation in STATE.md. Continue to `### 1. Dispatch Agents` only for stagnation-pattern detection wording — the section's execution is skipped. |
-| `offload` (#1160) | The envelope carries `host` — `{ decision: 'offload', agents, host, reasons }`. Dispatch the offloadable roles to that alias via `dispatchRemote()` (`### Agent-Type Resolution`, `ssh:<alias>` branch) and the remaining roles locally at `gate.agents`. Placement, not reduction: log it in the wave progress update with the host named, since a wave that silently ran elsewhere is unreadable afterwards. |
-
-**The offload witness is supplied, never probed (#1160).** The gate's own JSDoc states it: `@param {Record<string, boolean>} [opts.remoteReady] — #1160 readiness witness per declared host alias. The gate never probes the network itself; without a witness no host counts as ready and the decision stays local.` So an `offload` decision is impossible unless the coordinator passes one of two things alongside `config`/`plannedAgents`/`waveRole`:
-
-- `remoteReady: { '<alias>': true }` — built from the SessionStart banner line `Offload <alias>: headless-ready=yes` (legacy `ready=yes` only without new readiness markers; `gate-ready` does not authorize Claude dispatch), which was measured at session start and needs no new network call here; or
-- `probeFn: remoteReadyProbe` from `scripts/lib/wave-executor/remote-dispatch.mjs` — `@param {(alias: string) => Promise<boolean>} [opts.probeFn] — optional async witness, consulted only for aliases absent from `remoteReady`. Default null.` Use it when the banner is stale or absent; it costs a live probe per alias.
-
-Passing neither is a valid choice, not a bug: the gate then behaves exactly as it did before #1160 and reduces locally.
-
-With `offload-first: true` (#1465) the witness is mandatory for the switch to act: the gate may then place an offloadable role even on `proceed`, but without `remoteReady`/`probeFn` everything stays local exactly as before. In that case `gate.reasons` carries an extra `offload-first: … — staying local` line naming why — include it in the wave progress update's "Resource gate:" bullet like any other reason.
-
-Reasons MUST appear in the wave's progress update under a "Resource gate:" bullet. Measurements (RAM free GB, CPU %, concurrent sessions) appear verbatim so the user can trust the decision.
-
-Probe failures never block a wave — the gate returns `proceed` with a "probe failed (ignored)" reason and the wave continues at the planned count (with `offload-first: true` that `proceed` still goes through placement, so the answer can be `offload` with the same reason kept). A config without `resource-thresholds` (legacy pre-#166) returns `proceed` with `"resource-thresholds missing from config — gate skipped"` — a defensive fallback so the gate never crashes the dispatch loop.
-
-**STATE.md deviation contract (#193):** when the gate returns `reduce` or `coordinator-direct`, append a single timestamped entry to `## Deviations` in `<state-dir>/STATE.md`. Use this exact format so future sessions and the evolve skill can mine for hardware-pattern learnings:
-
-```
-- [<ISO 8601 UTC>] Wave N resource-gate <reduce|coordinator-direct>: <gate.reasons[0]>. Measurements: ramFreeGb=<N>, cpuLoadPct=<N>, concurrentSessions=<N>. Planned agents=<M>, dispatched=<gate.agents>.
-```
-
-Skip the deviation entry on `proceed`, even when `concurrentSessions` warns — informational reasons belong in the wave progress update, not in deviations.
-
----
-
-### 1. Dispatch Agents
-
-When `worker-pool.enabled: true` in Session Config, dispatch via `runWavePool()` from `scripts/lib/wave-executor/pool.mjs` with `maxParallel = worker-pool.max-parallel || agents-per-wave` — the bounded cursor is the opt-in alternative that supersedes manual batching. Else fall back to the small-batch Agent() dispatch described below (3–4 calls per message, cumulative up to the wave's `agents-per-wave` cap).
-
-**Worker-pool and background dispatch compose — neither replaces the other.** The pool is the opt-in for bounded-concurrency *pull* (how many agents may be in flight at once); background dispatch is the default *transport* (whether the coordinator's turn returns before an agent finishes). Pool workers may themselves background-dispatch. Adopting either removes no mechanism from the other, and neither adds a second mechanism to maintain.
-
-**Worker-pool timing note:** when `worker-pool.enabled: true`, per-agent start and end times are recorded individually in subagents.jsonl as workers pull from the cursor at different moments. Wave-level timings (for progress updates and metrics) are computed as first-worker-start to last-worker-finish, not as a uniform fan-out timestamp.
-
-Use the **Agent tool** to dispatch this wave's agents. **`run_in_background: true` is the PLATFORM DEFAULT for wave dispatch, not a deviation of ours** — since Claude Code **2.1.232**, non-teammate agent spawns default to background in interactive sessions. Our own measurement 2026-08-22 (v2.1.239) is why that default is the right one for a wave: under blocking dispatch the coordinator was 143 s incapable of acting between an agent's mid-run escalation and its own next turn — escalation latency equals the batch's remaining runtime. Background dispatch returns turns to the coordinator between agent completions; a running agent received a queued message mid-run and answered ~9 min before its final report.
-
-Dispatch in **SMALL BATCHES of 3–4 Agent() calls per message** (cumulative up to the wave's `agents-per-wave` cap). Large single-message fan-outs (>4 Agent() calls in one message) remain **FORBIDDEN** — fleet evidence (conf 1.0, 5 sessions) shows they drop Agent() calls SILENTLY (the coordinator receives fewer results than it dispatched, with no error), whereas serial / small-batch dispatch held 13/13 and 8/8. That evidence PREDATES backgrounding and is untouched by it; what backgrounding changes is the *cost* of batching, which is now near zero — a background batch returns its launch acks immediately, so batches no longer serialize the wave. Dispatch a batch, let its acks return, then dispatch the next, until every planned agent is started; then run **Started-Set Verification** below. The archived, private spec `docs/specs/2026-07-02-fleet-mining-followup-grill.md` (C4) records the batching-policy rationale. The `worker-pool.enabled: true` path (above) is the mechanised opt-in alternative to manual batching. <!-- path-check: historical -->
-
-**What is NOT the reason for 3–4 (platform caps, as of Claude Code 2.1.232).** The batch size defends against the SILENT DROP measured above. It is not, and never was, a workaround for a platform concurrency limit — and the upstream numbers no longer permit reading it as one: **2.1.217** set the concurrent-subagent cap to **20** (`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`), **2.1.219** set subagent nesting depth to **3**, **2.1.224** REMOVED the former 200-spawn-per-session cap, and **2.1.232** made background the spawn default (above). So neither 3–4, nor `agents-per-wave: 6`, nor `deep: 18` sits anywhere near a platform ceiling; the only ceiling a wave can actually reach is the concurrency cap of 20, and only through the worker-pool `maxParallel` path. The rule stays at 3–4 because the drop evidence is about how many `Agent()` calls survive ONE assistant message — a question no version bump has addressed. **Revisit-Trigger:** a measurement showing a >4-call single message delivering 100% of its calls. A raised cap is not that measurement. Version provenance: the Claude Code release-notes report of the 2026-09-06 360° audit (FA-6; internal, not in the public mirror).
-
-Read each wave's dispatch metadata from the session plan header (e.g., `(4 agents, parallel, isolation: worktree)`). When the plan specifies `isolation`, use it verbatim. When the plan does not specify, resolve the effective value via `resolveIsolation({ agentCount, sessionType, collisionRisk, configIsolation })` from `scripts/lib/wave-sizing.mjs` — the graduated default (#194) replaces the previous session-type-only switch. Pass the resolved value to each Agent() tool call per `circuit-breaker.md` (omit the parameter when resolved to `none`).
-
-After resolving `isolation`, compute the wave's enforcement via `resolveEnforcement({ isolation, configEnforcement })` (same module) and write it into `wave-scope.json` under `enforcement`. When isolation resolves to `none`, enforcement auto-promotes from `warn` → `strict` unless the user explicitly set `off` — this ensures the scope hook is hard, not informational, when worktree-level isolation is absent.
-
-Before dispatching, verify the wave's agent count does not exceed `$CONFIG.agents-per-wave` — if it does, warn the user and request plan revision.
-
-`sessionType` for `resolveIsolation` is the session type the shape was resolved for, and the wave's `coordinatorDirect` and `writes` flags are READ FROM the shape's wave entry (`scripts/session-shape.mjs` → `waves[]`) rather than inferred from the role name. For the explicit housekeeping execution deviation defined in `skills/session-plan/SKILL.md`, read both flags from the actual agreed plan instead: the default housekeeping shape describes only its single coordinator-direct wave and cannot supply metadata for the custom waves. The dispatch-side marker is unchanged: the coordinator still keys the table below on `coordinator-direct: true` in the wave-plan item — the shape (or the authorized deviation's actual plan) says which waves are expected to carry it, the plan item is what the coordinator acts on.
-
-**Coordinator-direct waves (`coordinator-direct: true`) dispatch NOTHING — and that is not a silent drop.** Keyed on the marker, never on a profile name (`skills/session-plan/SKILL.md` keys its matching empty-role exception the same way), so any future coordinator-direct wave inherits this:
-
-| Step | Behaviour when the wave-plan item carries `coordinator-direct: true` |
-|---|---|
-| `Agent()` calls | NONE. Make no dispatch at all for this wave. |
-| Scope manifest | SKIP materialization — no per-agent scope files, no per-wave union. There are no agents to constrain; the coordinator's own edits stay governed by its `coordinator.json` record. |
-| § Started-Set Verification | Expected set is EMPTY. `planned = started = completed = 0` is the CORRECT reading, never `never-started` — do NOT re-dispatch. |
-| Advancing to the next wave | BLOCKS on the wave's AskUserQuestion. This is the one wave whose purpose is to stop; never auto-advance past it. |
-| STATE.md Wave History (§ 3a in `wave-loop-review.md`) | Record the wave with its role and `agents: 0`, so the wave count stays honest. |
-
-Rationale and the first consumer (the ultradeep profile's wave 2, "Synthesis-Gate"): the internal ultradeep session-profile PRD (2026-09-06, not in the public mirror). Not restated here.
-
-#### Contract-Lock Serialization (Pattern A, #730/H1)
-
-When the session plan marks a wave task `contract-lock: true` (session-plan Step 3.5 step 6), dispatch that single agent ALONE as the first batch and WAIT for its **task-notification** (`<status>completed</status>`) before dispatching the disjoint fan-out batches — NOT for its tool-result, which under background dispatch is the immediate launch ack and would release the fan-out against an unfrozen contract (§ Started-Set Verification). The lock agent freezes the shared contract (interfaces/schemas/shared types/constants) so the N follow-on agents build against a fixed surface instead of racing to invent it. Never place the contract-lock agent in the same batch as the impl agents — its output is an input to theirs. The contract file MUST NOT appear in any follow-on agent's allowedPaths (read-only reference). If the lock agent reports STATUS: partial/failed, PAUSE the fan-out and surface the choice via AskUserQuestion (proceed with partial contract / re-dispatch lock / abort wave).
-
-#### Started-Set Verification (fail-loud — #724, #1115)
-
-Once all batches for the wave have been dispatched, verify the **started set** against the planned agent list (the agents named in the session plan for this wave). This closes the silent-drop failure class that motivated the small-batch default above (a large fan-out drops calls with no error).
-
-**Never count launch acks.** Under background dispatch every Agent() call returns an immediate `Async agent launched successfully` ack. Counting acks against the plan would report full success with zero work done — a fail-silent hole inside the fail-loud check. Two distinct signals, each with its own source:
-
-- **STARTED** — the agent's `agent-<id>.meta.json` sidecar exists under `~/.claude/projects/<encoded-repo-path>/<session-uuid>/subagents/`. The harness writes it at spawn, carrying `toolUseId` + `description` (measured 2026-08-25). Same substrate the tailer reads — see the header of `scripts/lib/wave-transcript-tail.mjs`. The `subagents/` directory does not exist until the first spawn of the session.
-- **COMPLETED** — the agent's task-notification carrying its `<tool-use-id>` and `<status>completed</status>`. NEVER the launch ack. `hooks/pre-task-scope-disjoint.mjs` (`ASYNC_LAUNCH_ACK` constant + `buildTranscriptIndex()`) already implements exactly this ack-vs-completion distinction across both the sync and async record shapes — **cite it as the reference implementation; do not restate its logic here and do not fork a second one.**
-
-Three distinguishable states, each with its own action:
-
-| State | Signal | Action |
-|---|---|---|
-| **never-started** | no `meta.json` sidecar after the batch's acks returned | Silent drop. **Re-dispatch ONLY the missing agents in a fresh batch** (3–4 per message) before proceeding to Review. Do NOT re-dispatch agents that already started — that would duplicate their file writes. **Before dispatching any re-dispatch (or fix-pass) batch, re-run the Pre-Dispatch Scope-Union Assertion (`wave-loop-scope-manifest.md` § Scope Manifest #3, #796) for each re-dispatched agent** — `allowedPaths` MUST NOT shrink while sibling agents of this wave are still running, or the re-dispatched agent's legitimate writes will be denied by Gate 7. |
-| **started-but-never-returned** | sidecar present, no task-notification | The tailer's territory (step 2.0-bis). Do NOT re-dispatch blindly — the agent may be inside one long tool call (transcripts flush per turn, so it is invisible meanwhile), and a second copy would race it on the same file scope. Inspect its `agent-<id>.jsonl` transcript, then decide. |
-| **completed** | task-notification with `<status>completed</status>` | Proceed to `### 2. Review Agent Outputs`. |
-| **stopped (post-restart)** | sidecar present, agent reported `stopped` after a Claude Code process restart | NOT `never-started` — do NOT re-dispatch (would duplicate its file writes). `SendMessage` to the agent's OLD id resumes it from the on-disk state, one agent at a time. Monitors (transcript tailer, CI watch) do NOT survive the restart and must be restarted separately. See `.claude/rules/identity-and-locks.md` § "Nach einem Claude-Code-Prozessneustart…". |
-
-- Record `agent_count_planned` (from the plan), `agent_count_started` (distinct agents with a `meta.json` sidecar, after any re-dispatch) and `agent_count_completed` (distinct agents whose task-notification arrived) in the wave metrics (see § Capture wave metrics). A persistent `planned > started` gap after re-dispatch is a silent drop; a `started > completed` gap at wave end is an agent that never returned. Both are deviations — log them to STATE.md `## Deviations`.
-
-#### Pre-Dispatch New-Directory Detection (#243)
-
-> **Motivation:** Claude Code's worktree merge-back fails silently when an agent creates a new directory inside the worktree — the new directory is not copied back to the coordinator's working tree (learning `agent-tool-worktree-no-sync-regression`, conf 0.90, 3rd-consecutive observation). The fix is to detect this condition BEFORE resolving isolation and force `isolation: 'none'` so worktree is never used for those agents, eliminating the regression rather than trying to recover from it (learning `wave3-isolation-none-dispatch`, conf 0.75, proven-pattern).
-
-Run this step only when `configIsolation` (read from the Execution Config or `$CONFIG.isolation`) is `'auto'`. If the user explicitly set `configIsolation: 'none'`, skip entirely — user override already achieves the desired outcome. If the user explicitly set `configIsolation: 'worktree'`, honour it but emit an ⚠ warning (see branch 4 below).
-
-```js
-import fs from 'fs';
-import path from 'path';
-
-// configIsolation: resolved from Execution Config or $CONFIG.isolation (default 'auto')
-// agentSpecs: array of agent specifications from the session plan for this wave
-//   Each spec has: { subagent_type, fileScope: string[] }  (fileScope = "Files:" entries)
-
-function detectNewDirAgents(agentSpecs, repoRoot) {
-  // Returns the count of agents whose scope includes at least one new (non-existent) directory.
-  let newDirCount = 0;
-  for (const agent of agentSpecs) {
-    const willCreateNewDir = (agent.fileScope ?? []).some((scopePath) => {
-      // Resolve relative to repo root; handle globs by taking the literal dirname.
-      const resolved = path.resolve(repoRoot, scopePath);
-      const dir = path.dirname(resolved);
-      return !fs.existsSync(dir);
-    });
-    if (willCreateNewDir) newDirCount++;
-  }
-  return newDirCount;
-}
-
-const repoRoot = process.cwd(); // coordinator CWD restored by Step 2.0 before this wave
-const newDirAgentCount = detectNewDirAgents(agentSpecs, repoRoot);
-
-// Branch 1 — no new directories detected, configIsolation: 'auto' → normal resolution path
-if (newDirAgentCount === 0 && configIsolation === 'auto') {
-  // Proceed to resolveIsolation() unchanged.
-}
-
-// Branch 2 — new directories detected, configIsolation: 'auto' → force isolation to 'none'
-if (newDirAgentCount > 0 && configIsolation === 'auto') {
-  configIsolation = 'none'; // override BEFORE calling resolveIsolation()
-  console.warn(
-    `⚠ Pre-dispatch: ${newDirAgentCount} agent(s) in this wave will create new directories ` +
-    `— isolation forced to 'none' per learning agent-tool-worktree-no-sync-regression (conf 0.90). ` +
-    `Reason: Claude Code worktree merge-back fails on new directories (issue #243).`
-  );
-  // NOTE: resolveEnforcement() will auto-promote 'warn' → 'strict' because isolation resolves
-  // to 'none'. The scope hook therefore becomes a hard barrier (not informational) for this wave —
-  // document this in the wave progress update so the operator understands enforcement escalated.
-}
-
-// Branch 3 — configIsolation: 'none' set explicitly by user → skip detection entirely
-if (configIsolation === 'none') {
-  // User override respected. No change needed.
-}
-
-// Branch 4 — configIsolation: 'worktree' set explicitly by user → honour but warn if new dirs exist
-if (configIsolation === 'worktree' && newDirAgentCount > 0) {
-  console.warn(
-    `⚠ Pre-dispatch: ${newDirAgentCount} agent(s) will create new directories AND ` +
-    `isolation is explicitly set to 'worktree'. ` +
-    `Known regression: Claude Code merge-back silently drops new directories (issue #243). ` +
-    `Override configIsolation to 'none' to avoid data loss.`
-  );
-  // Proceed with worktree as requested — user accepted the risk.
-}
-
-// Branch 5 — configIsolation: 'auto', newDirAgentCount === 0 → no-op (same as Branch 1)
-// Explicit for clarity; covered by Branch 1 above.
-```
-
-After running this detection block, call `resolveIsolation({ agentCount, sessionType, collisionRisk, configIsolation })` with the (possibly overridden) `configIsolation`. Then call `resolveEnforcement({ isolation, configEnforcement })` as normal — when isolation resolved to `'none'` via Branch 2, enforcement auto-promotes `warn` → `strict`, which MUST be noted explicitly in the wave progress update.
-
-#### Pre-Dispatch: Path-Cousin-Guard Injection (#730.3)
-
-Before dispatching each agent whose fileScope contains a NEW (non-existent) file target, check for existing "cousin" files with a similar basename elsewhere in the repo — prevents the framing-wrong class where an agent creates `scripts/lib/foo/bar.mjs` while `scripts/lib/bar.mjs` already exists and serves the same purpose. <!-- path-check: example -->
-
-**Detection (mechanical, reuses the new-file scan from #243 above):** for each not-yet-existing file target `<newPath>` in an agent's fileScope, take `basename(<newPath>)` minus extension; skip generic basenames (`index`, `utils`, `main`, `config`, or length ≤ 3 chars — false-positive control). Then:
-
-    git ls-files | grep -iE "(^|/)<basename>\.[a-z]+$"
-
-**If ≥1 candidate found**, prepend to the agent's prompt:
-
-    <PATH-COUSIN-GUARD>
-    Before creating <newPath>, verify it does not duplicate existing functionality — candidate file(s) with a similar name exist: <candidates>. Read each candidate first. If one already serves this purpose, extend/reuse it instead. Only proceed with the new file if you can state why the existing candidate(s) don't fit.
-    </PATH-COUSIN-GUARD>
-
-**If 0 candidates:** dispatch unchanged — same silent-no-op convention as Grounding Injection / Frontmatter-Guard above. Never blocks dispatch.
-
-#### Pre-Dispatch: Fact-Staleness Annotation (#908)
-
-Facts an earlier wave measured get quoted into this wave's prompts as briefing truth — and they decay. In the #908 incident the impl agents found 14 commits where the brief said 9, a clean tree where it said 5 dirty, 92 learnings where it said 40, a file that no longer existed, and a closed epic briefed as critical-open; the worst class was line numbers, which drifted three times and forced 225 citations onto symbol+grep form. Annotating a fact costs one prompt line. Re-briefing a wave on wrong numbers costs the wave.
-
-**What is a fact here:** any repo-state value carried from an earlier wave's report into this prompt — counts (commits, files, tests, issues, learnings), line numbers, file existence, "session X is running", issue/epic open-closed state. NOT design decisions, task assignments, or judgements: those do not decay.
-
-**Trigger — annotate when ANY of these holds (no judgement call):**
-
-1. `now − measured_at ≥ 5 min`
-2. `measured_at` is absent
-3. the peer probe below reported `live: true` for the repo the fact is about
-
-Threshold derived from `.orchestrator/metrics/subagents.jsonl` (n=340 wave boundaries, agent runtime median 3.5 min): a fact's age at its FIRST cross-wave citation brackets [median 2.5 min, median 9.9 min] depending on where in the producing agent's run it was measured. 5 min sits at the conservative end of that bracket; the cost asymmetry breaks the tie downward. **Corollary: a fact from an earlier wave almost always trips rule 1 — when in doubt, annotate.** `measured_at` comes from the producing agent's report, which `hooks/post-subagent-discovery-validator.mjs` already asks for (PSA-006 point 4).
-
-**Peer signal — once per wave, plus once per distinct foreign repo cited:**
-
-```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/lib/peer-discovery.mjs" --check-live "<repoRoot>" --json
-# → {"live":false,"reason":"no-lock","probe":"lock-only","peerCount":0,"peer":null}
-```
-
-Read `live` from the payload; the exit code reports whether the probe RAN (`0` verdict produced, `1` usage error, `2` internal failure), never the verdict itself. Probe selection is automatic and needs no flag: the coordinator's own working copy takes the `full` probe (worktrees + registry + STATE.md), any other repo takes `lock-only` (two sync calls, no git). Own-vs-foreign is decided by repo IDENTITY, not path nesting — a parent directory that is itself a repo (`~/Projects/<workspace>`) is foreign, not "mine".
-
-Call it for the coordinator's own repo even when every cited fact is about that repo — the own-repo probe self-excludes this session and answers "is another operator session writing into my working copy right now", which is exactly the #908 "14 vs 9 commits" class. `live: true` sets the threshold to **0** for that repo: every state fact about it is asserted, never established, however fresh. The probe is fail-safe (unmeasurable ⇒ `live: true`, including `probe: "full-degraded"` when the peer surfaces returned demonstrably incomplete data), so a probe failure annotates more, never less — and so does a non-zero exit: treat exit `1`/`2` as `live: true`.
-
-**Annotation format** — in the agent prompt, replace the bare value with:
-
-    ASSERTED (age <N> min, source W<k>/<agent>): <value>. Verify command: <cmd>. Run it before relying on this.
-
-**When no measurement command can be named** (rule 2, and the case the validator is meant to catch upstream), do not restate the value at all — a number nobody can re-derive is not a fact:
-
-    UNVERIFIED (no measurement command, source W<k>/<agent>): <claim>. Establish it yourself before relying on this.
-
-**Worked examples:**
-
-| Fact | Decision |
-|---|---|
-| "13 broken paths", W1-D2, `measured_at` 10:35, cited at 11:20 | Rule 1 (45 min ≥ 5) → `ASSERTED (age 45 min, source W1/D2): 13 broken paths. Verify command: <the grep D2 ran>. Run it before relying on this.` |
-| "the coordinator mis-measured 4 numbers" — no measurement command | Rule 2 → `UNVERIFIED` form; the value is dropped, the claim becomes the agent's own task |
-| Any count about a foreign repo whose peer probe reports `live: true` | Rule 3 → annotate regardless of age; age may still be printed but is not the reason |
-
-**Never blocks dispatch** — same silent-no-op convention as the injectors above. When facts cannot be annotated for any reason, dispatch proceeds; annotating more is always the safe direction.
+> Resolve `SKILL.md`, `circuit-breaker.md` and `../_shared/…` in the original instructions from the wave-executor skill directory. Follow Markdown links relative to this file.
+> **Before [Scope Manifest § 3.1](wave-loop-scope-manifest.md)** read the quota routing instructions under Agent-Type Resolution below.
+> **Mandatory before dispatch.** After the manifest, read [steps 0–1, including the resource gate and batch rules](wave-loop-preflight.md) before continuing here.
+> After dispatch, run [Started-Set Verification](wave-loop-preflight.md) before [review](wave-loop-review.md).
 
 #### Agent-Type Resolution
 
-Each agent in the session plan specifies a `subagent_type`. Use that value directly when dispatching:
+**Quota routing first (#2485, #2511).** Before [Scope Manifest § 3.1](wave-loop-scope-manifest.md), the coordinator MUST run this once per agent wave for the planned tasks and all earlier holds, including their dependents. Pass one `--role` per task and keep the corresponding `decisions[]` entries in order. Reuse these decisions at dispatch without querying again. Skip `coordinator-direct: true` waves.
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/quota-route.mjs" --json --repo-root "<repoRoot>" --role '<role>' [--role '<role>' ...] [--docs-task '<audience>:<source>,...' ...]
+```
+
+`<role>` is each task's plan role from session-plan Step 1.8 (`Impl-Core`, `Docs`, …; case is ignored), never the agent-mapping key (`impl`, `db`). A migration, security-review, release, secrets or incident task passes that name instead. Pass one `--docs-task` per Docs task of the wave with its docs-orchestrator `audience` and `allowed-sources` (for example `dev:diff,git-log,affected-files`). If any declaration is missing, `docs` stays `unchanged` (#2485). Apply `hold` to each affected task and its dependents first (§ 3.1). For each eligible task use its own `decisions[].target`.
+
+- `unchanged`: resolve the agent as below, as today. Also the answer without a usable quota file (env `SO_QUOTA_FILE`, owner.yaml `paths.quota-file`), and on exit 1 or 2 for every role.
+- `claude`: a Claude agent, never a foreign channel.
+- `foreign`: dispatch that task coordinator-direct as `agy:<decisions[].model>` under § Third branch (same diff-review gate). Only `docs` can get this answer, and only when every `--docs-task` of the call is audience `dev` with `allowed-sources` drawn from `diff`, `git-log` and `affected-files`: user and vault drafts and session memory carry private material and stay on Claude (`docsForeignBlock`; the number of `--docs-task` values must equal the number of `docs` roles in the call, else `docs-task-count-mismatch`; other reasons `docs-task-undeclared`, `docs-audience-not-dev`, `docs-sources-carry-session-memory`, `docs-sources-undeclared`, `docs-source-unknown`). Build that task's agy brief from exactly the declared sources. It also needs `docs-orchestrator.enabled: true` (without it the plan has no Docs role), an `agy:<model>` entry for another role in the agent-mapping, and no entry for `docs`: an explicit mapping always wins. With several agy models the first entry counts. When it applies: the Claude rest is below 15 %, or agy is behind the clock, meaning it has used less of its weekly window than the time that has passed (`behind_pct` > 0, LSO#2020). On or ahead of the clock agy is spared and the answer is `unchanged`. Without a usable `reset_at` in the file, agy needs 40 points more rest than Claude instead. agy below 20 % never gets work.
+- `hold`: withhold the task and all its dependents from scope, dispatch and the expected set. Record them with the `reason` in STATE.md `## Deviations` and the wave report. Recheck before § 3.1 of the next wave that dispatches agents. A route other than `hold` still requires a compatible scope and released prerequisites (§ 3.1). Keep deferred implementation out of Discovery and Quality. Include released tasks in § 3.2 collision checks and the § 3.3 `allowedPaths` union before dispatch (#2510). Carry over any tasks still held after the last wave.
+
+Exit 0 covers every target. Each `foreign`, each `hold`, and each `claude` while the Claude rest is below 15 % writes one `orchestrator.quota_route.decided` record (role, target, reason, quota before).
+
+For each eligible local task, resolve the plan’s `subagent_type`. On Claude Code keep `session-orchestrator:` in the plan as the routing key. For plugin roles only, verify the role and use the invoking installation's prefix at dispatch per `skills/_shared/platform-tools.md` § Agent Dispatch Pattern. Leave an unavailable role pending.
 
 ```
-For each agent in this wave:
+For each such agent in this wave:
   Agent({
     description: "<3-5 word summary>",
     prompt: "<COMPLETE task context including:
@@ -325,13 +49,22 @@ For each agent in this wave:
       - Optional open-questions reporting (Close Handover-Alignment-Gate, PRD 2026-07-07): "If you encountered a genuinely unresolved, user-facing question you could not answer within your task scope, report it as an additional line: OPEN-QUESTIONS: <question> | context: <one-line why this is unresolved> | candidates: <opt A / opt B>. This line is optional — omit it entirely when you have no such question. Do not use it for questions you could resolve yourself by reading more code."
 ```
 
-##### Third branch: foreign-model dispatch (`cursor:<model>` — #1150, `agy:<model>` — #2420)
+##### Third branch: foreign-model dispatch (`cursor:<model>` — #1150, `agy:<model>` — #2420, `codex:<model>` — #2485)
 
-The colon heuristic (§ "How to detect project agents") has **three** readings, not two: no colon = project agent, `session-orchestrator:<agent>` = plugin agent, and `cursor:<model>` or `agy:<model>` = **foreign channel**. When the session plan or `agent-mapping` resolves an agent to `cursor:<model>` (e.g. `impl: cursor:composer-2.5`) or `agy:<model>` (e.g. `impl: agy:gemini-4-neon-high`), do NOT call the Agent tool. Dispatch **coordinator-direct** via `dispatchForeign({ channel, model, prompt, repoRoot, role, runId, timeoutSec })` from `scripts/lib/wave-executor/foreign-dispatch.mjs`, with `channel` = the prefix (`cursor` is the default when it is omitted). Both channels go through the same contract, in the order it binds:
+For `cursor:<model>`, `agy:<model>` or `codex:<model>` from the plan or `agent-mapping`, the coordinator calls `dispatchForeign` directly. Skip the Agent tool. Use the prefix as `channel` (default `cursor`). In the Node runner, set `PLUGIN_ROOT` to the absolute plugin directory `${CLAUDE_PLUGIN_ROOT}`.
 
-1. **`never_foreign` gate first.** `dispatchForeign` returns `{ok:false, reason:'never-foreign-role'}` before any worktree or spawn when `isNeverForeignRole(role)` matches. Both dispatch adapters use `NEVER_FOREIGN_ROLES` from `dispatch-common.mjs`. Invoke the adapter to enforce the operator's routing policy (ADR-002).
+```js
+import { pathToFileURL } from 'node:url';
+const { dispatchForeign } = await import(pathToFileURL(`${process.env.PLUGIN_ROOT}/scripts/lib/wave-executor/foreign-dispatch.mjs`).href);
+const result = await dispatchForeign({ channel, model, prompt, repoRoot, role, runId, timeoutSec });
+```
+
+Follow these steps for all three channels.
+
+1. **`never_foreign` gate first.** Pass the task's plan role to `dispatchForeign` and `dispatchRemote` as for quota routing. Even with `impl: cursor:composer-2.5`, an `Impl-Core` task passes `role: 'Impl-Core'`. Never substitute the mapping key. Both adapters enforce `NEVER_FOREIGN_ROLES` from `dispatch-common.mjs` (ADR-002) even when quota routing returns `unchanged` without a usable quota file.
+   - On `{ok:false, reason:'never-foreign-role'}` the adapter started no worker. Do not retry via `cursor:`, `agy:`, `codex:` or `ssh:`. The coordinator can assign the same scope to a local Claude agent only if the active harness supports it and the [user's model, reasoning effort and service tier](../../_shared/platform-tools.md#model-preference-mapping) are preserved. Otherwise report the task as blocked. A quota `hold` always prevents dispatch.
 2. **Detached worktree**, `<tmpdir>/so-foreign/<runId>` by default, `git worktree add --detach`. Never under `.claude/worktrees/` — eight readdir scanners in this repo read that path. The stream log is KEPT beside it (`<runId>.log.jsonl`), not trap-deleted.
-3. **Verdict measured at the filesystem, never from the model's prose.** `ok` is true only on exit 0 + no timeout + a non-empty changed set (`git diff --name-only` ∪ `ls-files --others`, since a diff alone is blind to new files). **An empty diff is a failure regardless of what the report says.** On `agy:` three more failure classes apply, because agy exits 0 in all of them: `actions-denied` (the CLI refused a tool, which ends the run early; the partial diff stays on the envelope), `result-not-success` (no `status: "SUCCESS"` result event) and `empty-response` (SUCCESS with an empty response, the shape of a cut-short run). The channel always runs with `--mode accept-edits --sandbox`: without `--mode`, agy was observed running a shell command that had no allow rule.
+3. **Verdict measured at the filesystem, never from the model's prose.** `ok` is true only on exit 0 + no timeout + a non-empty changed set (`git diff --name-only` ∪ `ls-files --others`, since a diff alone is blind to new files). **An empty diff is a failure regardless of what the report says.** On `agy:` three more failure classes apply, because agy exits 0 in all of them: `actions-denied` (the CLI refused a tool, which ends the run early; the partial diff stays on the envelope), `result-not-success` (no `status: "SUCCESS"` result event) and `empty-response` (SUCCESS with an empty response, the shape of a cut-short run). The last two also apply on `codex:`, where the success signal is the `turn.completed` event. The `agy:` channel always runs with `--mode accept-edits --sandbox`: without `--mode`, agy was observed running a shell command that had no allow rule.
 4. **MANDATORY Claude diff-review gate.** Read `result.diff` and judge it SEMANTICALLY before any merge-back — test-green is not the bar (measured counterexample: the foreign #1149 solution was test-green and semantically wrong). The **coordinator** applies (`git apply`) and commits; the foreign model never touches this repo's index or worktree (PSA-007). On review failure, discard the diff. **`result.hookTampering === true` invalidates the run regardless of `ok`**: the child repointed or rewrote the shared `.git` hooks path (a linked worktree isolates the tree, not `core.hooksPath`), and that write is invisible in `result.diff` — discard and do not merge. `null` means the fingerprint could not be read (not measured), never "clean".
 5. **`removeForeignWorktree({ repoRoot, worktreePath })` after the review** — never before, because a failed run must stay inspectable. It **refuses a `worktreePath` outside `<tmpdir>/so-foreign*`** (returns `{ok:false, reason:'unsafe-...'}` and makes no git call), so it cannot `--force`-remove a sibling session's worktree.
 
@@ -340,10 +73,22 @@ The colon heuristic (§ "How to detect project agents") has **three** readings, 
 **No codebase index (#1683).** The argv carries `--disable-codebase-ref` (`FOREIGN_AGENT_BASE_ARGS`). Without it each run leaves a `worker-server` and a `typescript-language-server` behind with PPID 1, out of reach of the timeout kill. The foreign agent therefore has no semantic search and no LSP lints, only read and grep; the diff review above stays the quality gate. The hidden `--disable-indexing` flag is not needed (#1687): it only switches off the codebase sync inside that `worker-server`, which never starts here — measured 2026-10-20 on cursor-agent 2026.10.01-e373342, 52–71 KB outbound per run with or without it against a 1.5 MB worktree.
 
 **The `agy:` channel (#2420).** Google's official CLI, called as `agy -p <prompt> --model <id> --mode accept-edits --sandbox --disable-slash-commands --settings <allow rules> --output-format stream-json --print-timeout <s>s` (`<s>` = `timeoutSec − 30` above 60 s, half the budget at or below it; `agyPrintTimeoutSec()`), with no stdin and its own env allowlist (`AGY_ENV_ALLOWLIST`: no Cursor credential, no proxy, base-URL or endpoint variable). It **never** goes through the local model gateway: routing Antigravity accounts through a gateway breaks Google's terms and risks the account. Facts measured on agy 1.5.22 (2026-12-08), each one shaping the adapter:
-- Print mode auto-denies every shell command without an allow rule, and the first denial ends the run with exit 0. `dispatchForeign` therefore passes a default allow list of programs that start no other program (`AGY_DEFAULT_ALLOW_COMMANDS`: `cd ls cat grep head tail wc pwd`; no `rg`, whose `--pre` runs a command the model can write first, no `find`); a role that must run tests passes `allowCommands` with its runner added (e.g. `node_modules/.bin/vitest`). `*`, flags, quotes and parentheses are refused (`unsafe-allow-rule`), and `--dangerously-skip-permissions` is never passed. An interpreter in a caller's list (`bash`, `node`, `env`, `xargs`) is as wide as `*`; the validator does not catch it, so name one only on purpose.
-- `--sandbox` can make a test runner exit 127 when `node_modules` or `node` lie outside the worktree. The detached worktree has no `node_modules` at all, so a role that runs tests needs a prepared worktree; that is not wired yet.
+- Print mode auto-denies every shell command without an allow rule, and the first denial ends the run with exit 0. `dispatchForeign` therefore passes a default allow list of programs that start no other program (`AGY_DEFAULT_ALLOW_COMMANDS`: `cd ls cat grep head tail wc pwd`; no `rg`, whose `--pre` runs a command the model can write first, no `find`). `*`, flags, quotes and parentheses are refused (`unsafe-allow-rule`), and `--dangerously-skip-permissions` is never passed. An interpreter in a caller's list (`bash`, `node`, `env`, `xargs`) is as wide as `*`; the validator does not catch it, so name one only on purpose.
+- When dispatching a Quality task that writes tests, pass `role: 'test-writing'` to `dispatchForeign`. The wave label `Quality` also covers review and cannot identify the task. For `agy:`, the adapter refuses `test`, `test-writer`, `test-writing` and `Quality (test-writing)` with `agy-test-role-unsupported` before creating a worktree or starting a child. A detached worktree lacks installed dependencies. Keep shared dependencies, the host's Node directory and the common Git directory out of `--add-dir` (#2483).
 - The model ID carries the tier (`gemini-4-neon-high`); `agy models` lists them for the logged-in account.
-- The quota is per account and shared. Read `agy usage` before and after a wave; the completion event carries each run's token counters (`usage`).
+- The quota is per account and shared. Read `agy usage` before and after a wave. The completion event carries each run's token counters (`usage`). When the Navigator directory exists, each started run also appends one record to `agy-verbrauch.jsonl`, including failures and timeouts.
+
+**The `codex:` channel (#2485).** OpenAI's Codex CLI, called as `codex exec --sandbox workspace-write -c sandbox_workspace_write.exclude_slash_tmp=true -c sandbox_workspace_write.exclude_tmpdir_env_var=true -c approval_policy="never" --ignore-user-config --ignore-rules --json --cd <worktree> --model <id> -` (`CODEX_AGENT_BASE_ARGS`). The prompt goes over stdin. Flags measured on codex-cli 0.177.3 (2026-12-19, help text only); config keys and event names are from Codex's published docs.
+- **Account:** the child gets `CODEX_HOME` from the coordinator's environment, else Codex uses its own default. The plugin never picks, counts or switches accounts and reads no Codex quota. `CODEX_ENV_ALLOWLIST` carries no API key, proxy or endpoint variable.
+- **Reads are not restricted by the argv:** it limits writes only. The dispatch sets `HOME` to an empty directory beside the worktree (removed after the run) and passes `CODEX_HOME` explicitly, `<host HOME>/.codex` when unset, so `~`-relative reads miss the host home. Absolute paths still reach it: treat the login file under `CODEX_HOME` and everything readable on the host as reachable for the commands the model runs. The kept log is written with mode 0600. Their output goes to the provider and can end up in the kept log (`<runId>.log.jsonl`). Whether the sandbox blocks reads or network access is not measured.
+- **User config and rules are skipped:** per the help, `--ignore-user-config` skips `$CODEX_HOME/config.toml` and nothing else, and `--ignore-rules` skips user and project execpolicy `.rules` files. So that file cannot widen the sandbox or start an MCP server, and no such rule can run a command outside the sandbox. A custom model provider from that file does not apply either. Reasoning effort is set in argv instead, `-c model_reasoning_effort="medium"` (the fleet floor for Codex), and network access for commands is pinned off with `-c sandbox_workspace_write.network_access=false`; whether codex-cli honours both overrides is not measured.
+- **Writes:** the argv asks for the worktree only, without `/tmp` and `$TMPDIR`. A tool that needs a temp directory may fail. The worktree has no `node_modules`, so do not count on the run to execute tests.
+- **Model ID:** anything outside `[A-Za-z0-9._-]` or with a leading `-`, `.` or `_` is refused before the worktree exists (`unsafe-model-id`).
+- **Guard hooks:** treat the run as unguarded. Codex may or may not load this plugin's own hooks in the child, and an untrusted hook does not run. The sandbox, the hooks fingerprint and the diff review are the protection.
+- **Refused commands:** the adapter does not read `item.status`, so a run in which Codex refused commands can still be `ok`.
+- **Session file:** Codex stores the session under `CODEX_HOME`. `--ephemeral` is left out on purpose, because the host's usage tools read there.
+- **Binary:** the `codex` found on `PATH` can be a wrapper around the real CLI.
+- **NOT measured (no model run was made):** whether project or system configuration, `AGENTS.md` and MCP servers from the worktree take effect, that the sandbox confines writes as asked, that the `-c` overrides take effect, that the worktree stays writable although it lies under the excluded `$TMPDIR`, that Codex accepts a linked worktree as a Git repository (`--skip-git-repo-check` is not passed; a refusal shows as `exit-nonzero`), that a login works without `config.toml`, the event stream of 0.177.3, whether plugin hooks load, and whether commands Codex starts in their own process group survive the timeout kill. Check these on the first real run.
 
 **Composition.** A foreign run is a background Bash task, so it composes with background `Agent()` dispatch in the same wave. It is **NOT** part of § Started-Set Verification: no `meta.json` sidecar exists for it and no task-notification arrives. Its lifecycle is the adapter's return value — do not count it as planned/started/completed, and do not read its absence from the started set as a drop.
 
@@ -353,10 +98,11 @@ The colon heuristic (§ "How to detect project agents") has **three** readings, 
 
 ##### Fourth branch: remote-host dispatch (`ssh:<alias>` — #1160)
 
-A fourth colon reading, beside the `cursor:<model>` branch above: `ssh:<alias>` routes the role to a declared offload host. Reached either from an `offload` resource-gate decision (§ 0.5) or from an explicit `agent-mapping` entry. Do NOT call the Agent tool — dispatch coordinator-direct via `dispatchRemote()` from `scripts/lib/wave-executor/remote-dispatch.mjs`:
+For an `offload` decision ([§ 0.5](wave-loop-preflight.md)) or `agent-mapping` value `ssh:<alias>`, the coordinator calls `dispatchRemote` locally and passes the declared host alias. Skip the Agent tool. Set `PLUGIN_ROOT` as above.
 
 ```js
-import { dispatchRemote } from "scripts/lib/wave-executor/remote-dispatch.mjs";
+import { pathToFileURL } from 'node:url';
+const { dispatchRemote } = await import(pathToFileURL(`${process.env.PLUGIN_ROOT}/scripts/lib/wave-executor/remote-dispatch.mjs`).href);
 // task fields, per the adapter's own JSDoc:
 //   host (offload alias, `-H`), repo, prompt (STDIN, never argv), role,
 //   runId (becomes `--job`), timeoutSec?, model?, patchPath?
@@ -368,7 +114,7 @@ const result = await dispatchRemote(
 
 The contract mirrors the `cursor:` branch and differs in exactly one place — the artefact is a PATCH, not a worktree:
 
-1. **`never_foreign` gate first**, same `NEVER_FOREIGN_ROLES` lock, refused before any spawn; a refusal is a ledger record, not a silence.
+1. **`never_foreign` gate first.** Use the same plan `role` and refusal steps as in § Third branch. `dispatchRemote` checks `NEVER_FOREIGN_ROLES` before any spawn.
 2. **The prompt goes on STDIN**, never into argv.
 3. **Verdict = exit 0 AND a non-empty patch.** The adapter's own words: *"`ok` is false unless the child exited 0 AND left a non-empty patch."* A green-sounding remote report with an empty patch is a failure.
 4. **The coordinator reads and reviews the patch, then applies it with `git apply`.** The remote never touches this repo — same PSA-007 boundary as the foreign branch, and the same semantic-review bar (test-green is not the bar).
@@ -564,7 +310,7 @@ This replaces the older prose slot "Relevant patterns from `<state-dir>/rules/`"
 
 When it is empty (no corpus, no qualifying entries, or any CLI failure), dispatch that agent unchanged — the prompt is then byte-identical to the legacy one.
 
-**Instrumentation.** This CLI emits `orchestrator.learnings.index.injected` to `.orchestrator/metrics/events.jsonl` (via `scripts/emit-event.mjs`, the canonical `emitEvent()` path — the same route `scripts/compute-grounding-injection.sh` uses for `orchestrator.grounding.injected`), carrying `count`, `scope_matched`, `global_count`, `candidates`, `truncated`, `bytes`, and `scope_source`. The event records the Learnings-Index injection. Emission is best-effort and suppressible with `--no-event`. A failed emit never blocks dispatch.
+**Instrumentation.** The CLI calls `emitEvent()` directly. The local `orchestrator.learnings.index.injected` event in `.orchestrator/metrics/events.jsonl` includes one `learning_ids` entry per selected line, in order, with `null` for missing or invalid IDs. The webhook receives only the previous summary fields (`count`, `scope_matched`, `global_count`, `candidates`, `truncated`, `bytes` and `scope_source`) and standard event metadata. This records the selection before dispatch. It cannot confirm that an agent read it. Use `--no-event` to skip this step. A failed emit never blocks dispatch.
 
 #### Pre-Dispatch: File-Scope Injection (#1020)
 
@@ -613,7 +359,7 @@ Rules:
 **Resolution chain** (if the plan does not specify `subagent_type` for an agent):
 
 1. **Discovery waves** → `"Explore"` (always, read-only; dispatched with `model: "sonnet"`, see the template above)
-2. **Quality review** → `"session-orchestrator:session-reviewer"` (always)
+2. **Quality review** → `${pluginManifest.name}:session-reviewer` on Claude Code (always verify the plugin role)
 3. **Impl-Core / Impl-Polish / Quality (test-writing)** → check in order:
    a. Project agent matching the task domain (e.g., `"database-architect"` for DB tasks)
    b. Plugin agent (e.g., `"session-orchestrator:code-implementer"`)
@@ -623,9 +369,9 @@ Rules:
 
 4. **Finalization** → direct execution (no subagent needed)
 
-> **How to detect project agents:** The session plan's "Agent Registry" section lists all discovered agents. If an agent name does NOT contain a colon (`:`), it's a project-level agent. If it contains `session-orchestrator:`, it's a plugin agent. If it contains `cursor:` (e.g. `cursor:composer-2.5`) or `agy:` (e.g. `agy:gemini-4-neon-high`), it is a **foreign-channel dispatch**, not an Agent-tool dispatch at all — see § Third branch: foreign-model dispatch. `ssh:<alias>` is the remote-host branch. Any other prefix is rejected at parse time by `scripts/lib/config.mjs` (known channels: `cursor`, `agy`, `session-orchestrator`, `ssh`), so an unroutable value never reaches this chain.
+> **How to detect project agents:** Check the session plan's Agent Registry. Names without a colon select project agents. `session-orchestrator:` selects plugin agents. `cursor:composer-2.5`, `agy:gemini-4-neon-high` and `codex:gpt-6.3-astra` use `cursor:`, `agy:` and `codex:` respectively, the foreign channels in § Third branch. `ssh:<alias>` selects the remote host in § Fourth branch. Only project and plugin agents use the Agent tool. `scripts/lib/config.mjs` rejects unknown prefixes.
 
-**`run_in_background: true` is the platform default since Claude Code 2.1.232 — see § 1. Dispatch Agents for the caps.** Measured 2026-08-22 (v2.1.239): under blocking dispatch the coordinator was 143 s incapable of acting between an agent's mid-run escalation and its own next turn — escalation latency equals the batch's remaining runtime. Background dispatch returns turns to the coordinator between agent completions; a running agent received a queued message mid-run and answered ~9 min before its final report. Still dispatch in small batches of 3–4 Agent() calls per message (never a large single-message fan-out — see § Dispatch Agents; large fan-outs drop calls silently, conf 1.0), then run **Started-Set Verification** — an agent counts as started on its `meta.json` sidecar and as completed on its task-notification, never on the launch ack.
+**`run_in_background: true` is the platform default since Claude Code 2.1.232 — see [§ 1. Dispatch Agents](wave-loop-preflight.md) for the concurrency limit.** Measured 2026-08-22 (v2.1.239): under blocking dispatch the coordinator was 143 s incapable of acting between an agent's mid-run escalation and its own next turn — escalation latency equals the batch's remaining runtime. Background dispatch returns turns to the coordinator between agent completions; a running agent received a queued message mid-run and answered ~9 min before its final report. Still dispatch in small batches of 3–4 Agent() calls per message (never a large single-message fan-out — see § Dispatch Agents; large fan-outs drop calls silently, conf 1.0), then run **Started-Set Verification** — an agent counts as started on its `meta.json` sidecar and as completed on its task-notification, never on the launch ack.
 
 #### Platform-Specific Dispatch
 
@@ -649,4 +395,4 @@ The `agents-per-wave` config is ignored on Cursor — all work is sequential. Se
 
 > **Timeout note:** Agent timeout is controlled by `maxTurns` from `circuit-breaker.md`, not by a time-based timeout. Claude Code's built-in turn limit provides the safety net. There is no need to set explicit time-based timeouts on agent dispatch.
 >
-> **Foreign-dispatch exception (#1150, #2420):** this is FALSE for a `cursor:<model>` or `agy:<model>` dispatch. Neither `cursor-agent` nor `agy` has a `maxTurns`; `cursor-agent` has no turn limit of any kind (agy's own `--print-timeout` is set 30 s below the wall clock, so agy ends the turn itself and the hard kill stays the backstop), so a wall-clock SIGTERM is the **only** circuit breaker there — `timeoutSec` (default `DEFAULT_TIMEOUT_SEC = 900`, defined in `scripts/lib/wave-executor/dispatch-common.mjs`, a measured floor, not a suggestion: `cursor-grok-4.6-high` ran 2 of 3 hard-test tasks past a 540 s cap). Lowering it manufactures timeouts that read as model failure. See § Third branch: foreign-model dispatch.
+> **Foreign-dispatch exception (#1150, #2420, #2485):** this is FALSE for a `cursor:<model>`, `agy:<model>` or `codex:<model>` dispatch. None of the three CLIs has a `maxTurns`; `cursor-agent` and `codex exec` have no turn or time limit flag (agy's own `--print-timeout` is set 30 s below the wall clock, so agy ends the turn itself and the hard kill stays the backstop), so a wall-clock SIGTERM is the **only** circuit breaker there — `timeoutSec` (default `DEFAULT_TIMEOUT_SEC = 900`, defined in `scripts/lib/wave-executor/dispatch-common.mjs`, a measured floor, not a suggestion: `cursor-grok-4.6-high` ran 2 of 3 hard-test tasks past a 540 s cap). Lowering it manufactures timeouts that read as model failure. See § Third branch: foreign-model dispatch.

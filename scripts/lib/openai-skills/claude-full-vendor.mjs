@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { transformSync } from 'esbuild';
 
+import { TEXT_BYTE_LIMIT } from '../directory-preflight.mjs';
+
 // zx ships a pre-bundled CommonJS module. Before its first vendor-extra.ts
 // section the upstream bundle defines the lazy glob/fs/fetch initializers.
 // That prefix has no references to declarations in the suffix. The suffix
@@ -17,7 +19,7 @@ const ZX_BINDINGS = [
 ];
 
 export function vendorPartitions(repoRoot, result) {
-  const oversized = Object.values(result.metafile.outputs).filter((o) => o.bytes > 262144);
+  const oversized = Object.values(result.metafile.outputs).filter((o) => o.bytes >= TEXT_BYTE_LIMIT);
   const inputs = [...new Set(oversized.flatMap((o) => Object.keys(o.inputs)))];
   const find = (name) => inputs.find((input) => input === name || input.endsWith('/' + name));
   const entries = [];

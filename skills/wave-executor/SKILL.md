@@ -133,9 +133,9 @@ Store this value for use throughout the session — it is needed by the simplifi
 
 Read and follow `wave-loop.md` in this skill directory for the complete wave execution loop, including agent dispatch, output review, plan adaptation, progress updates, and scope manifest creation.
 
-Since #1157 that file is a 39-line INDEX and the loop body lives in three files under `references/`. **Its own table is the routing table** — read it there, not here: it carries a `Read WHEN` column stating at which moment each file is due, which is the half a copy loses. Two of the three steps are marked **MANDATORY-BEFORE-DISPATCH**; skipping either dispatches the wave unguarded and the failure is SILENT — no error, no ledger entry, indistinguishable from a clean run.
+Use the **Read WHEN** column in [the wave loop](wave-loop.md) to follow its references in order. The scope manifest and started-set check are mandatory. Skipping either fails silently.
 
-Turn budget, `maxTurns`, and stagnation recovery are unmoved: `circuit-breaker.md`. Every `wave-loop.md § …` citation elsewhere in this file resolves into one of the three sub-files.
+Turn budget, `maxTurns`, and stagnation recovery are unmoved: `circuit-breaker.md`. Every `wave-loop.md § …` citation elsewhere in this file resolves into the linked references.
 
 ### Mission-Status Updates (#340)
 
@@ -419,10 +419,6 @@ An opt-in bounded-concurrency cursor-based pull loop that replaces the default P
 - **NEVER** dispatch more agents than configured in `agents-per-wave`
 - **NEVER** let wave execution run without reporting progress to the user
 - **NEVER** ask the user a decision as inline prose or a numbered markdown list — always use `AskUserQuestion` (see `.claude/rules/ask-via-tool.md`)
-- **NEVER** perform auto-commits from inside a dispatched subagent — the Auto-Commit Checkpoint (see `wave-loop.md § Auto-Commit Checkpoint`) is coordinator-only and fires only after Quality-Lite PASS. Agents report STATUS lines; the coordinator decides whether and when to commit. Subagent commits bypass the quality gate, skip the STATE.md deviation log, and violate parallel-session isolation (PSA-004 in `.claude/rules/parallel-sessions.md`).
+- **NEVER** commit from inside a dispatched subagent. Agents report STATUS lines. The coordinator decides whether and when to commit. Subagent commits bypass the quality gate, skip the STATE.md deviation log, and violate parallel-session isolation (PSA-004 in `.claude/rules/parallel-sessions.md`).
 
-**Auto-commit vs. coordinator-snapshot:** these two features are complementary, not competing.
-- `coordinator-snapshot.mjs` (`wave-loop.md § Pre-Dispatch Coordinator Snapshot`) fires **before** agent dispatch as a stash-based working-tree backup — it protects uncommitted coordinator state from worktree merge-back collisions.
-- Auto-Commit Checkpoint fires **after** Quality-Lite PASS as a durable git commit — it provides a permanent recovery point for session crashes or `git stash` incidents (V3.3 RESCUE incident, GitLab #214).
-
-Both are gated on `persistence: true`. Neither replaces the other. The snapshot is pre-dispatch insurance; the auto-commit is post-gate durability.
+With `persistence: true`, `coordinator-snapshot.mjs` backs up uncommitted coordinator work in a stash before dispatch to protect it from merge-back collisions (see `references/wave-loop-dispatch.md`, Pre-Dispatch Coordinator Snapshot).

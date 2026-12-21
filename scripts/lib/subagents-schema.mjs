@@ -40,18 +40,24 @@
  *   token_input_uncached  integer | null — raw `usage.input_tokens` (v2+)
  *   token_cache_read      integer | null — `usage.cache_read_input_tokens` (v2+)
  *   token_cache_creation  integer | null — `usage.cache_creation_input_tokens` (v2+)
+ *   token_cache_creation_1h integer | absent — the 1-hour share of token_cache_creation,
+ *                                      Σ `usage.cache_creation.ephemeral_1h_input_tokens`
+ *                                      (#2436); never above token_cache_creation; absent
+ *                                      when the transcript carried no split (then every
+ *                                      write prices at the 5-minute rate)
  *   token_output      integer | null — completion token count for this subagent
  *   model             string  | null — model id from the transcript (v2+); null when
  *                                      the transcript exposes none, or when its token-
  *                                      bearing turns used two or more models or one turn
  *                                      named none (#1470). Required to price the record —
  *                                      see scripts/lib/telemetry/pricing.mjs.
- *   models_usage      array   | absent — per-model breakdown of a record whose token-
- *                                      bearing turns used two or more models, every
- *                                      one named (#1470): [{ model, token_input_uncached,
+ *   models_usage      array   | absent — one part per model for fully attributed mixed
+ *                                      usage (#1470). Prompt-length pricing (#2494)
+ *                                      splits parts by model and tier even on single-model
+ *                                      records. Unknown tiers omit prompt_tier.
+ *                                      [{ model, prompt_tier?, token_input_uncached,
  *                                      token_cache_read, token_cache_creation,
- *                                      token_output }], one entry per model. The session
- *                                      rollup prices each part; absent on every other record.
+ *                                      token_cache_creation_1h?, token_output }]
  *   total_cost_usd    number  | null — native total cost in USD (#624, fractional,
  *                                      best-effort: null when the harness does not
  *                                      expose it; no rate table is applied)
@@ -71,7 +77,7 @@
 import { readFile, appendFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { COST_BASIS } from './telemetry/pricing.mjs';
+import { COST_BASIS, PROMPT_TIERS, TIERED_PRICING } from './telemetry/pricing.mjs';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -239,13 +245,16 @@ export function validateSubagent(entry, options = {}) {
     }
   }
 
+  // token_cache_creation_1h (optional, #2436) — a SUBSET of token_cache_creation.
+  assertCacheCreation1h(entry, 'token_cache_creation_1h');
+
   // model (optional, #1244) — the transcript's model id; null is an honest
   // absence and makes the record unpriceable, never free.
   if (entry.model !== undefined && entry.model !== null && typeof entry.model !== 'string') {
     throw new ValidationError('model must be a string or null', 'model');
   }
 
-  // models_usage (optional, #1470) — per-model parts of a mixed-model record.
+  // models_usage (optional, #1470, #2494) — per-model and per-tier parts.
   // Each part is priced on its own, so each needs a model and four buckets.
   if (entry.models_usage !== undefined && entry.models_usage !== null) {
     if (!Array.isArray(entry.models_usage)) {
@@ -260,6 +269,21 @@ export function validateSubagent(entry, options = {}) {
           'models_usage'
         );
       }
+      if (part.prompt_tier !== undefined && !PROMPT_TIERS.includes(part.prompt_tier)) {
+        throw new ValidationError(
+          `models_usage entries may carry prompt_tier only as one of: ${PROMPT_TIERS.join(', ')}`,
+          'models_usage'
+        );
+      }
+      // #2495 — a tier on a flat-rate model part would make costUsd() return
+      // null without any error; reject it at write time instead.
+      if (part.prompt_tier !== undefined && !Object.hasOwn(TIERED_PRICING, part.model.trim())) {
+        throw new ValidationError(
+          'models_usage entries may carry prompt_tier only for a prompt-length-priced model',
+          'models_usage'
+        );
+      }
+      assertCacheCreation1h(part, 'models_usage');
     }
   }
 
@@ -317,6 +341,25 @@ export function validateSubagent(entry, options = {}) {
 // ---------------------------------------------------------------------------
 // Normalize
 // ---------------------------------------------------------------------------
+
+/**
+ * `token_cache_creation_1h` (#2436) is optional; when present it is a
+ * non-negative integer no larger than the same object's `token_cache_creation`
+ * — the 1-hour share of the writes, never extra tokens.
+ * @param {object} obj
+ * @param {string} field - the field name reported on failure
+ */
+function assertCacheCreation1h(obj, field) {
+  const value = obj?.token_cache_creation_1h;
+  if (value === undefined || value === null) return;
+  const total = obj.token_cache_creation;
+  if (!Number.isInteger(value) || value < 0 || !Number.isInteger(total) || value > total) {
+    throw new ValidationError(
+      'token_cache_creation_1h must be a non-negative integer no larger than token_cache_creation',
+      field
+    );
+  }
+}
 
 /**
  * Normalize a subagent record read from disk. Applies defaults for optional

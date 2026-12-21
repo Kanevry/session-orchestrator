@@ -4,7 +4,7 @@
 > Reference of the wave-executor skill, split out of `wave-loop.md` (#1157). Body moved **byte-identical**; only this header is new.
 > **Sibling-file paths inside this body are relative to the parent directory, not to `references/`**: `SKILL.md` → `../SKILL.md`, `circuit-breaker.md` → `../circuit-breaker.md`. They were deliberately NOT rewritten, so the moved bytes stay verifiable against the pre-split file.
 > **MANDATORY BEFORE EVERY WAVE DISPATCH.** This is the file the project `CLAUDE.md` `allowedPaths` gotcha (#1020) points at as the authoritative two-stage procedure: § 3.1 writes ONE per-agent scope file, § 3.2 writes the ONE per-wave aggregate. Writing only one of the two degrades the whole chain to a signal-free ALLOW that looks identical to a clean run.
-> Then continue with `wave-loop-dispatch.md`.
+> Then run the [pre-dispatch checks](wave-loop-preflight.md) before returning to [dispatch](wave-loop-dispatch.md).
 
 ## Scope Manifest
 
@@ -61,7 +61,13 @@ Before each wave dispatch:
 2. Validate by piping through `node "${CLAUDE_PLUGIN_ROOT}/scripts/validate-wave-scope.mjs"`. If validation fails (exit 1), fix the JSON based on stderr errors and retry.
 3. **`allowedPaths` is COMPUTED from one canonical declaration array — never hand-transcribed (#1020/#1083).** Transcribing either declaration shape or the union by hand produced scope divergences. Globs stay verbatim (`scripts/*.sh`) — the enforcement hook resolves them at check time.
 
-   **3.1 — materialize both declaration shapes once.** Build one JSON array from the session plan, one `{id, files}` record for every agent plus exactly one `coordinator` record for the coordinator's planned direct edits. `files` arrays, their entries and their order are the plan's verbatim declarations. Run from the **project root**, materialize it ONCE and capture the aggregate-sidecar path:
+   **3.1 — materialize both declaration shapes once.** For a `coordinator-direct: true` wave, skip quota routing and release no holds. Materialize only the `coordinator` record with its planned paths (or `[]`). Run § 3.2 and § 3.3 before direct edits. For instance, Synthesis-Gate needs its own audit path after read-only Discovery.
+
+   For an agent wave, run [quota routing](wave-loop-dispatch.md) once for this wave’s tasks and all earlier holds, including dependents (#2510, #2511). Keep the decisions for dispatch.
+
+   Apply every `hold` first. Release a previously held task only if its role and paths fit this wave's write permissions. A recovered quota does not grant write access. In particular, keep implementation work pending through read-only Discovery and both Quality phases (§ 5–6). Recheck it for a compatible implementation wave or record it as unfinished at close. Never widen a restricted scope to fit deferred work. While any prerequisite is held, even a `foreign` decision must wait. A dependent’s own `hold` can outlast the prerequisite’s hold. Once eligible, the dependent uses its own route.
+
+   Build one JSON array with one `{id, files}` record per eligible agent, including each task released now. Omit tasks still waiting for quota, a prerequisite or a compatible wave. Add exactly one `coordinator` record for the coordinator’s planned direct edits. Preserve the plan’s `files` arrays, entries and order verbatim. From the **project root**, materialize once and capture the aggregate-sidecar path.
 
    ```bash
    WAVE_SCOPE_RECORDS='[{"id":"W3-I1","files":["scripts/example.mjs"]},{"id":"coordinator","files":["skills/wave-executor/wave-loop.md"]}]'

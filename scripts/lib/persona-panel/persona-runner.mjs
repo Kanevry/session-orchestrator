@@ -30,6 +30,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
 
+import { extractLastJsonBlock, validateAgentOutput } from '../agent-output-schema.mjs';
 import { getAjv2020 } from '../ajv-loader.mjs';
 import { validatePathInsideProject } from '../path-utils.mjs';
 
@@ -352,23 +353,6 @@ function sortedReplacer(_key, value) {
 }
 
 /**
- * Extract the LAST fenced ```json block from raw agent text.
- * Mirrors scripts/lib/agent-output-schema.mjs::extractLastJsonBlock so trailing
- * summary blocks win over earlier example blocks.
- *
- * @param {string} raw
- * @returns {{found: true, json: string} | {found: false}}
- */
-function extractLastJsonBlock(raw) {
-  if (typeof raw !== 'string' || raw === '') return { found: false };
-  const re = /```json\s*\n([\s\S]*?)\n```/g;
-  let match;
-  let last = null;
-  while ((match = re.exec(raw)) !== null) last = match[1];
-  return last === null ? { found: false } : { found: true, json: last };
-}
-
-/**
  * Race a promise against a wall-clock timeout. Used to bound AJV compile
  * latency per security guard H3 (untrusted `output_contract` may be a
  * pathological schema; the structural pre-check in catalog-loader plus this
@@ -519,6 +503,23 @@ export async function validatePersonaOutput(persona, agentOutputText) {
     };
   }
   return { ok: true, mode: 'validated', value: parsed };
+}
+
+/**
+ * Validate a new panel record before writing the checked payload. Unlike
+ * legacy records, every new panel run has a catalog source. An unavailable
+ * schema is an error here even though ordinary agents may omit a schema.
+ */
+export async function validatePanelSidecar(sidecar) {
+  const raw = '```json\n' + JSON.stringify(sidecar) + '\n```';
+  const result = await validateAgentOutput({ agentName: 'persona-panel-sidecar', raw });
+  if (result.mode === 'unvalidated') {
+    return { ok: false, mode: 'schema-error', errors: [{ message: 'Persona panel sidecar schema unavailable' }] };
+  }
+  if (result.ok && !result.parsed?.source) {
+    return { ok: false, mode: 'validated', errors: [{ message: 'Catalog source required for new panel records' }] };
+  }
+  return result;
 }
 
 /** Test-only hook — clear AJV compile cache between tests. */

@@ -209,6 +209,8 @@ After learnings are written (Phase 3.6), and when the judge is enabled, run a **
 
 3. **Build the evidence window, then invoke `runSkillJudge`.** This is ONE verifying call, not a prose instruction: before #1399 this step named a free variable `transcriptTail` that nothing in the tree produced, so the judge was dispatched with an EMPTY `<untrusted-data-…>` fence. Measured 2026-09-19 at `8f15f77b`: such a prompt is 1387 characters = 346 estimated tokens, well under the 8000-token budget, so the budget gate never caught it — the judge ruled on a transcript it had never seen.
 
+   On Claude Code resolve `pluginManifest` and check `skill-applied-judge` per `skills/_shared/platform-tools.md` § Agent Dispatch Pattern. If unavailable, skip this advisory judgment and log why.
+
    ```javascript
    import { buildSkillEvidence } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/skill-evidence-window.mjs';
    import { runSkillJudge, evidenceBudgetChars } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/skill-judge.mjs';
@@ -239,7 +241,12 @@ After learnings are written (Phase 3.6), and when the judge is enabled, run a **
    const result = await runSkillJudge({
      // Claude Code path: wire the real read-only haiku subagent as dispatchAgent.
      dispatchAgent: ({ model, prompt, maxTokens }) =>
-       Agent({ subagent_type: 'skill-applied-judge', model: 'haiku', prompt, max_tokens: maxTokens }),
+       Agent({
+         description: 'Review skill application',
+         subagent_type: `${pluginManifest.name}:skill-applied-judge`,
+         model,
+         prompt: `${prompt}\nKeep the reply within ${maxTokens} tokens.`,
+       }),
      repoRoot: process.cwd(),
      sessionId: rawSessionId,
      evidence,                       // UNTRUSTED excerpts — fenced by the lib
@@ -254,7 +261,7 @@ After learnings are written (Phase 3.6), and when the judge is enabled, run a **
    - `evidence.truncated === true` or a non-empty `evidence.skipped` means some judged skill got no excerpt — the judge will correctly answer `unknown` for it.
    - **`includeSubagents: true` is set HERE, not in the library (#1412).** `buildSkillEvidence`'s own default stays `false`, so every other caller keeps the fail-closed behaviour and this one choice is greppable. Without it, a skill dispatched INSIDE a subagent (`<uuid>/subagents/agent-*.jsonl`) has no anchor in the main transcript, the phase reports `no-evidence`, and the reach limit is invisible — `runSkillJudge` correctly does not dispatch, so nothing is mis-judged, but nothing is ever judged either. Cost measured 2026-09-20 over the 3 most recent sessions carrying a `subagents/` dir: records 4.2-5.0x, read time 22 → 175 ms, window size still far under budget.
    - The extra records are bounded two ways, both inside `renderEvidence`: subagent-only skills share at most `DEFAULT_SUBAGENT_POOL_SHARE` (0.25) of the per-skill pool whenever coordinator-anchored skills are also present, and the shared `### session closing` excerpt is taken from the MAIN transcript's tail (`mainRecordCount`), never from the last subagent file that happens to sit at the end of the concatenated array. Anything that still does not fit is reported in `evidence.skipped` with `truncated: true` — never silently shortened.
-   - **Claude Code path:** `dispatchAgent` wraps the real `Agent({ subagent_type: 'skill-applied-judge', model: 'haiku', … })`. The agent is `sandbox-tier: read-only` and RETURNS one fenced ```json block — it never writes files.
+   - **Claude Code path.** Use the fully qualified plugin agent above. The Agent tool accepts the output budget as a prompt hint only. The read-only judge returns one fenced JSON block.
    - **Codex / Cursor path:** there is no subagent type. Wire `dispatchAgent` as a coordinator-inline call (the coordinator itself reasons over the prompt and returns `{ text }`), keeping the identical `runSkillJudge` signature. Same DI seam, no harness subagent.
 
 4. On `result.status === 'ok'`: the **COORDINATOR** writes each returned judgment to the sidecar. Stamp the per-record metadata (`timestamp`, `event: 'judged'`, `session_id`, `advisory: true`, `model`, `schema_version: 1`) and append:

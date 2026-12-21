@@ -57,7 +57,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { performance } from 'node:perf_hooks';
 
 import { appendJsonl } from './common.mjs';
-import { writeJsonAtomicSync } from './io.mjs';
+import { sleepSync, writeJsonAtomicSync } from './io.mjs';
 import { tryAcquireFileLock, releaseFileLock } from './file-lock.mjs';
 import { readTailWindow } from './tail-window.mjs';
 
@@ -194,28 +194,10 @@ function acquireLock(lockFile, timeoutMs) {
     // reason === 'held' (live holder, cross-host, or vanished-collapsed-to-held)
     // → poll until the deadline.
     if (performance.now() >= deadline) break;
-    sleepMs(POLL_MS);
+    sleepSync(POLL_MS);
   }
 
   return { ok: false, reason: 'timeout' };
-}
-
-/**
- * Synchronous busy-wait sleep. The lock is held only for a sub-millisecond
- * read-modify-write, so a short synchronous poll keeps the helper simple and
- * avoids leaking async timers into the best-effort no-throw contract.
- * @param {number} ms
- */
-function sleepMs(ms) {
-  const end = performance.now() + ms;
-  // Atomics.wait on a throwaway buffer is a portable, CPU-cheap sleep.
-  try {
-    const sab = new Int32Array(new SharedArrayBuffer(4));
-    Atomics.wait(sab, 0, 0, ms);
-  } catch {
-    // SharedArrayBuffer unavailable (unlikely on Node 20+) → tight spin fallback.
-    while (performance.now() < end) { /* spin */ }
-  }
 }
 
 /**

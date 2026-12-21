@@ -73,8 +73,9 @@ export async function loadAgentSchema(agentName) {
  */
 export function extractLastJsonBlock(raw) {
   if (typeof raw !== 'string' || raw === '') return { found: false };
-  // Match ```json ... ``` non-greedy across newlines. Capture the body.
-  const re = /```json\s*\n([\s\S]*?)\n```/g;
+  // Claude Code indents every line of a subagent hand-back by two spaces.
+  // Allow Markdown fence indentation so the final report wins over examples.
+  const re = /```json\s*\n([\s\S]*?)\n {0,3}```/g;
   let match;
   let last = null;
   while ((match = re.exec(raw)) !== null) {

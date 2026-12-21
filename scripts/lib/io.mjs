@@ -29,8 +29,20 @@ import {
 } from 'node:fs';
 import path, { dirname } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 
 import { HOOK_STDIN_MAX_BYTES } from './hook-stdin-limit.mjs';
+
+/** Block without yielding to the event loop. Invalid timeouts (including NaN) must never wait forever. */
+export function sleepSync(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return;
+  const end = performance.now() + ms;
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    while (performance.now() < end) { /* spin if synchronous waits are unavailable */ }
+  }
+}
 
 /**
  * Whether a hook tool carries a POSIX shell command in tool_input.command.
@@ -206,9 +218,7 @@ export function writeStdoutLineSync(line) {
     } catch (err) {
       const code = err?.code;
       if (code === 'EAGAIN' || code === 'EINTR') {
-        // Synchronous backoff: Atomics.wait is the only event-loop-free sleep,
-        // and the event loop is precisely what we cannot yield to here.
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, STDOUT_EAGAIN_BACKOFF_MS);
+        sleepSync(STDOUT_EAGAIN_BACKOFF_MS);
         continue;
       }
       return { ok: false, bytesWritten: offset, error: code ?? String(err) };
@@ -1031,7 +1041,7 @@ export function renameSyncWithRetry(from, to, opts = {}) {
   _renameSyncWithRetry(injectedFs?.renameSync ?? renameSync, from, to, platform);
 }
 
-/** Sync twin of {@link _renameWithRetry}; sleeps via `Atomics.wait` (bounded, no spin). */
+/** Sync twin of {@link _renameWithRetry}. */
 function _renameSyncWithRetry(renameFn, from, to, platform) {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -1045,7 +1055,7 @@ function _renameSyncWithRetry(renameFn, from, to, platform) {
       ) {
         throw err;
       }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+      sleepSync(delay);
     }
   }
 }

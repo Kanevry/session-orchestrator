@@ -172,7 +172,6 @@ grounding-check: true                  # session-end Phase 1.1a planned-vs-touch
 grounding-injection-max-files: 3       # 0 disables (#85)
 isolation: auto                        # worktree | none | auto (graduated default #194)
 max-turns: auto                        # per session shape (scripts/lib/session-shape.mjs): 8/15/25; ultradeep is per-wave 40/25/15
-auto-commit-per-wave: false            # opt-in: commit after each wave's Quality-Lite PASS (default false; V3.6 plumbing)
 ```
 
 `skills/session-start/SKILL.md` and `skills/session-end/SKILL.md` read Session Config through `scripts/parse-config.mjs`. `hooks/pre-bash-destructive-guard.mjs` reads the config file to warn about `allow-destructive-ops: true`, and `hooks/post-edit-validate.mjs` reads it for `typecheck-command`.
@@ -710,7 +709,7 @@ Explicit role-to-agent binding. Without this block, session-plan auto-matches ta
 agent-mapping: { impl: code-implementer, test: test-writer, ui: ui-developer, db: db-specialist, security: security-reviewer, docs: docs-writer, perf: code-implementer }
 ```
 
-The inline form above and a YAML block under `agent-mapping:` (one `role: value` per indented line) give the same mapping and meet the same checks (#2422). A value may carry a channel prefix: `session-orchestrator:<plugin-agent>`, `cursor:<model>`, `agy:<model>` or `ssh:<alias>` (see [docs/session-config-reference.md § `agent-mapping` values](./session-config-reference.md)).
+The inline form above and a YAML block under `agent-mapping:` (one `role: value` per indented line) give the same mapping and meet the same checks (#2422). A value may carry a channel prefix: `session-orchestrator:<plugin-agent>`, `cursor:<model>`, `agy:<model>`, `codex:<model>` or `ssh:<alias>` (see [docs/session-config-reference.md § `agent-mapping` values](./session-config-reference.md)).
 
 Read by: `skills/session-plan/SKILL.md`, `skills/wave-executor/wave-loop.md`.
 
@@ -791,7 +790,6 @@ grounding-check: true
 grounding-injection-max-files: 3
 isolation: auto
 max-turns: auto
-auto-commit-per-wave: false            # opt-in: commit after each wave's Quality-Lite PASS (V3.6 plumbing)
 
 # Heavy-repo preflight & worktree hygiene (HR-003)
 heavy-repo: false                      # true clamps the dispatched agent count to agents-per-wave
@@ -1076,6 +1074,13 @@ loop-guard:
   threshold: 3             # identical (tool+argsHash) calls within window before warn
   window: 5                # ring-buffer size
 
+# Stop gate for headless runs (#2513) — opt-in; Stop exit 2 while checks are red
+stop-gate:
+  enabled: false           # also needs a headless run (claude -p, CI); never interactive
+  command: test-command    # or a `commands:` list; only test-/typecheck-/lint-command, no literal commands
+  max-attempts: 3          # red stops per session before Claude may stop
+  timeout-seconds: 600     # budget for all commands of one stop
+
 # Always-on instruction-budget guard (#687) — session-start Phase 4, warn-only, growth-ratchet
 instruction-budget:
   enabled: true            # always-on directive-budget banner; off-by-config silences it
@@ -1126,7 +1131,7 @@ agent-mapping: { impl: code-implementer, test: test-writer, ui: ui-developer, db
 - [skills/_shared/instruction-file-resolution.md](../skills/_shared/instruction-file-resolution.md) — CLAUDE.md ↔ AGENTS.md alias rule.
 - [skills/_shared/config-reading.md](../skills/_shared/config-reading.md) — runtime parser used by every skill.
 - [docs/USER-GUIDE.md](./USER-GUIDE.md) — adopter walk-through with examples.
-- [docs/examples/](./examples/) — Session Config samples for Next.js, Express, Swift.
+- [docs/examples/](https://github.com/Kanevry/session-orchestrator/tree/main/docs/examples) — Session Config samples for Next.js, Express, Swift.
 
 ## Skill Evolution
 

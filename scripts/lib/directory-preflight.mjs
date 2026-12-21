@@ -17,6 +17,34 @@
 export const MODES = ['off', 'warn', 'strict'];
 export const FILE_LIMIT = 512;
 export const TEXT_BYTE_LIMIT = 256 * 1024;
+export const FILE_BYTE_LIMIT = 5 * 1024 * 1024;
+
+const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])(?:\.|$)/i;
+
+/**
+ * Check every component, including folders implied by ZIP members. Look for
+ * conflicting spellings among siblings only, even on a case-sensitive host.
+ * @param {Iterable<string>} paths
+ * @returns {string[]}
+ */
+export function nonPortablePluginPaths(paths) {
+  const root = new Map();
+  const invalid = [];
+  for (const path of paths) {
+    let siblings = root;
+    for (const part of path.replace(/\/$/, '').split('/')) {
+      const key = part.normalize('NFC').toLowerCase();
+      const seen = siblings.get(key);
+      if (!part || /[<>:"\\|?*]|[. ]$/.test(part) || WINDOWS_DEVICE.test(part) || (seen && seen.name !== part)) {
+        invalid.push(path);
+        break;
+      }
+      if (!seen) siblings.set(key, { name: part, children: new Map() });
+      siblings = siblings.get(key).children;
+    }
+  }
+  return invalid;
+}
 
 const IMAGE_OR_FONT = /\.(png|jpe?g|gif|webp|svg|woff2?|ttf|otf)$/i;
 /** Binary kinds the checklist names as held; ceiling: by extension, not by content. */
@@ -81,18 +109,34 @@ export function findDirectoryFindings({ entries, read }) {
   const findings = [];
   const paths = new Set(entries.map((e) => e.path));
 
-  if (entries.length > FILE_LIMIT) {
+  const invalid = nonPortablePluginPaths(paths);
+  if (invalid.length) {
     findings.push({
-      code: 'file-count', severity: 'hold', measured: entries.length, limit: FILE_LIMIT,
-      message: `${entries.length} files; the directory reads ${FILE_LIMIT} and holds the rest for a reviewer (refused for organizations that are not Verified)`,
+      code: 'bad-entry-name', severity: 'blocking', paths: invalid,
+      message: 'Plugin paths must be portable and use consistent capitalization',
     });
   }
 
-  const largeText = entries.filter((e) => e.size > TEXT_BYTE_LIMIT && !IMAGE_OR_FONT.test(e.path) && !UNREADABLE_BINARY.test(e.path));
+  const oversized = entries.filter((e) => e.size >= FILE_BYTE_LIMIT);
+  if (oversized.length) {
+    findings.push({
+      code: 'file-too-large', severity: 'blocking', measured: oversized.length, limit: FILE_BYTE_LIMIT,
+      message: `${oversized.length} file(s) of 5 MiB or more`, paths: oversized.map((e) => e.path),
+    });
+  }
+
+  if (entries.length > FILE_LIMIT) {
+    findings.push({
+      code: 'file-count', severity: 'hold', measured: entries.length, limit: FILE_LIMIT,
+      message: `${entries.length} files exceed the ${FILE_LIMIT}-file limit for automated review`,
+    });
+  }
+
+  const largeText = entries.filter((e) => e.size >= TEXT_BYTE_LIMIT && !IMAGE_OR_FONT.test(e.path) && !UNREADABLE_BINARY.test(e.path));
   if (largeText.length > 0) {
     findings.push({
       code: 'large-text', severity: 'hold', measured: largeText.length, limit: TEXT_BYTE_LIMIT,
-      message: `${largeText.length} file(s) over 256 KiB that are neither image nor font`,
+      message: `${largeText.length} file(s) of 256 KiB or more that are neither image nor font`,
       paths: largeText.map((e) => e.path),
     });
   }

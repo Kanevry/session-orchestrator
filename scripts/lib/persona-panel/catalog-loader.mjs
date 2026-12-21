@@ -7,7 +7,7 @@
  * the persona-spec rules, and returns a Map keyed by persona `name`.
  *
  * Module-level pure functions; mirrors triage-state.mjs shape. Filesystem I/O
- * is concentrated inside `loadCatalog` / `loadPersona` — every other exported
+ * is concentrated inside `loadCatalog` / `loadPanelCatalog` / `loadPersona` — every other exported
  * function is pure and side-effect-free.
  *
  * ── Security guards baked in ─────────────────────────────────────────────────
@@ -39,6 +39,7 @@
  * filesystem enumeration returned second).
  */
 
+import { realpathSync } from 'node:fs';
 import { readFile, readdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import * as yaml from 'js-yaml';
@@ -619,6 +620,10 @@ function resolvePersonasRoot(opts) {
  * @returns {Promise<Map<string, {persona: object, frontmatter: object, body: string, sourcePath: string}>>}
  */
 export async function loadCatalog(opts = {}) {
+  return readCatalog(opts, false);
+}
+
+async function readCatalog(opts, checkBeforeFallback) {
   const { personasRoot } = resolvePersonasRoot(opts);
 
   let entries;
@@ -646,6 +651,14 @@ export async function loadCatalog(opts = {}) {
       return SAFE_PERSONA_NAME_RE.test(base);
     })
     .sort(); // deterministic enumeration order
+
+  // Only the default panel would substitute different reviewers for a misnamed
+  // file. Check the same listing, without reading or echoing any skipped file.
+  if (checkBeforeFallback && candidates.length === 0 && entries.some((entry) =>
+    entry.isFile() && !entry.name.startsWith('.') && entry.name !== 'README.md' && /\.md$/i.test(entry.name),
+  )) {
+    throw new Error('No valid persona filename in .claude/personas/. Use <name>.md with 1–64 lowercase letters, digits or hyphens.');
+  }
 
   const map = new Map();
   const validationErrors = [];
@@ -691,12 +704,35 @@ export async function loadCatalog(opts = {}) {
   return map;
 }
 
+/**
+ * Resolve the /persona-panel catalog. Wave gates call loadCatalog directly.
+ * Only a missing or empty default directory permits the bundled presets.
+ *
+ * @param {{personasDir?: string, projectRoot?: string}} [opts]
+ * @returns {Promise<{catalog: Awaited<ReturnType<typeof loadCatalog>>, source: 'repo' | 'plugin-presets'}>}
+ */
+export async function loadPanelCatalog(opts = {}) {
+  const explicitDir = opts.personasDir !== undefined && opts.personasDir !== null;
+  try {
+    const catalog = await readCatalog(opts, !explicitDir);
+    if (explicitDir || catalog.size > 0) return { catalog, source: 'repo' };
+  } catch (err) {
+    if (explicitDir || err.cause?.code !== 'ENOENT') throw err;
+  }
+
+  const catalog = await loadCatalog({
+    projectRoot: realpathSync(new URL('../../../', import.meta.url)),
+    personasDir: 'skills/persona-panel/presets',
+  });
+  return { catalog, source: 'plugin-presets' };
+}
+
 // ---------------------------------------------------------------------------
 // loadPersona
 // ---------------------------------------------------------------------------
 
 /**
- * Load one persona by `name`. Used by the `--personas <comma,list>` CLI arg.
+ * Load one persona by `name` from the strict catalog.
  *
  * Validates `name` against `SAFE_PERSONA_NAME_RE` before any filesystem
  * lookup, so a malicious operator can't smuggle traversal sequences through

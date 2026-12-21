@@ -1,14 +1,22 @@
 #!/usr/bin/env node
 /** Opt-in native MCP configuration for an installed Windows plugin. */
-import { copyFileSync, existsSync, readFileSync, realpathSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { envelopeToError, writeJsonAtomicSync } from './lib/io.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { activeCodexGitCopy } from './runtime-readiness.mjs';
 
-export function configureNativeMcp(pluginRoot, { node = process.execPath, platform = process.platform } = {}) {
+/**
+ * @param {string} pluginRoot
+ * @param {{node?: string, platform?: NodeJS.Platform, env?: NodeJS.ProcessEnv,
+ *   spawn?: typeof import('./lib/native-command.mjs').spawnNativeSync}} [options]
+ */
+export function configureNativeMcp(pluginRoot, { node = process.execPath, platform = process.platform, env, spawn } = {}) {
   if (platform !== 'win32') throw new Error('This setup is for native Windows only.');
   const root = realpathSync(pluginRoot);
-  if (existsSync(path.join(root, '.git'))) throw new Error('Refusing to configure a Git checkout.');
+  if (lstatSync(path.join(root, '.git'), { throwIfNoEntry: false }) && !activeCodexGitCopy(root, { env, spawn })) {
+    throw new Error('Refusing to configure a Git checkout.');
+  }
   const segments = root.split(path.sep);
   const inCache = segments.some((segment, index) =>
     segment === 'plugins' && segments[index + 1] === 'cache' && index + 2 < segments.length);
@@ -18,6 +26,10 @@ export function configureNativeMcp(pluginRoot, { node = process.execPath, platfo
   const server = path.join(root, 'scripts', 'mcp-server.mjs');
   if (!existsSync(server)) throw new Error('Native MCP server is missing; install the updated package first.');
   const file = path.join(root, 'mcp', 'servers.json');
+  // A junction within an otherwise valid installation can redirect both writes.
+  if (realpathSync(file) !== file || realpathSync(server) !== server) {
+    throw new Error('Refusing to configure a linked MCP file or directory.');
+  }
   const raw = readFileSync(file, 'utf8');
   const config = JSON.parse(raw);
   const current = config.mcpServers?.['session-orchestrator'];
@@ -28,7 +40,7 @@ export function configureNativeMcp(pluginRoot, { node = process.execPath, platfo
   const backup = `${file}.before-windows-setup`;
   if (existsSync(backup)) throw new Error(`Backup already exists: ${backup}; inspect it before reconfiguring.`);
   config.mcpServers['session-orchestrator'] = { ...current, command: node, args: [server] };
-  copyFileSync(file, backup);
+  copyFileSync(file, backup, constants.COPYFILE_EXCL);
   // Shared writer: the win32 rename retry matters here most — an open editor or
   // a running MCP host holding mcp/servers.json made a bare renameSync fail (#1865).
   const written = writeJsonAtomicSync(file, config, { tmpPrefix: 'servers.json.windows-setup' });

@@ -66,6 +66,14 @@ Reply with the number of your choice.
 
 ## Agent Dispatch Pattern
 
+**Claude Code plugin roles.** Read `.claude-plugin/plugin.json` from the installation
+that supplied this skill (`${CLAUDE_PLUGIN_ROOT}`) as `pluginManifest` once. For
+each plugin role require exactly one `${pluginManifest.name}:<role>` in the current
+Agent catalog. Match its description to `agents/<role>.md` in that installation.
+Treat missing data, conflicts or known local overrides as unavailable. Never
+guess a prefix, try a bare name or substitute another installation. Built-ins
+and other harnesses keep their native names and dispatch paths below.
+
 **On Claude Code:**
 ```
 Agent({

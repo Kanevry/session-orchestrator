@@ -1,4 +1,23 @@
-# OpenAI-Verzeichnis: Paket mit entferntem MCP-Server
+# OpenAI directory package with the hosted documentation server
+
+If your client already offers `list_skills` at `https://mcp.session-orchestrator.com/mcp`, skip setup. Otherwise [connect a client](https://session-orchestrator.com/mcp#connect) using a distinct name such as `so-docs`. Try `list_skills` with `{"query":"debug"}`. The server reads public documentation. Requests go to a remote service, so keep private project data and credentials out of them.
+
+## Which server am I using?
+
+- **Hosted documentation.** GitHub publishes the [server source](../../server/mcp/) starting with [v5.23.0](https://github.com/Kanevry/session-orchestrator/tree/v5.23.0/server/mcp). The v5.22.0 release notes described the service before its source was included in the public snapshot. Check [the running service](https://mcp.session-orchestrator.com/healthz) for the documentation version.
+- **Local project tools.** The npm plugin ships [the local server](../../scripts/mcp-server.mjs) as `session-orchestrator`. It reads your project configuration and metrics locally. The hosted server is deployed separately.
+
+## Hosted tools
+
+| Tool | Use |
+|---|---|
+| `search` | Find matching sections with source links. |
+| `fetch` | Read a complete section. If a section exceeds 20,000 UTF-16 code units, the tool returns an error with the source link. |
+| `list_skills` | Find skills by keyword. |
+| `check_session_config` | Try a fictional configuration to check keys and formatting. |
+| `get_release_notes` | Read the latest or a specific release in the deployed documentation. Long notes include a preview and a link to the full changelog. |
+
+## Operator notes (German)
 
 Stand: 2026-11-23 · Issue #2260 · Vorgänger: [openai-skills-only.md](./openai-skills-only.md)
 
@@ -15,10 +34,10 @@ Quellen: `server/mcp/`. Der Server hat keine Abhängigkeiten außer Node 24.
 | Werkzeug | Zweck |
 |---|---|
 | `search` | Durchsucht die öffentliche Dokumentation und liefert passende Abschnitte mit Link |
-| `fetch` | Liefert einen Abschnitt im Volltext |
+| `fetch` | Liefert den vollständigen Abschnitt. Bei mehr als 20.000 UTF-16-Codeeinheiten verweist eine Fehlermeldung auf die Quelle. |
 | `list_skills` | Listet die Skills des vollen Plugins, optional gefiltert |
 | `check_session_config` | Prüft einen Session-Config-Block: unbekannte Schlüssel mit Vorschlag, doppelte Schlüssel, nicht lesbare Zeilen |
-| `get_release_notes` | Liefert die neueste oder eine genannte Version mit ihren Änderungen |
+| `get_release_notes` | Zeigt die Änderungen zur aktuellen oder einer gewählten Version. Lange Einträge erscheinen als Vorschau mit Link zum vollständigen Änderungsprotokoll. |
 
 Alle Werkzeuge sind als lesend, geschlossen und nicht zerstörend gekennzeichnet. Keines greift auf das Netz, eine Datenbank oder das Dateisystem zu.
 
@@ -41,12 +60,102 @@ Mit `--with-mcp` enthält das Paket zusätzlich eine `mcp.json` an der Wurzel, d
 
 Der Server läuft als Container hinter einem TLS-Proxy. Der Container bindet nur an die private Adresse des Service-Hosts.
 
-1. Build-Kontext aus dem Git-Stand erzeugen, nie aus dem Arbeitsverzeichnis, und zwar aus zwei Ständen: die Dokumente (`package.json`, `README.md`, `CHANGELOG.md`, die Dateien aus `DOC_SOURCES` und `skills/`) aus dem Release-Tag (`git archive v<version> <pfade> | tar -x -C <kontextordner>`), den Servercode (`server/mcp`, die zwei Module unter `scripts/lib/config`, `.orchestrator/policy/public-export.json`) aus dem Stand, der laufen soll. So beschreibt der Server die veröffentlichte Version und nicht unveröffentlichte Änderungen auf `main`, und keine ungetrackte Datei gelangt in den Wissensstand. `server/mcp/Dockerfile.dockerignore` lässt davon nur die benannten Quellen in den Build (Positivliste).
+1. Dokumentation und Server aus getrennten Ständen bauen. `RELEASE` ist der lokale Release-Tag (`vX.Y.Z`), `PUBLIC_RELEASE` die vollständige Commit-ID des gleichnamigen **GitHub-Tags**. Der öffentliche Export schreibt Verweise im Changelog um, etwa von `#2466` zu `GL-2466`. Der Trailer `Source-Commit` verbindet diesen Export mit dem lokalen Tag. Beide Commits müssen lokal vorliegen. Vergleiche die öffentliche Commit-ID vorab mit dem [Tag auf GitHub](https://github.com/Kanevry/session-orchestrator/tags). Setze `TRANSPORT` auf die vollständige Commit-ID des geprüften Servers mit den drei benötigten Konfigurationsmodulen.
+
+   ```bash
+   set -euo pipefail
+   export GIT_NO_REPLACE_OBJECTS=1
+   source_commit=$(git rev-parse --verify "refs/tags/${RELEASE:?}^{commit}")
+   snapshot=$(git rev-parse --verify --end-of-options "${PUBLIC_RELEASE:?}^{commit}")
+   server_commit=$(git rev-parse --verify --end-of-options "${TRANSPORT:?}^{commit}")
+   if [[ "$server_commit" != "$TRANSPORT" ]]; then
+     echo "TRANSPORT muss die vollständige Commit-ID des geprüften Servers enthalten." >&2
+     exit 1
+   fi
+   source_trailer=$(git show -s --format='%(trailers:key=Source-Commit,valueonly)' "$snapshot")
+   if [[ "$snapshot" != "$PUBLIC_RELEASE" || "$source_trailer" != "$source_commit" ]]; then
+     echo "Der öffentliche Commit passt nicht zum Release-Tag." >&2
+     exit 1
+   fi
+   context=$(mktemp -d "${TMPDIR:-/tmp}/so-mcp-src.XXXXXXXX")
+   git archive "$snapshot" package.json README.md CHANGELOG.md \
+     docs/install.md docs/codex-setup.md docs/session-config-template.md \
+     docs/session-config-reference.md docs/components.md docs/telemetry.md \
+     ':(glob)skills/*/SKILL.md' | tar -x -C "$context"
+   git archive "$server_commit" server/mcp .orchestrator/policy/public-export.json \
+     scripts/lib/config/{template-keys,section-extractor,block-header}.mjs | tar -x -C "$context"
+   ```
+
+   Bewahre die lokale Bash mit `$context` und `$probe` bis Schritt 6 auf. Nach einem Shellwechsel oder bei fehlenden Temporärdateien Schritt 1 im Repo-Stamm mit denselben drei Git-Ständen wiederholen.
+
+   Vor dem Übertragen den Korpus im archivierten Kontext bauen und die Versionen von Paket und neuesten Release Notes mit dem Tag vergleichen. Der Probelauf schreibt sein Ergebnis außerhalb des Kontexts. `server/mcp/Dockerfile.dockerignore` lässt nur die benannten Dateien in den Build.
+
+   ```bash
+   probe=$(mktemp "${TMPDIR:-/tmp}/so-mcp-corpus.XXXXXXXX")
+   node "$context/server/mcp/build-corpus.mjs" --repo "$context" --out "$probe"
+   node -e '
+     const { version, releases } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+     if ("v" + version !== process.argv[2] || releases[0]?.version !== version || !releases[0].text)
+       throw new Error("Paket, Changelog und Release-Tag müssen übereinstimmen");
+   ' "$probe" "$RELEASE"
+   ```
+
 2. Den Kontextordner auf den Service-Host kopieren. Im Ordner `server/mcp/` eine `.env` anlegen: `BIND_ADDR=<private Adresse>`, `PORT=<Port>`, `SO_MCP_TAG=<Version>`, `SO_MCP_TRUSTED_PROXY=<Adresse des TLS-Proxys, wie der Container sie sieht>`, `SO_MCP_SUBNET=<freies privates /24>`, `SO_MCP_OPENAI_CHALLENGE=<Token aus dem Portal>`. Dazu die Angaben des Betreibers für die Datenschutz- und die Nutzungsseite: `SO_MCP_OPERATOR_NAME`, `SO_MCP_OPERATOR_ADDRESS`, `SO_MCP_OPERATOR_EMAIL`, `SO_MCP_OPERATOR_IMPRINT_URL`, `SO_MCP_HOSTING_PROCESSOR` (Name und Sitz des Hosters) und `SO_MCP_HOSTING_REGION` (wo verarbeitet wird, etwa „the European Union“; ohne Angabe nennt die Seite keine Region). Fehlen Name, Anschrift, E-Mail oder Hoster, antworten `/privacy` und `/terms` mit 404.
 3. `docker compose build`, dann `docker compose up -d`. Erwartet: `docker inspect --format '{{.State.Health.Status}}' so-mcp` meldet `healthy`.
 4. Am Proxy einen Vhost für den Host des Servers anlegen, der auf die private Adresse zeigt, ohne Access-Log und mit überschriebenem `X-Forwarded-For`, wie beim Telemetrie-Vhost ([deploy-runbook](../telemetry/deploy-runbook.md) § 4).
 5. DNS: einen A-Eintrag für den Host auf den Proxy.
-6. Prüfen: `curl https://<host>/healthz` liefert `{"status":"ok",…}`.
+6. Zurück in der lokalen Bash aus Schritt 1 prüft der Betreiber den öffentlichen Proxy. Nur dieser Abruf benötigt Netz und curl mit `--json`. Bei einem Fehler stoppen.
+
+   ```bash
+   set -euo pipefail
+   : "${RELEASE:?}"
+   test -s "${probe:?}" && test -s "${context:?}/server/mcp/tools.mjs" || { echo "Schritt 1 wiederholen" >&2; exit 1; }
+   responses=$(mktemp -d "${TMPDIR:-/tmp}/so-mcp-replies.XXXXXXXX")
+   (
+     origin=https://mcp.session-orchestrator.com
+     capture() {
+       curl -q -fsS --max-time 10 -H 'Cache-Control: no-cache' -w '\n%{http_code}' "${@:2}" > "$responses/$1.txt"
+       [[ $(tail -n 1 "$responses/$1.txt") == 200 ]] || { echo "HTTP-Fehler bei $1" >&2; exit 1; }
+     }
+     capture health "$origin/healthz"
+     capture 1 "$origin/mcp" --json '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_release_notes","arguments":{}}}'
+     capture 2 "$origin/mcp" --json '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_skills","arguments":{}}}'
+     capture 3 "$origin/mcp" --json '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_skills","arguments":{"query":"quality-gates"}}}'
+   )
+   ```
+
+   Vergleiche die gespeicherten Antworten offline mit dem öffentlichen Probekorpus. Bei gleicher Version können Changelog, Skill-Liste und Suche abweichen. Die lokale Werkzeugfunktion kürzt lange Release Notes genauso wie der Server.
+
+   ```bash
+   node --input-type=module -e '
+     import { readFileSync } from "node:fs";
+     import { join } from "node:path";
+     import { pathToFileURL } from "node:url";
+     import { isDeepStrictEqual } from "node:util";
+     const [context, probe, tag, responses] = process.argv.slice(1);
+     const { createTools } = await import(pathToFileURL(join(context, "server/mcp/tools.mjs")));
+     const corpus = JSON.parse(readFileSync(probe, "utf8"));
+     function read(id) {
+       try {
+         const raw = readFileSync(join(responses, id + ".txt"), "utf8");
+         if (raw.endsWith("\n200")) return JSON.parse(raw.slice(0, -4));
+       } catch {}
+       throw new Error("Fehlende oder ungültige Antwort " + id);
+     }
+     const health = read("health");
+     if ("v" + corpus.version !== tag || health.status !== "ok" || health.version !== corpus.version || "error" in health)
+       throw new Error("Status oder Version prüfen");
+     const tools = createTools(corpus);
+     const checks = [[1, "get_release_notes", {}], [2, "list_skills", {}], [3, "list_skills", { query: "quality-gates" }]];
+     for (const [id, name, args] of checks) {
+       const result = tools.call(name, args);
+       if (!result?.structuredContent || result.isError || !isDeepStrictEqual(read(id), { jsonrpc: "2.0", id, result }))
+         throw new Error("Abweichende Antwort " + id + " (" + name + ")");
+     }
+   ' "${context:?}" "${probe:?}" "${RELEASE:?}" "${responses:?}"
+   ```
+
+   Änderungen hinter der Kürzungsgrenze bleiben unsichtbar. Halte auch `$PUBLIC_RELEASE` und `$TRANSPORT` aus Schritt 1 fest.
 
 ### Origin-Prüfung beim ersten Redeploy
 
@@ -79,6 +188,12 @@ Offen als Härtung des Hosts (braucht Root, eigener Vorgang): den Port am Host n
 Der Container enthält keine Geheimnisse. Das Token für den Domain-Nachweis ist öffentlich abrufbar und damit kein Geheimnis.
 
 Nach einem Release den Build-Kontext neu kopieren und neu bauen, damit der Wissensstand zur veröffentlichten Version passt. OpenAI scannt den Server nach der Veröffentlichung täglich; ein Ausfall gefährdet das Listing. Der Health-Endpunkt gehört deshalb in die Überwachung.
+
+## Eine veröffentlichte Version aktualisieren
+
+Den Server und das [Paket für den bestehenden Eintrag](openai-skills-only.md#das-bestehende-openai-paket-aktualisieren) getrennt prüfen. Nach dem Server-Build müssen `/healthz` und `get_release_notes` dieselbe veröffentlichte Version nennen. Über `tools/list` Namen und Eingabeschemata aller fünf Werkzeuge mit dem zuletzt freigegebenen Stand vergleichen. Die [OpenAI-Anleitung](https://developers.openai.com/plugins/deploy/submission) beschreibt Scan und erneute Prüfung. Version und Scan-Ergebnis getrennt vom Status des Eintrags festhalten.
+
+Für ein Paket-Update am vorhandenen Eintrag einen Entwurf aus dem geprüften ZIP erstellen. Nach der Prüfung ist die Veröffentlichung ein eigener Schritt. Den folgenden Abschnitt nur für die erste Einreichung eines Plugins verwenden.
 
 ## Einreichen
 

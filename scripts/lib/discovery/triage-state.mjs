@@ -15,11 +15,13 @@
  */
 
 import { createHash } from 'node:crypto';
-import { appendFile, readFile, mkdir } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { readFile, mkdir } from 'node:fs/promises';
+import { constants, existsSync, lstatSync } from 'node:fs';
 import path from 'node:path';
 import { findProjectRoot } from '../common.mjs';
 import { resolveLedgerPath } from '../ledger-path.mjs';
+import { appendNoFollow, NOT_A_REGULAR_FILE } from '../orphan-reaper/no-follow-append.mjs';
+import { readTailWindow } from '../tail-window.mjs';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -205,7 +207,21 @@ export async function appendTriageEntry(stateFilePath, entry) {
   await mkdir(path.dirname(resolved), { recursive: true });
 
   const line = JSON.stringify(entry) + '\n';
-  await appendFile(resolved, line, 'utf8');
+  // The shared no-follow helpers use POSIX flags. Refuse an existing
+  // symlink on Windows too, where Node has no atomic O_NOFOLLOW.
+  if (constants.O_NOFOLLOW === undefined && lstatSync(resolved, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(NOT_A_REGULAR_FILE);
+  }
+  let separator = '';
+  try {
+    const { size, text } = readTailWindow(resolved, 1, { noFollow: true });
+    if (size > 0 && text !== '\n') separator = '\n';
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  // One append preserves torn bytes. Racing writers may add a blank line,
+  // which loadTriageState ignores.
+  appendNoFollow(resolved, separator + line);
 }
 
 // ---------------------------------------------------------------------------

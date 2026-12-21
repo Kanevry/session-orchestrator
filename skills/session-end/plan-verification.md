@@ -13,20 +13,13 @@ Read `session-start-ref` from STATE.md frontmatter; it is the pinned session-sta
 
 The accessor exports two variables. Consumers that DIFF use `"$SESSION_RANGE"` as one complete range — never `"$SESSION_START_REF..HEAD"`, which turned the old fallback into a TWO-dot `origin/main..HEAD` (a diff that also counts everything `main` gained since the branch point). `$SESSION_START_REF` stays the log base (`git log "$SESSION_START_REF..HEAD"`).
 
+Replace `${CLAUDE_PLUGIN_ROOT}` with the absolute plugin root from the invoking skill in each block. A quoted here-document preserves that path literally. If Node fails, report the range as unmeasured.
+
 ```bash
-SESSION_SPEC=$(node --input-type=module -e "
-import {readFileSync} from 'node:fs';
-import {parseStateMd} from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/state-md.mjs';
-import {resolveBaselineRange, isQueryFailure} from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/vcs-repo-spec.mjs';
-let ref = '';
-try { ref = String(parseStateMd(readFileSync('<state-dir>/STATE.md', 'utf8')).frontmatter['session-start-ref'] ?? '').trim(); } catch {}
-if (/^[0-9a-f]{7,64}$/.test(ref)) process.stdout.write(ref + ' ' + ref + '..HEAD');
-else {
-  const r = resolveBaselineRange({ repoRoot: process.cwd() });
-  if (r.ok) process.stdout.write(r.base + ' ' + r.range);
-  else process.stderr.write('SESSION_RANGE skipped: ' + (isQueryFailure(r.reason) ? 'unresolvable-ref' : 'no-baseline-ref') + ' (' + r.reason + ')\n');
-}
-")
+IFS= read -r SESSION_RANGE_SCRIPT <<'SO_RANGE_SCRIPT'
+${CLAUDE_PLUGIN_ROOT}/scripts/session-range.mjs
+SO_RANGE_SCRIPT
+SESSION_SPEC=$(node "$SESSION_RANGE_SCRIPT" "<state-dir>/STATE.md") || exit 1
 SESSION_START_REF=${SESSION_SPEC%% *}   # log base: the pinned SHA, else the resolved base ref
 SESSION_RANGE=${SESSION_SPEC#* }        # diff range: <sha>..HEAD (pinned), else <base>...HEAD
 ```
@@ -42,7 +35,20 @@ Read back the session plan that was agreed at the start. For EACH planned item:
 ### 1.1 Done Items
 - **Verify with evidence**: read the changed files, check git diff, run relevant test
 - Confirm acceptance criteria are met
-- **Wiring (#2466):** for each `Wiring:` line of the item (plan agent spec or the issue's `- [ ] Wiring:` checklist), run `grep -nF '<anchor>' <file>` (or the line's `check:` command) and quote the hit. A miss means the item is not done. It goes to 1.2 Partially Done with the missing line named. Tick the matching checklist line in the issue only on a hit.
+- **Acceptance contract (#2468)** — resolve each session reference once from the repository root, even if several items cite it.
+  1. Use only a PRD cited by this session's plan or issues, or an explicit `.orchestrator/acceptance/<id>/` reference in its plan or PRD. For the cited repository-relative path run `node "${CLAUDE_PLUGIN_ROOT}/scripts/find-acceptance-contract.mjs" --from "$prd"`. Include `--id "$id"` when the same work explicitly names the contract. Use `--id "$id"` alone only when the plan supplies just that reference. Pass literal arguments. Without a session reference, skip lookup and use Wiring below.
+  2. The read-only lookup compares the latest version's JSON `source.path` and checks its recorded approval. A `none` result leaves Wiring as the proof. On `not-measured`, conflicting references, multiple possible IDs or a tool error, report the reason as unmeasured and use Wiring. A `skipped` list beside a `match` names contracts that could not be judged: quote it. Never guess an ID, approve a draft or fall back to an older approval.
+  3. Only for `match`, take `id` and `version` from the result. Confirm the tracked checks were reviewed for this work. A hash cannot authenticate approval. Check that `node "${CLAUDE_PLUGIN_ROOT}/scripts/acceptance-contract.mjs" status --id "$id" --json` still reports the same approved version and full SHA-256. Its `drift` list names criteria the PRD has changed since approval (`null`: not measured): report each one, `MET` does not cover it. If review or identity is uncertain, report it as unmeasured and use Wiring.
+  4. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/acceptance-contract.mjs" verify --id "$id" --rev "$version"` once per matched ID in the background (`run_in_background: true`) and wait for its exit. The built-in `GATES` check can take 900 s, beyond the foreground limit of 600 s. Quote the `ACCEPTANCE <id> …` summary, the exit code and every `note:` line. The summary's hash must be the first 8 digits of the SHA-256 from step 2; another hash means another contract ran, so report it as not measured.
+     - Exit 0 (`MET`) proves the required criteria as approved. A line marked `changed-since-approval` or a `note: source drift: …` stays in the report: the proof is about the older text or check.
+     - Exit 3 (`NOT-MET`): read each `FAIL <criterion-id>` line by its reason.
+       - `reason=spawn` or `reason=timeout`: the check never gave an answer. Report “<criterion-id> not measured (<reason>)” and use Wiring below for that item. It is neither met nor Partially Done.
+       - Any other `FAIL` moves the item it covers to 1.2 Partially Done. Name the criterion ID. For a wiring row, take the issue from its line `note: <criterion-id>: current PRD issue #N`; without that line use the PRD's Issue column.
+       - Report `FAIL GATES` separately. It covers no plan item. Phase 2 runs the full gate again and decides the gate result (#2486).
+     - Exit 6 (`UNPROVEN`): every check passed, but each `UNPROVEN <criterion-id>` line is a check that was not seen red on a broken state. Report “<criterion-id>: oracle unproven (<reason>)” and use Wiring below for its item. The `PASS` lines still count.
+     - Exit 4 (`EXTERNAL-PENDING`) means the checks passed. Open `[Abnahme]` criteria stay with 1.1b.
+     - For exit 1, 2 or 5, a tool error or a missing summary line, report “acceptance contract <id> not measured (<reason>)” and use Wiring below. These outcomes never count as met.
+- **Wiring (#2466):** for each `Wiring:` line of the item (plan agent spec or the issue's `- [ ] Wiring:` checklist), run `grep -nF '<anchor>' <file>` (or the line's `check:` command) and quote the hit. A miss means the item is not done. It goes to 1.2 Partially Done with the missing line named. Tick the matching checklist line in the issue only on a hit. A line that a `MET` contract run above already proved needs no second grep; quote the contract's line for it instead.
 - Mark as completed
 - An `[Abnahme]` issue is never a Done item, even when its implementation landed this session — it goes to 1.1b (#1678)
 
@@ -53,7 +59,15 @@ Read back the session plan that was agreed at the start. For EACH planned item:
 Compare the files the plan said would be touched against the files actually changed in the session. Catches both **scope creep** (files changed that were not in any agent's prompt scope) and **incomplete coverage** (files in the plan that were never edited).
 
 1. **Planned files** = union of all file paths from agent prompt scopes across all waves. Source: STATE.md Wave History, falling back to the original session plan's per-agent "Files:" specs. Glob patterns are expanded against the working tree at session-start time.
-2. **Actual files** = `git diff --name-only "$SESSION_RANGE"` (accessor above: the pinned `session-start-ref`, else the resolved baseline range). Empty `$SESSION_RANGE` → skip 1.1a with the accessor's reason. **Multi-tree (#1659):** also run `node "${CLAUDE_PLUGIN_ROOT}/scripts/session-commit-files.mjs"` (session id defaults to `$CLAUDE_CODE_SESSION_ID`; `--json` prints `{ trees, perTree, skipped, union, malformed }`) and add its union — files committed in the session's OTHER worktrees, recorded by `hooks/pre-bash-staging-fence.mjs` as `orchestrator.session.work_tree` events — to Actual. The own-tree `session-start-ref` range stays authoritative for the own tree; the CLI diffs each recorded tree only inside itself, never across trees. Trees it lists as skipped (stderr) were not measured: report them, do not read them as "no changes". Any HEAD move inside a recorded foreign tree after its first record (a rebase, branch switch, pull or merge, a commit by another session) makes `start_ref..HEAD` there also list files the session never touched (#1670); a tree recorded only by a commit a guard then refused has no commit of its own and shows files only after such a move: when a tree's `perTree` list holds files outside the agreed scope, check that tree's reflog (`git -C <tree> reflog -n 20`) before reporting them as unplanned work.
+2. **Actual files** = `git diff --name-only "$SESSION_RANGE"` (accessor above: the pinned `session-start-ref`, else the resolved baseline range). Empty `$SESSION_RANGE` → skip 1.1a with the accessor's reason. **Multi-tree (#1659):** also run the command below (session id defaults to `$CLAUDE_CODE_SESSION_ID`; `--json` prints `{ trees, perTree, skipped, union, malformed }`) and add its union — files committed in the session's OTHER worktrees, recorded by `hooks/pre-bash-staging-fence.mjs` as `orchestrator.session.work_tree` events — to Actual. The own-tree `session-start-ref` range stays authoritative for the own tree; the CLI diffs each recorded tree only inside itself, never across trees. Trees it lists as skipped (stderr) were not measured: report them, do not read them as "no changes". Any HEAD move inside a recorded foreign tree after its first record (a rebase, branch switch, pull or merge, a commit by another session) makes `start_ref..HEAD` there also list files the session never touched (#1670); a tree recorded only by a commit a guard then refused has no commit of its own and shows files only after such a move: when a tree's `perTree` list holds files outside the agreed scope, check that tree's reflog (`git -C <tree> reflog -n 20`) before reporting them as unplanned work.
+
+```bash
+IFS= read -r SO_COMMIT_FILES <<'SO_SCRIPT'
+${CLAUDE_PLUGIN_ROOT}/scripts/session-commit-files.mjs
+SO_SCRIPT
+node "$SO_COMMIT_FILES"
+```
+
 3. **Compute discrepancies:**
    - **Touched** = files in both Planned and Actual
    - **Unplanned (scope creep)** = files in Actual but not in Planned
@@ -221,11 +235,16 @@ Skip the gate entirely — treat EVERY candidate as carry (byte-identical to the
 
 Fail-open NEVER hangs the close on an unanswerable AUQ and NEVER loses data — it degrades exactly to today's silent-carryover behavior. Log e.g. `⚠ handover-gate: skipped (<reason>) — all candidates carry (status quo)`.
 
+In the three event commands below, replace uppercase counts with non-negative integers. For `PATH`, leave the double quotes around the chosen value.
+
 **Telemetry on skip (#773):** even when the gate is skipped, emit the `orchestrator.handover.gated` event ONCE with `path: "fail_open"` so this never-interactive path is still measurable (the carryover=0 blind spot #773 closed was invisible precisely because skipped closes emitted nothing). Every candidate carries, so `auto_carry = candidates_total`, `asked = 0`, `dropped = 0`, and the three question counts are `0`:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/emit-event.mjs" --type orchestrator.handover.gated --payload \
-  "$(node -e "process.stdout.write(JSON.stringify({candidates_total: CT, auto_carry: CT, asked: 0, dropped: 0, questions_asked: 0, questions_answered: 0, questions_deferred: 0, path: 'fail_open'}))")"
+IFS= read -r SO_EMITTER <<'SO_SCRIPT'
+${CLAUDE_PLUGIN_ROOT}/scripts/emit-event.mjs
+SO_SCRIPT
+node "$SO_EMITTER" --type orchestrator.handover.gated --payload \
+  '{"candidates_total":CT,"auto_carry":CT,"asked":0,"dropped":0,"questions_asked":0,"questions_answered":0,"questions_deferred":0,"path":"fail_open"}'
 ```
 
 (`CT` = the in-memory candidate-list length. The Zero-Friction clean-close variant — empty candidates AND no open questions — emits with all counts `0` and `path: "fail_open"` too, so even the quietest close leaves a breadcrumb.)
@@ -261,10 +280,13 @@ Render ONE `AskUserQuestion`. The question text NAMES the candidate counts by cl
 - **"Alle carryoven (ohne Triage)"** — fast-path: carry ALL candidates (`autoCarry ∪ ask`) with no triage; SKIP AUQ Call 2; unanswered questions stay `- [ ]` and roundtrip to the next session. Equivalent to the status quo for filing, minus the friction.
 - **"Weiterarbeiten (Close abbrechen)"** — abort session-end cleanly: NO commit, NO lock-release, NO issue creation; STATE.md stays `status: active`; the session remains open and the coordinator continues working the open points. **Before stopping, emit `orchestrator.handover.gated` ONCE with `path: "weiterarbeiten"` (#773)** — the gate WAS rendered (AUQ Call 1 happened) and the operator chose to keep working, which is a distinct, previously-unmeasured outcome. Nothing is filed, so report `auto_carry = autoCarry.length`, `asked = ask.length`, `dropped = 0`, and all three question counts `0`:
 
-  ```bash
-  node "${CLAUDE_PLUGIN_ROOT}/scripts/emit-event.mjs" --type orchestrator.handover.gated --payload \
-    "$(node -e "process.stdout.write(JSON.stringify({candidates_total: CT, auto_carry: AC, asked: ASK, dropped: 0, questions_asked: 0, questions_answered: 0, questions_deferred: 0, path: 'weiterarbeiten'}))")"
-  ```
+```bash
+IFS= read -r SO_EMITTER <<'SO_SCRIPT'
+${CLAUDE_PLUGIN_ROOT}/scripts/emit-event.mjs
+SO_SCRIPT
+node "$SO_EMITTER" --type orchestrator.handover.gated --payload \
+  '{"candidates_total":CT,"auto_carry":AC,"asked":ASK,"dropped":0,"questions_asked":0,"questions_answered":0,"questions_deferred":0,"path":"weiterarbeiten"}'
+```
 
   Then print `session-end aborted at Phase 1.65 by user choice (Weiterarbeiten). Session stays open.` and STOP the close (do not fall through to Phase 1.7).
 
@@ -311,8 +333,11 @@ After the carry/drop split is settled, emit `orchestrator.handover.gated` **exac
 - `path` = `"triage"` (after "Closen + Triage") or `"fast_path"` (after "Alle carryoven ohne Triage")
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/emit-event.mjs" --type orchestrator.handover.gated --payload \
-  "$(node -e "process.stdout.write(JSON.stringify({candidates_total: CT, auto_carry: AC, asked: ASK, dropped: DROP, questions_asked: QA, questions_answered: QAN, questions_deferred: QD, path: PATH}))")"
+IFS= read -r SO_EMITTER <<'SO_SCRIPT'
+${CLAUDE_PLUGIN_ROOT}/scripts/emit-event.mjs
+SO_SCRIPT
+node "$SO_EMITTER" --type orchestrator.handover.gated --payload \
+  '{"candidates_total":CT,"auto_carry":AC,"asked":ASK,"dropped":DROP,"questions_asked":QA,"questions_answered":QAN,"questions_deferred":QD,"path":"PATH"}'
 ```
 
 The `questions_asked / questions_answered / questions_deferred` values here are the SAME three counts recorded as the top-level `open_questions_asked / open_questions_answered / open_questions_deferred` session fields in Phase 1.7 (see `metrics-collection.md`). Emit the event with the exact `scripts/emit-event.mjs --type … --payload …` flag signature (NOT a positional argument — see the CLI header).
@@ -327,12 +352,12 @@ Dispatch the session-reviewer agent to verify implementation quality before the 
 
 > On Codex CLI, dispatch via the `session-reviewer` agent role defined in `.codex-plugin/agents/session-reviewer.toml`.
 
-1. Invoke `subagent_type: "session-orchestrator:session-reviewer"` with:
+1. On Claude Code verify `session-reviewer` per `skills/_shared/platform-tools.md` § Agent Dispatch Pattern. If unavailable, report the pending review and stop here. Use `${pluginManifest.name}:session-reviewer` with description "Review session output". Include in the prompt:
    - **Scope**: all files changed this session (from `git diff --name-only` against the base branch)
    - **Context**: the session plan (issues, acceptance criteria) and all wave results from STATE.md
 2. Wait for the reviewer's **Verdict**:
    - **PROCEED** — continue to Phase 2
-   - **FIX REQUIRED** — disposition each listed item by severity:
+   - **FIX REQUIRED** — disposition each listed item by severity. An item without `repro: <command>` or `repro: n/a — <reason>` does not block (#2519): treat it as MED / LOW. Read a repro command, then run it before and after the fix: it must go from red to green.
 
      | Finding class | Disposition |
      |---|---|

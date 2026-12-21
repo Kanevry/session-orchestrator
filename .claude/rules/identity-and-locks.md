@@ -95,10 +95,13 @@ Dedupe anchors — dropping a pair regenerates that learning.
 - learning-id: `113a3607-235e-4926-be04-d0ad37786a7c`  <!-- markers only (substance: expires 2026-12-11 (within sweep horizon), prose swept 2026-12-06) -->
 - learning-key: `anti-pattern/a-context-compact-re-acquires-the-session-lock-under-the-same-id-and-rewrites-started-at-a-cutoff-keyed-on-it-moves-past-the-session-s-own-events`
 - learning-id: `fdc80a3d-f86b-4998-b404-f1ad283597e4`  <!-- markers only (substance: expired 2026-10-19, prose swept 2026-10-22) -->
+- vault-note: `40-learnings/session-orchestrator/a-context-compact-re-acquires-the-session-lock-under-the-same-id-and-rewrites-started-at-a-cutoff-keyed-on-it-moves-past-the-sessions-own-events.md`
 - learning-key: `anti-pattern/identitaetspruefung-nach-der-kandidatenschleife-der-erste-lesbare-kandidat-wird-zum-vetogeber`
 - learning-id: `04f409be-431f-4d1a-a86e-5c9a118ca424`
+- vault-note: `40-learnings/session-orchestrator/identitaetspruefung-nach-der-kandidatenschleife-der-erste-lesbare-kandidat-wird-zum-vetogeber.md`
 - learning-key: `anti-pattern/eine-kill-leiter-die-ihr-promise-ueberlebt-signalisiert-gegen-eine-recycelte-pgid`
 - learning-id: `195d97cd-f1bd-43ab-af3d-5942468d5935`
+- vault-note: `40-learnings/session-orchestrator/eine-kill-leiter-die-ihr-promise-ueberlebt-signalisiert-gegen-eine-recycelte-pgid.md`
 - learning-key: `recurring-issue/werkzeuge-kennen-die-eigene-session-nur-ber-eine-datei-im-projektordner-und-handeln-in-einem-worktree-falsch`
 - learning-id: `d3a1f6c2-7b44-4e0a-9c11-2f8e38a10002`
 - generated-by: reconciliation-engine (Epic #693 FA2 / #695), consolidated by hand 2026-09-06

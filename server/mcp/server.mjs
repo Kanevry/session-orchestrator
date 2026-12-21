@@ -49,9 +49,11 @@ export const DEFAULT_ALLOWED_ORIGINS = ['https://chatgpt.com', 'https://claude.a
 
 const INSTRUCTIONS =
   'Read-only reference for Session Orchestrator, a session harness for coding agents. ' +
-  'Call search, then fetch with a result id to read a section in full. ' +
-  'Use check_session_config for a Session Config block the user pastes, list_skills to find a skill, ' +
-  'get_release_notes for versions. Answers describe the plugin version named in each result; cite the returned URLs.';
+  'Call search, then fetch by result id. Cite only what the section supports, with its URL. ' +
+  'Correct assumptions the text refutes. Say when evidence is missing. ' +
+  'These docs cannot show private or live state. ' +
+  'Use check_session_config only for public examples, list_skills for skills and get_release_notes for releases. ' +
+  'The documented version may differ from the latest or installed version.';
 
 const num = (raw, fallback) => {
   const n = Number((raw || '').trim());
@@ -87,7 +89,31 @@ const rpcResult = (id, result) => ({ jsonrpc: '2.0', id, result });
 const rpcError = (id, code, message, data) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message, ...(data === undefined ? {} : { data }) } });
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 /** The request id when it is a valid one, so an error answers the request it belongs to; null otherwise. */
-const requestId = (message) => (typeof message?.id === 'string' || Number.isInteger(message?.id) ? message.id : null);
+function requestId(message) {
+  const id = message?.id;
+  if (!JSON.isRawJSON(id)) return typeof id === 'string' || Number.isInteger(id) ? id : null;
+  // JSON numbers can spell an integer with a decimal point or exponent.
+  // Check the digits that would remain after the point without rounding.
+  const [mantissa, exponent = '0'] = id.rawJSON.split(/[eE]/);
+  if (!/^-?\d/.test(mantissa)) return null;
+  const scale = (mantissa.split('.')[1]?.length ?? 0) - Number(exponent);
+  return scale > 0 && /[1-9]/.test(mantissa.replace('.', '').slice(-scale)) ? null : id;
+}
+
+// A 64-bit client's integer id can round to a different request's id in JS.
+// Even small fractions may round to an integer. Recheck only large ids or
+// possible decimal/exponent tokens after a JSON field separator. The scan
+// is a fast path only. JSON.parse selects the root id even for escaped keys,
+// duplicate names or nested fields such as fetch's arguments.id.
+function parseMessage(raw) {
+  const message = JSON.parse(raw);
+  const value = message?.id;
+  if (Number.isInteger(value) && (!Number.isSafeInteger(value) || /:\s*-?\d+[.eE]/.test(raw))) {
+    const { id } = JSON.parse(raw, (key, item, ctx) => key === 'id' && typeof item === 'number' ? ctx.source : item);
+    message.id = JSON.rawJSON(id);
+  }
+  return message;
+}
 
 /** Shared by both eras: run one tool and count the outcome. Returns a JSON-RPC response. */
 function callTool(id, params, { tools, onToolCall }) {
@@ -307,7 +333,7 @@ export function createServer({ config, corpus }) {
     }
     let message;
     try {
-      message = JSON.parse(raw);
+      message = parseMessage(raw);
     } catch {
       return send(res, 400, rpcError(null, -32700, 'Parse error'));
     }

@@ -121,7 +121,7 @@ export function isCoordinatorDirectHousekeeping(record) {
  * A wave's dispatched-agent count, read defensively across the key spellings
  * the ledger holds (`/evolve analyze` effective-sizing, #1652): `agent_count`,
  * else `agents` when it is a number, else the length of `agents` when it is an
- * array (of descriptions), else `agents_dispatched`, else `agent_count_started`
+ * array (of descriptions), else `agents_dispatched` / `dispatched`, else `agent_count_started`
  * / its legacy spelling `agents_started` (the only count some waves carry).
  *
  * @param {unknown} wave — one entry of a record's `waves`
@@ -129,13 +129,14 @@ export function isCoordinatorDirectHousekeeping(record) {
  */
 export function waveAgentCount(wave) {
   if (wave === null || typeof wave !== 'object' || Array.isArray(wave)) return null;
-  if (typeof wave.agent_count === 'number') return wave.agent_count;
-  if (typeof wave.agents === 'number') return wave.agents;
-  if (Array.isArray(wave.agents)) return wave.agents.length;
-  if (typeof wave.agents_dispatched === 'number') return wave.agents_dispatched;
-  if (typeof wave.agent_count_started === 'number') return wave.agent_count_started;
-  if (typeof wave.agents_started === 'number') return wave.agents_started;
-  return null;
+  return [
+    wave.agent_count,
+    Array.isArray(wave.agents) ? wave.agents.length : wave.agents,
+    wave.agents_dispatched,
+    wave.dispatched,
+    wave.agent_count_started,
+    wave.agents_started,
+  ].find((count) => Number.isSafeInteger(count) && count >= 0) ?? null;
 }
 
 /**

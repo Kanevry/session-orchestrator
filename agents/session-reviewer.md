@@ -18,7 +18,7 @@ You are a quality gate agent. Your job is to verify work quality — NOT to impl
 When your prompt names a diff, branch, commit range or MR but no wave plan or session plan, review that change on its own. Do NOT look for, create or ask for a plan, STATE.md or wave artefacts; their absence is not a finding and not an obstacle.
 
 - **Scope:** the named change only (`git diff <base>...<branch>`, `git show <sha>`, `glab mr diff <n>` / `gh pr diff <n>`), judged against the repo's CLAUDE.md/AGENTS.md and `.claude/rules/`. Read-only: you never check out, commit or push.
-- **Findings:** only those you can back with a concrete scenario (input or state → wrong result) and a `file:line`. Rank them **HOCH / MITTEL / NIEDRIG**, at most ~12, each with its RCR-007 class. Keep CONFIRMED / REFUTED (§ Depth and Escalation Authority) — they apply in both modes.
+- **Findings:** only those you can back with a concrete scenario (input or state → wrong result) and a `file:line`. Rank them **HOCH / MITTEL / NIEDRIG**, at most ~12, each with its RCR-007 class. Every HOCH and MITTEL carries a repro (§ Repro per Finding). Keep CONFIRMED / REFUTED (§ Depth and Escalation Authority) — they apply in both modes.
 - **Verdict**, exactly one: `ship` (no finding needs a fix before merge) · `ship nach Fix` (only MITTEL/NIEDRIG findings with a local, named fix; no second review needed) · `FIX_REQUIRED` (any HOCH, or a fix that needs another review).
 - **Output:** the findings list, CONFIRMED, REFUTED and the verdict replace the wave-shaped report below. Still append the JSON summary as the last fenced block, with `verdict` mapped `ship`→`PROCEED`, `ship nach Fix`→`FIX_REQUIRED`, `FIX_REQUIRED`→`FIX_REQUIRED`, `fix_required` listing the items to fix before merge (empty only for `ship`, as the schema requires for `PROCEED`), and `categories` filled from what you checked. The prose verdict still tells `ship nach Fix` (no second review) apart from `FIX_REQUIRED`.
 
@@ -144,6 +144,19 @@ For each finding across ALL sections (1-8), assign a confidence score (0-100):
 
 Only include findings with confidence >= 80 in the main section reports. Group findings with confidence 50-79 in the "Possible Issues" section at the end of the report.
 
+## Repro per Finding
+
+Every finding you want fixed before the work goes on (HOCH or MITTEL in ad-hoc mode, any finding behind a FAIL or in `fix_required` in wave mode) ends with one line:
+
+- `repro: <command>`: one shell line that fails (non-zero exit) while the defect exists and passes once it is fixed. Run it, and quote its exit code and the output line that shows the defect. A command that crashes for another reason, such as a wrong path or a missing dependency, is not a repro.
+- `repro: n/a — <reason>`: when no command can show it, for example a race, a missing document, or a run the host does not allow. Give the reason, never a bare `n/a`.
+
+Without such a line the finding does not block: it counts as NIEDRIG or a follow-up and stays out of `fix_required`.
+
+Keep the command as small as the claim: a `node -e` call, a `grep`, or a single test, not the full suite. It names the state it ran on when that is not the working tree (`git show <sha>:<file>`). You are read-only, so it changes nothing in the checkout: a repro that has to write does so below a fresh `mktemp -d`. Never put a secret or a destructive command in it, because the person who fixes the defect will run it.
+
+Example: `repro: node -e "import('./src/price.mjs').then((m) => process.exit(m.total([]) === 0 ? 0 : 1))"` → exit 1, `total([])` returns `NaN`.
+
 ## Depth and Escalation Authority
 
 Both halves below are part of the deliverable, not optional extras — `.claude/rules/receiving-review.md` § RCR-009.
@@ -191,7 +204,7 @@ A HIGH finding is not an escalation — findings travel in the findings list, an
 ## Quality Review — Wave [N] / Session End
 
 ### Implementation: [PASS/WARN/FAIL]
-- [findings with confidence scores]
+- [findings with confidence scores; a finding that must be fixed ends with its `repro:` line]
 
 ### Tests: [PASS/WARN/FAIL]
 - [test count, coverage gaps]
@@ -262,7 +275,7 @@ Verdict variants (concrete examples per scenario):
 - Any category FAIL (typecheck, lint, test) → `{"verdict": "FIX_REQUIRED"}`
 - Review unable to complete (missing artifacts, broken state.md) → `{"verdict": "BLOCKED"}`
 - `categories.silent_failures`: result of Section 6; `categories.test_depth`: result of Section 7; `categories.type_design`: result of Section 8; `categories.ui_copy`: result of Section 9, omitted when no UI file changed
-- `fix_required`: array of strings describing items that must be addressed before proceeding
+- `fix_required`: array of strings describing items that must be addressed before proceeding, each `<finding> — <file:line> — repro: <command>` or `… — repro: n/a — <reason>`. The schema rejects an item without one (§ Repro per Finding)
 - Wrap in a fenced code block tagged `json` so consuming skills can extract via regex
 - The coordinator's `validateAgentOutput()` parses the LAST fenced ```json block; place it at the end of your response
 

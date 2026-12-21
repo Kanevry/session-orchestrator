@@ -62,6 +62,7 @@ import { fileURLToPath } from 'node:url';
 import { parseGlobsFrontmatter, FRONTMATTER_NOT_AT_TOP, matchGlob } from './rule-loader.mjs';
 import { isMainModule } from './is-main-module.mjs';
 import { execFileSync } from './native-command.mjs';
+import { resolveProjectParents } from './platform.mjs';
 
 // Mirrors rules-sync.mjs's exported PLUGIN_HEADER_PREFIX (rules-sync.mjs
 // line ~13). NOT imported from there on purpose: rules-sync.mjs imports
@@ -255,7 +256,7 @@ function walkRecursive(dir) {
  * @returns {string[]}
  */
 function getTargetFileList(targetRoot) {
-  const resolvedRoot = resolve(targetRoot);
+  const resolvedRoot = resolve(resolveProjectParents(targetRoot));
   if (_fileListCache.has(resolvedRoot)) return _fileListCache.get(resolvedRoot);
 
   let files;
@@ -662,7 +663,7 @@ export function validateRuleContent({ content, relPath, targetRoot = null, requi
             rule: 'zero-match-globs',
             severity: 'warn',
             message:
-              `${relPath}: glob '${g}' matches 0 files under ${targetRoot} — verify the pattern, ` +
+              `${relPath}: glob '${g}' matches 0 files in this project — verify the pattern, ` +
               `or ignore if the target repo hasn't scaffolded this path yet.`,
           });
         }

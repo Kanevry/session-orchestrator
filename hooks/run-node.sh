@@ -42,6 +42,11 @@
 #              this shell: what node's own ppid is under exec. Readers that key
 #              on the harness process use it, because under --fail-closed this
 #              shell, not the harness, is node's parent.
+#   - Every runtime gets the launcher's BUN_OPTIONS, see run_hook. The inherited
+#              value moves to SO_INHERITED_BUN_OPTIONS (empty when unset; kept when
+#              one launcher starts another, as cursor-hook-bridge.mjs does), which
+#              projectCommandEnv (scripts/lib/process-group.mjs) gives back to
+#              the project's own commands.
 #   - Missing otherwise: prints ONE warning per rate-limit window (marker file in
 #              ${TMPDIR:-/tmp}, 6h TTL) and exits 0 so hooks degrade gracefully
 #              instead of spamming a shell error on every tool call.
@@ -71,7 +76,24 @@ export SO_HOOK_HARNESS_PID
 # that ends a timed-out hook by signalling only that PID leaves node running
 # until its own stdin timeout. Revisit if a run shows a guard outliving its
 # hook timeout.
+#
+# Bun reads .env and bunfig.toml from its cwd, for a hook the repo being worked
+# on, and may install a missing package while it runs. Neither belongs in a
+# hook. Flags on the command line are not enough: an inherited BUN_OPTIONS
+# outranks them, and a hook's own `process.execPath` children start without them
+# (both measured with Bun 1.5.0, 2026-12-19). So the variable is replaced.
+# It is replaced for EVERY runtime: a file name does not tell whether a binary is
+# Bun (a link called `runtime` or even `node` can be one), asking for the version
+# costs a process per hook, and Node ignores the variable.
+# CEILING (BV-004): native Windows is not measured (/dev/null). Revisit when Bun
+# is used there.
 run_hook() {
+  inherited_bun_options=${BUN_OPTIONS-}
+  BUN_OPTIONS='--no-env-file --no-install --config=/dev/null'
+  if [ "$inherited_bun_options" != "$BUN_OPTIONS" ] || [ -z "${SO_INHERITED_BUN_OPTIONS+set}" ]; then
+    SO_INHERITED_BUN_OPTIONS=$inherited_bun_options
+  fi
+  export SO_INHERITED_BUN_OPTIONS BUN_OPTIONS
   if [ "$map_status" != true ]; then
     exec "$@"
   fi

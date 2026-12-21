@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Session Orchestrator per MCP | Frag die Doku vor der Installation</title>
+<meta name="description" content="Verbinde deinen Agenten per MCP mit der öffentlichen Doku. Finde den passenden Skill für einen fehlgeschlagenen Test und prüfe den Stand der Doku.">
+<link rel="canonical" href="https://session-orchestrator.com/de/mcp">
+<link rel="alternate" hreflang="en" href="https://session-orchestrator.com/mcp">
+<link rel="alternate" hreflang="de" href="https://session-orchestrator.com/de/mcp">
+<link rel="alternate" hreflang="x-default" href="https://session-orchestrator.com/mcp">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Session Orchestrator">
+<meta property="og:url" content="https://session-orchestrator.com/de/mcp">
+<meta property="og:title" content="Session Orchestrator per MCP | Frag die Doku vor der Installation">
+<meta property="og:description" content="Verbinde deinen Agenten per MCP mit der öffentlichen Doku. Finde den passenden Skill für einen fehlgeschlagenen Test und prüfe den Stand der Doku.">
+<meta property="og:image" content="https://session-orchestrator.com/de/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Session Orchestrator: Aus deiner Aufgabe wird geprüfte Arbeit. Die Befehle /session, /go und /close neben einer illustrierten Agentenwerkstatt unter menschlicher Leitung.">
+<meta property="og:locale" content="de_DE">
+<meta property="og:locale:alternate" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Session Orchestrator per MCP | Frag die Doku vor der Installation">
+<meta name="twitter:description" content="Verbinde deinen Agenten per MCP mit der öffentlichen Doku. Finde den passenden Skill für einen fehlgeschlagenen Test und prüfe den Stand der Doku.">
+<meta name="twitter:image" content="https://session-orchestrator.com/de/og.png">
+<meta name="twitter:image:alt" content="Session Orchestrator: Aus deiner Aufgabe wird geprüfte Arbeit. Die Befehle /session, /go und /close neben einer illustrierten Agentenwerkstatt unter menschlicher Leitung.">
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebPage",
+  "@id": "https://session-orchestrator.com/de/mcp",
+  "url": "https://session-orchestrator.com/de/mcp",
+  "name": "Session Orchestrator per MCP | Frag die Doku vor der Installation",
+  "description": "Verbinde deinen Agenten per MCP mit der öffentlichen Doku. Finde den passenden Skill für einen fehlgeschlagenen Test und prüfe den Stand der Doku.",
+  "inLanguage": "de",
+  "about": {
+    "@id": "https://session-orchestrator.com/#software"
+  },
+  "isPartOf": {
+    "@id": "https://session-orchestrator.com/#website"
+  }
+}
+</script>
+
+<link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
+<link rel="preload" as="font" type="font/woff2" href="/fonts/space-grotesk-latin.woff2" crossorigin>
+<link rel="preload" as="font" type="font/woff2" href="/fonts/source-sans-3-var.woff2" crossorigin>
+<link rel="preload" as="font" type="font/woff2" href="/fonts/ibm-plex-mono-400.woff2" crossorigin>
+<link rel="stylesheet" href="/assets/site.css?v=20261220-3">
+</head>
+<body>
+<a class="skip" href="#main">Zum Inhalt</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/de"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">Plugin v<span class="num" data-metric="version">5.25.0</span></span></a>
+    <nav class="nav" aria-label="Hauptnavigation">
+      <a href="/guide#how-it-works" hreflang="en">Ablauf</a>
+      <a href="/de/commands">Befehle</a>
+      <a href="/guide" hreflang="en">Anleitung</a>
+      <a href="/lead" hreflang="en">Lead</a>
+      
+      <a href="https://github.com/Kanevry/session-orchestrator">GitHub</a>
+    </nav>
+    <p class="lang"><a href="/mcp" lang="en">EN</a><a href="/de/mcp" aria-current="page" lang="de">DE</a></p>
+    <details class="nav-menu"><summary>Menü</summary><nav class="nav" aria-label="Mobile Navigation">
+      <a href="/guide#how-it-works" hreflang="en">Ablauf</a>
+      <a href="/de/commands">Befehle</a>
+      <a href="/guide" hreflang="en">Anleitung</a>
+      <a href="/lead" hreflang="en">Lead</a>
+      
+      <a href="https://github.com/Kanevry/session-orchestrator">GitHub</a>
+      <a class="menu-de" href="/mcp" lang="en" hreflang="en">English</a>
+    </nav></details>
+    <a class="top-install" href="/de#install">Installieren</a>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero-sec" id="top" aria-labelledby="top-h">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow">Öffentliche Doku · MCP · Nur lesend</p>
+        <h1 class="h-display" id="top-h">Frag die Doku.</h1>
+        <p class="hero-lede">Ein Test schlägt fehl. Welcher Skill hilft dir weiter? Dein Agent kann das nachschlagen, bevor du Session Orchestrator installierst.</p>
+        <div class="cta">
+          <a class="btn btn-primary" href="#connect">Agent verbinden <span aria-hidden="true">↓</span></a>
+          <a class="btn btn-secondary" href="#tools">Fünf Beispiele</a>
+        </div>
+      </div>
+      <div id="examples" role="region" aria-label="Doku-Server ausprobieren">
+        <div class="hero-copy">
+          <p class="eyebrow">1 · Serveradresse</p>
+          <p class="cmd"><code>https://mcp.session-orchestrator.com/mcp</code><button class="copy" type="button" aria-label="Serveradresse kopieren" data-copy="https://mcp.session-orchestrator.com/mcp">Kopieren</button></p>
+          <p class="small">Streamable HTTP. Der Server verlangt weder Konto noch Anmeldung.</p>
+          <p class="eyebrow">2 · Frag deinen Agenten</p>
+          <div class="cmd"><pre class="code">Nutze beim verbundenen Doku-Server
+https://mcp.session-orchestrator.com/mcp
+list_skills mit {"query":"debug"}.
+Zeige Beschreibung und Link.</pre><button class="copy" type="button" aria-label="Erste Frage kopieren" data-copy="Nutze beim verbundenen Doku-Server&#10;https://mcp.session-orchestrator.com/mcp&#10;list_skills mit {&quot;query&quot;:&quot;debug&quot;}.&#10;Zeige Beschreibung und Link.">Kopieren</button></div>
+          <p class="small">Achte auf den Skill <a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/debug/SKILL.md"><code>debug</code></a> und den Link zu seiner Anleitung. Der Katalog beschreibt das vollständige Plugin. Die Suche installiert keine Skills.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec" id="connect" aria-labelledby="connect-h">
+    <div class="wrap">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Verbindung</p>
+          <h2 id="connect-h">Wähle deinen Client.</h2>
+          <p class="cta"><a href="https://chatgpt.com/plugins/plugin_asdk_app_6b03edd3823c8191b9801ee570cb327b">Plugin für ChatGPT und Codex im Verzeichnis ansehen</a></p>
+          <p>Das Plugin enthält vier Skills. Der verbundene Doku-Server bietet fünf Werkzeuge. Die lokale Ausgabe ohne MCP enthält nur die Skills.</p>
+        </div>
+        <p>Bietet dein Client für diese Adresse schon <code>list_skills</code> an? Dann überspringe die Einrichtung. Eine eigene MCP-Verbindung (hier <code>so-docs</code>) fügt nur Werkzeuge hinzu. <a href="/de/commands#editions">Claude Lite</a> und OpenAI mit MCP nennen den Doku-Server <code>session-orchestrator</code>. Das vollständige Plugin nutzt den Namen für lokale Werkzeuge.</p>
+      </div>
+      <p class="small">Einrichtung unter macOS geprüft · 18. Dezember 2026</p>
+      <div class="install-list">
+        <details class="install-option">
+          <summary><span class="install-name">Claude Code</span><span class="meta">Terminal · 2.1.353</span></summary>
+          <div class="install-body">
+            <p class="cmd"><code>claude mcp add --transport http so-docs https://mcp.session-orchestrator.com/mcp</code><button class="copy" type="button" aria-label="Einrichtungsbefehl kopieren für Claude Code" data-copy="claude mcp add --transport http so-docs https://mcp.session-orchestrator.com/mcp">Kopieren</button></p>
+            <p class="cmd"><code>claude mcp list</code><button class="copy" type="button" aria-label="Listenbefehl kopieren für Claude Code" data-copy="claude mcp list">Kopieren</button></p>
+            <p>Die Liste zeigte <code>so-docs</code> über HTTP als <code>Connected</code>.</p>
+            <p class="small"><a href="https://code.claude.com/docs/en/mcp" hreflang="en">Doku des Anbieters</a></p>
+          </div>
+        </details>
+        <details class="install-option">
+          <summary><span class="install-name">Codex CLI</span><span class="meta">Terminal · 0.177.3</span></summary>
+          <div class="install-body">
+            <p class="cmd"><code>codex mcp add so-docs --url https://mcp.session-orchestrator.com/mcp</code><button class="copy" type="button" aria-label="Einrichtungsbefehl kopieren für Codex CLI" data-copy="codex mcp add so-docs --url https://mcp.session-orchestrator.com/mcp">Kopieren</button></p>
+            <p class="cmd"><code>codex mcp list</code><button class="copy" type="button" aria-label="Listenbefehl kopieren für Codex CLI" data-copy="codex mcp list">Kopieren</button></p>
+            <p>Die Liste zeigte <code>enabled</code> und unter Auth <code>Unsupported</code>. Der Server verlangt keine Anmeldung. Die Liste bestätigt nur den Eintrag. Prüfe den Werkzeugaufruf mit der <a href="#examples">ersten Frage</a>.</p>
+            <p class="small"><a href="https://developers.openai.com/codex/mcp/" hreflang="en">Doku des Anbieters</a></p>
+          </div>
+        </details>
+        <details class="install-option">
+          <summary><span class="install-name">Pi</span><span class="meta">Terminal · 1.10.0</span></summary>
+          <div class="install-body">
+            <p class="cmd"><code>pi mcp add so-docs --url https://mcp.session-orchestrator.com/mcp</code><button class="copy" type="button" aria-label="Einrichtungsbefehl kopieren für Pi" data-copy="pi mcp add so-docs --url https://mcp.session-orchestrator.com/mcp">Kopieren</button></p>
+            <p class="cmd"><code>pi mcp list</code><button class="copy" type="button" aria-label="Listenbefehl kopieren für Pi" data-copy="pi mcp list">Kopieren</button></p>
+            <p>Pi zeigte <code>so-docs</code> als <code>connected</code> mit fünf Werkzeugen. Der Eintrag gilt global im Modus <code>codemode</code>.</p>
+            <p class="small"><a href="https://docs.pi.dev/latest/mcp" hreflang="en">Doku des Anbieters</a></p>
+          </div>
+        </details>
+        <details class="install-option">
+          <summary><span class="install-name">Cursor Agent</span><span class="meta">CLI · 2026.12.02</span></summary>
+          <div class="install-body">
+            <p>Ergänze in <code>.cursor/mcp.json</code> den Eintrag <code>so-docs</code> unter <code>mcpServers</code>. Behalte vorhandene Einträge. Für eine neue Datei passt dieses Beispiel.</p>
+            <pre class="code">{
+  "mcpServers": {
+    "so-docs": {
+      "url": "https://mcp.session-orchestrator.com/mcp"
+    }
+  }
+}</pre>
+            <p class="cmd"><code>cursor-agent mcp list</code><button class="copy" type="button" aria-label="Listenbefehl für Cursor Agent kopieren" data-copy="cursor-agent mcp list">Kopieren</button></p>
+            <p>Vor der Freigabe meldete die CLI <code>needs approval</code>. Prüfe die Adresse. Gib nur diesen Server frei, wenn du ihm vertraust.</p>
+            <p class="cmd"><code>cursor-agent mcp list-tools so-docs</code><button class="copy" type="button" aria-label="Werkzeugprüfung für Cursor Agent kopieren" data-copy="cursor-agent mcp list-tools so-docs">Kopieren</button></p>
+            <p>Nach der Freigabe zeigte die CLI <code>ready</code> und alle fünf Werkzeuge. Die Prüfung gilt nur für die CLI.</p>
+            <p class="small"><a href="https://cursor.com/docs/context/mcp" hreflang="en">Dokumentation</a></p>
+          </div>
+        </details>
+        <details class="install-option">
+          <summary><span class="install-name">Gemini CLI</span><span class="meta">Terminal · 0.72.1</span></summary>
+          <div class="install-body">
+            <p>Nutze ein Projekt, dem du vertraust. Der Befehl trägt den Server in die Projekteinstellungen ein.</p>
+            <p class="cmd"><code>gemini mcp add -t http so-docs https://mcp.session-orchestrator.com/mcp</code><button class="copy" type="button" aria-label="Einrichtungsbefehl für Gemini CLI kopieren" data-copy="gemini mcp add -t http so-docs https://mcp.session-orchestrator.com/mcp">Kopieren</button></p>
+            <p class="cmd"><code>gemini mcp list</code><button class="copy" type="button" aria-label="Listenbefehl für Gemini CLI kopieren" data-copy="gemini mcp list">Kopieren</button></p>
+            <p>Gemini meldete <code>Connected</code>. In einem unbekannten Ordner lehnte es das Speichern ab.</p>
+            <p class="small"><a href="https://geminicli.com/docs/tools/mcp-server/" hreflang="en">Dokumentation</a></p>
+          </div>
+        </details>
+        <details class="install-option">
+          <summary><span class="install-name">VS Code</span><span class="meta">Terminal · 1.135.0</span></summary>
+          <div class="install-body">
+            <p>In Bash oder Zsh kannst du den Server zu deinen Benutzereinstellungen hinzufügen.</p>
+            <p class="cmd"><code>code --add-mcp '{"name":"so-docs","type":"http","url":"https://mcp.session-orchestrator.com/mcp"}'</code><button class="copy" type="button" aria-label="Einrichtungsbefehl für VS Code kopieren" data-copy="code --add-mcp '{&quot;name&quot;:&quot;so-docs&quot;,&quot;type&quot;:&quot;http&quot;,&quot;url&quot;:&quot;https://mcp.session-orchestrator.com/mcp&quot;}'">Kopieren</button></p>
+            <p>Der Befehl speicherte den HTTP-Eintrag in <code>mcp.json</code>. Teste die Verbindung mit der <a href="#examples">ersten Frage</a> in deinem Agenten.</p>
+            <p class="small"><a href="https://code.visualstudio.com/docs/agents/reference/mcp-configuration" hreflang="en">Dokumentation</a></p>
+          </div>
+        </details>
+        <details class="install-option">
+          <summary><span class="install-name">Claude · ChatGPT</span><span class="meta">Herstellerangaben · Hier nicht getestet</span></summary>
+          <div class="install-body">
+            <p><strong><a href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp" hreflang="en">Claude</a></strong> · Füge einen eigenen Connector mit der Adresse oben hinzu. Wähle <strong>No sign-in</strong>. In einer Organisation kann dafür eine Freigabe nötig sein.</p>
+            <p><strong><a href="https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt" hreflang="en">ChatGPT</a></strong> · Wenn dein Arbeitsbereich eigene MCP-Server zulässt, öffne Plugins und wähle <strong>Add custom MCP server</strong>. Gib die Adresse ein und prüfe vor dem Verbinden die Berechtigungen.</p>
+          </div>
+        </details>
+      </div>
+      <p class="install-guide">Stell nach dem Verbinden die <a href="#examples">erste Frage</a>. Prüfe vor dem Absenden, was dein Agent überträgt. Lass private Angaben weg.</p>
+    </div>
+  </section>
+
+  <section class="sec" id="tools" aria-labelledby="tools-h">
+    <div class="wrap">
+      <div class="section-heading">
+        <div><p class="eyebrow">Fünf lesende Werkzeuge</p><h2 id="tools-h">Was kann ich fragen?</h2></div>
+        <p>Die Doku kann älter sein als das Plugin. Im <a href="https://mcp.session-orchestrator.com/healthz">Serverstatus</a> siehst du die Version der Doku (<code>version</code>) und den Zeitpunkt der letzten Aktualisierung (<code>corpus_built_at</code>).</p>
+      </div>
+      <div class="table-scroll" role="region" aria-label="Werkzeuge und Beispielfragen" tabindex="0">
+        <table class="kv">
+          <caption class="sr">Fragen an deinen Agenten</caption>
+          <tbody>
+            <tr><th scope="row"><code>search</code></th><td>Suche mit <code>{"query":"install codex","limit":1}</code> nach einem Treffer. Welchen Abschnitt findest du?</td></tr>
+            <tr><th scope="row"><code>fetch</code></th><td>Öffne den Abschnitt <strong>Installation</strong> aus diesem Treffer. Welche Einrichtung empfiehlt der Codex Setup Guide?</td></tr>
+            <tr><th scope="row"><code>list_skills</code></th><td>Welcher Skill hilft mir, die Ursache eines fehlgeschlagenen Tests zu finden? Nutze <code>{"query":"debug"}</code>.</td></tr>
+            <tr><th scope="row"><code>check_session_config</code></th><td>Welcher Schlüssel ist in diesem erfundenen Beispiel falsch geschrieben?<pre class="code">## Session Config
+persistance: true</pre>Achte auf den Vorschlag <code>persistence</code>.</td></tr>
+            <tr><th scope="row"><code>get_release_notes</code></th><td>Was hat sich in der jüngsten Version geändert, die dieser Server kennt?</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec technical-sec" id="limits" aria-labelledby="limits-h">
+    <div class="wrap story-grid">
+      <div id="which">
+        <p class="eyebrow">Doku oder Plugin</p>
+        <h2 id="limits-h">Wo läuft die Arbeit?</h2>
+        <p>Der öffentliche Server antwortet aus der Doku. Er kann dein Repo weder einsehen noch verändern. Er installiert kein Plugin und führt keine Befehle aus.</p>
+        <p>Für einen Plan, Tests und die Übergabe im eigenen Git-Repo brauchst du das lokale Plugin und Node.js ab Version 24. Die Projektwerkzeuge sind vom Doku-Server getrennt.</p>
+        <p class="small"><a href="https://github.com/Kanevry/session-orchestrator">Quellcode des Plugins</a> · <a href="https://github.com/Kanevry/session-orchestrator/tree/main/server/mcp">Quellcode des Servers</a></p>
+      </div>
+      <div id="privacy">
+        <p class="eyebrow">Datenschutz</p>
+        <h2>Was wird übertragen?</h2>
+        <p>Der Server erhält den Werkzeugnamen und die Eingaben sowie die IP-Adresse und die Client-Kennung (User-Agent) des anfragenden Systems. Nutze erfundene Beispiele. Lass echte Konfigurationen, Zugangsdaten und persönliche Angaben weg.</p>
+        <p>Der Server verarbeitet Eingaben im Arbeitsspeicher und protokolliert die Anfragen nicht. Um den Datenverkehr zu begrenzen, zählt er Anfragen je IP-Adresse für höchstens 60 Sekunden. Zusätzlich zählt er Werkzeugaufrufe und Antwortcodes. Für deinen Agenten gelten die Datenschutzregeln seines Anbieters.</p>
+        <p class="small"><a href="https://mcp.session-orchestrator.com/privacy" hreflang="en">Datenschutz des Servers (Englisch)</a> · <a href="https://mcp.session-orchestrator.com/terms" hreflang="en">Nutzungsbedingungen (Englisch)</a></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec end" id="next" aria-labelledby="next-h">
+    <div class="wrap end-grid">
+      <div>
+        <p class="eyebrow">Nächster Schritt</p>
+        <h2 id="next-h">Plane die erste Korrektur.</h2>
+        <p>Installiere das Plugin und folge der <a href="/guide" hreflang="en">Anleitung auf Englisch</a>. Frag deinen Agenten, welche Dateien er ändern würde, damit der Test wieder besteht. Prüfe den Plan vor der Freigabe.</p>
+      </div>
+      <a class="btn btn-primary" href="/de#install">Plugin installieren <span aria-hidden="true">→</span></a>
+    </div>
+  </section>
+</main>
+<footer class="foot">
+  <div class="wrap">
+    <div class="cols">
+      <div>
+        <h2 class="small">Projekt</h2>
+        <ul class="stack">
+          <li><a href="/de">Startseite</a></li>
+          <li><a href="/guide" hreflang="en">Anleitung (Englisch)</a></li>
+          <li><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a></li>
+          <li><a href="https://www.npmjs.com/package/session-orchestrator">npm</a></li>
+          <li><a href="/lead" hreflang="en">Lead-Session</a></li>
+          <li><a href="/llms.txt">llms.txt</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2 class="small">Rechtliches</h2>
+        <ul class="stack">
+          <li><a href="/impressum">Impressum</a></li>
+          <li><a href="/datenschutz">Datenschutz</a></li>
+          <li><a href="/trust" hreflang="en">Sicherheit (Englisch)</a></li>
+        </ul>
+      </div>
+    </div>
+    <p class="small">MIT</p>
+  </div>
+</footer>
+<script src="/_vercel/insights/script.js" defer></script>
+<script src="/assets/ui.js?v=20261118" defer></script>
+</body>
+</html>

@@ -34,6 +34,8 @@ Session Orchestrator is a plugin for Claude Code, Codex CLI, Cursor IDE and Pi t
 
 ### Install the plugin
 
+For shell requirements and Windows setup, see [Install](./install.md) and [when to install jq](#prerequisites).
+
 #### Claude Code
 
 Claude Code also has a `claude plugin` shell CLI (`claude plugin --help` lists subcommands). For end-user installation, use the slash commands inside a running session — run these in the Claude Code prompt:
@@ -62,11 +64,7 @@ Register only that worktree in the Claude Code prompt.
 /plugin install session-orchestrator@kanevry
 ```
 
-After installation, starting Claude Code will display:
-
-```
-🎯 Session Orchestrator vX.Y.Z — /session [housekeeping|feature|deep] | /plan [new|feature|retro] | /discovery [scope] | /evolve [analyze|review|list]
-```
+Start a new Claude Code session in your project or run `/reload-plugins`. In a new project, run `/session-orchestrator:bootstrap --fast --no-interview` once. Check the generated Session Config against the example below.
 
 #### Codex
 
@@ -86,7 +84,7 @@ Rerun the installer after pulling changes. It performs `plugin add` on every run
 
 ### Add Session Config to your project
 
-Open your project's Session Config host file and add a `## Session Config` section:
+Check or add the `## Session Config` section in your project's instruction file.
 
 - `CLAUDE.md` on Claude Code
 - `AGENTS.md` on Codex and Pi
@@ -106,15 +104,19 @@ enforcement: warn
 vcs: github
 ```
 
-If you skip this step, the plugin defaults to 6 agents per wave and auto-detects VCS. A bare `/session` defaults to `deep` (a fixed 5-wave shape — see [`docs/session-config-reference.md`](session-config-reference.md#session-shapes) § Session Shapes for the full per-type wave/agent-cap table). See [`docs/session-config-template.md`](session-config-template.md) for the full field walkthrough.
+If you already have Session Config but no `.orchestrator/bootstrap.lock`, run `/session-orchestrator:bootstrap --retroactive` in Claude Code. Omitting the session type selects `deep` (a fixed 5-wave shape — see [`docs/session-config-reference.md`](session-config-reference.md#session-shapes) § Session Shapes for the full per-type wave/agent-cap table). See [`docs/session-config-template.md`](session-config-template.md) for the full field walkthrough.
 
 ### Run your first session
 
-```
-/session feature
+In the Claude Code prompt, start a feature and describe the task.
+
+```text
+/session-orchestrator:session feature
 ```
 
-The orchestrator researches your project state autonomously, presents findings with recommendations, and asks you to pick a direction. Once you agree on a plan, run `/go` to execute it across multiple parallel agents in structured waves. When done, run `/close` to verify, commit, and clean up.
+Review the proposed plan. When you agree, run `/session-orchestrator:go` to begin the work. Once it finishes, run `/session-orchestrator:close` to verify, commit and clean up.
+
+For maintenance, start with `/session-orchestrator:session housekeeping`. This guide uses short labels such as `/session`, `/go` and `/close` below. Keep the `/session-orchestrator:` prefix in Claude Code. For Codex, follow the [Codex usage guide](codex-setup.md#usage).
 
 ### What you get
 
@@ -126,7 +128,7 @@ The orchestrator researches your project state autonomously, presents findings w
 | Audit and test on demand | `/test` drives web and macOS flows, `/ux-grill` audits a running web app, `/repo-audit` and `/harness-audit` score a repository, `/test-audit` removes tests that catch nothing, `/public-audit` measures a site's public technical discoverability from a manifest you provide (redirects, metadata, sitemaps, robots; no login, no ranking claims). |
 | Longer runs | `/autopilot` chains sessions and stops on any of 10 kill-switches; `/dispatcher` and `/portfolio` work across repositories. |
 
-Every skill, command, agent and hook: [components.md](components.md). What changed lately: [CHANGELOG.md](../CHANGELOG.md).
+Every skill, command, agent and hook: [components.md](components.md). What changed lately: [CHANGELOG.md](https://github.com/Kanevry/session-orchestrator/blob/main/CHANGELOG.md).
 
 ---
 
@@ -257,16 +259,23 @@ This adds the required structure around your existing files without modifying th
 
 ## 3. Commands Reference
 
-This section introduces the core commands of the session lifecycle — the ones the subsections below document in detail. Session Orchestrator ships many more; the full command inventory lives in [`docs/components.md`](components.md).
+These examples use short names. For the Claude Code plugin, follow the [first session](#run-your-first-session) examples. See the [full command inventory](components.md).
 
-| Command | Purpose | When to use |
-|---------|---------|-------------|
-| `/session [type]` | Start a new session | Beginning of a work session |
-| `/go` | Approve the plan and begin wave execution | After reviewing the proposed wave plan |
-| `/close` | End the session with verification and commits | When all waves are complete |
-| `/discovery [scope]` | Systematic quality discovery and issue detection | Anytime, or automatically during `/close` |
-| `/plan [mode]` | Structured project planning and PRD generation | Before starting a session, or standalone |
-| `/evolve [mode]` | Extract and manage cross-session learnings | After 2+ sessions, or to review/prune learnings |
+| Entry point | What it does |
+|---|---|
+| `/session` | Start a session with `housekeeping`, `feature` or `deep`. Use `ultradeep` for the extended deep profile. |
+| `/go` | Approve the plan and run it in waves. |
+| `/close` | Verify the work, commit it and record what remains. |
+| `/plan` | Plan a project (`new`) or a `feature`, or run a retrospective (`retro`). |
+| `/audit` | Choose a check with `code`, `repo`, `harness`, `tests` or `public`. Omit the mode to see the choices. |
+| `/test` | Run end-to-end tests (`e2e`, the default) or review a running web app (`ux`). |
+| `/learn` | Find lessons (`analyze`, the default), propose `rules` or, with `retro`, point to `/plan retro`. |
+
+The aliases pass the remaining arguments through to the original command. For example, `/audit code ui --full` runs `/discovery ui --full`. Use `repo` for `/repo-audit`, `harness` for `/harness-audit`, `tests` for `/test-audit` and `public` for `/public-audit`.
+
+A project profile named `ux` or `e2e` takes precedence over that shortcut. `--profile ux` and `--profile e2e` always request profiles. Use `/ux-grill` and `/test smoke` directly to avoid ambiguity. With no matching profile, `/test ux [url|manifest]` opens the UX review and `/test e2e smoke` runs the smoke profile. `/test ux --dry-run` still previews the test plan. An invalid profile registry stops shortcut selection.
+
+`/learn` calls `/evolve analyze` and `/learn rules` calls `/reconcile`. `/learn retro` only points you to `/plan retro`: that one commits documents and creates issues, so it runs only when you type it.
 
 ### `/session [type]`
 
@@ -527,7 +536,7 @@ If you add no Session Config at all, the orchestrator uses these defaults:
 - VCS: auto-detected from git remote
 - Everything else: disabled/none
 
-See [examples](examples/) for project-specific configurations (Next.js, Express API, Swift iOS).
+See [examples](https://github.com/Kanevry/session-orchestrator/tree/main/docs/examples) for project-specific configurations (Next.js, Express API, Swift iOS).
 
 ---
 
@@ -1102,11 +1111,24 @@ Enforcement levels (configured via `enforcement`):
 
 ### Prerequisites
 
-The enforcement hooks (`hooks/enforce-scope.mjs`, `hooks/enforce-commands.mjs`) run without `jq`. `jq` is required by `scripts/validate-plugin.mjs` and by shell snippets in `skills/wave-executor/` that call it, such as snippets that extract Session Config fields. Install `jq` when you run those tools or snippets:
+The scope and command enforcement hooks and the local MCP server run without `jq`. Install it to merge legacy records with `scripts/migrate-legacy-learnings.sh` or to use the event feed and GitLab CI pane in `tmux-layout`. The optional helper `scripts/compute-grounding-injection.sh` skips its work when `jq` is missing.
 
-- **macOS**: `brew install jq`
-- **Ubuntu/Debian**: `sudo apt-get install jq`
-- **Alpine**: `apk add jq`
+If you run `scripts/validate-plugin.mjs` from the published 5.24.0 release, its startup check also requires `jq`.
+
+Look for `jq` in these folders under `skills/` when following a recipe. Only the steps that invoke it need it.
+
+- Session workflow and shared helpers — `bootstrap`, `plan`, `session-start`, `wave-executor`, `session-end`, `_shared`.
+- Checks and learning — `convergence-monitoring`, `discovery`, `eval`, `evolve`, `reconcile`.
+- Integrations and examples — `gitlab-ops`, `hook-development`, `peekaboo-driver`, `vault-mirror`.
+
+Use the [jq installation instructions](https://jqlang.org/download/) for the environment that runs the command.
+
+- **macOS** — `brew install jq`
+- **Ubuntu/Debian**, including those distributions on WSL — `sudo apt-get install jq`
+- **Alpine** — `apk add jq`
+- **Native Windows** — run `winget install jqlang.jq` in PowerShell. Use Git Bash for Bash snippets.
+
+Reopen the shell and run `jq --version` there. Restart the client if it was already running when you changed `PATH`.
 
 ### Circuit Breaker
 
@@ -1299,6 +1321,8 @@ The tier score relaxes agent count **downward only** — a simple-tier session m
 
 ### Commands
 
+In Claude Code, expand these short names as shown in [Run your first session](#run-your-first-session).
+
 ```
 /session feature       Start a feature session
 /session housekeeping  Start a cleanup/maintenance session
@@ -1306,6 +1330,12 @@ The tier score relaxes agent count **downward only** — a simple-tier session m
 /go                    Approve plan, begin wave execution
 /go <instructions>     Approve plan with additional guidance
 /close                 Verify all work, commit, push, clean up issues
+/audit                 Choose code, repo, harness, tests or public
+/test smoke            Run the smoke profile
+/ux-grill              Review a running web app (also /test ux unless ux is a profile)
+/learn                 Find lessons with /evolve analyze
+/learn rules           Propose rules with /reconcile
+/learn retro           Point to /plan retro (type it yourself)
 /discovery             Run quality probes across all categories
 /discovery code        Scan code quality only
 /discovery code,arch   Scan multiple categories
@@ -1447,7 +1477,7 @@ This usually means the CLI tool is not authenticated or is pointing at the wrong
 
 ### The disk of the session host fills up every day
 
-With one worktree per task and many parallel sessions, leftovers regrow faster than they are removed. A bigger disk does not fix that. See [`docs/recipes/disk-pressure-parallel-agents.md`](recipes/disk-pressure-parallel-agents.md) for how to measure it, where to fix the removal path, and how an attached SSD can carry the worktrees.
+With one worktree per task and many parallel sessions, leftovers regrow faster than they are removed. A bigger disk does not fix that. See [`docs/recipes/disk-pressure-parallel-agents.md`](https://github.com/Kanevry/session-orchestrator/blob/main/docs/recipes/disk-pressure-parallel-agents.md) for how to measure it, where to fix the removal path, and how an attached SSD can carry the worktrees.
 
 ### Plugin not loading
 
@@ -1514,8 +1544,9 @@ Fixes, in order of preference:
 
 ### `/session` refuses to start
 
-It needs `.orchestrator/bootstrap.lock`. Run `/bootstrap` first, or
-`/bootstrap --retroactive` if the repo already has a `## Session Config` block.
+If Claude Code reports `Unknown command`, check the [full plugin command and activation steps](install.md#first-session-in-claude-code).
+
+If the command starts but `.orchestrator/bootstrap.lock` is missing, run `/session-orchestrator:bootstrap` in Claude Code. Use `/session-orchestrator:bootstrap --retroactive` if the repo already has a `## Session Config` block.
 
 ### "tsgo: command not found"
 
@@ -1535,7 +1566,7 @@ If agents consistently time out during wave execution:
 
 ### Import-probe warnings and missing ESLint
 
-The post-edit import probe checks edited `.mjs`, `.js`, and `.cjs` files only when the path is listed in the project's `hooks/_lib/hook-import-set.json` and the hook is enabled. It reports likely hook breakage as a warning and always exits 0. (On Pi the probe runs but its warning is not shown; see the event table below.) Its two checks have different coverage:
+The post-edit import probe checks edited `.mjs`, `.js`, and `.cjs` files only when the path is listed in the project's `hooks/_lib/hook-import-set.json` and the hook is enabled. It reports likely hook breakage as a warning and always exits 0. On Pi the user can see a short warning. The model does not receive the diagnostic. Its two checks have different coverage:
 
 - **C1 — ESLint:** reports `no-undef` and fatal/parse errors. Install ESLint with the project's package manager and enable `no-undef` in the **project's ESLint configuration**; the probe does not enable that rule itself. Other lint rules remain the full lint command's responsibility.
 - **C2 — import:** loads allowlisted files under `scripts/lib/**` in a child process to detect errors during module loading. It does not import hook entrypoints or call exported functions. An undefined identifier reached only when a function runs can therefore escape C2 even when importing the module succeeds.
@@ -1550,7 +1581,7 @@ The shipped event wiring is:
 |---------|--------------------|
 | Claude Code | `PostToolUse` for edit/write tools |
 | Cursor | `postToolUse` and `afterFileEdit` |
-| Pi | `tool_result` for edit/write tools (wired and run, but the Pi extension does not forward hook output, so the warning is not shown; see [Pi setup](pi-setup.md#hook-coverage)) |
+| Pi | `tool_result` for edit/write tools ([Pi](pi-setup.md#hook-coverage) forwards a top-level `systemMessage` to the UI or stderr) |
 | Codex | **Unwired:** the current Codex hook manifest has no import-probe handler |
 
 Codex does not currently run this probe automatically, and reinstalling the same bundle does not add that missing handler. Use the project's normal lint and tests for verification there. Implementation: [`hooks/post-edit-import-probe.mjs`](../hooks/post-edit-import-probe.mjs); event manifests: [Claude Code](../hooks/hooks.json), [Cursor](../hooks/hooks-cursor.json), [Pi](../hooks/hooks-pi.json), [Codex](../hooks/hooks-codex.json).

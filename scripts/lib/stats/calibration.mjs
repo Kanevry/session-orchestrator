@@ -1,3 +1,12 @@
+// Compatibility for direct imports from 5.x. Remove only after the deprecation window.
+const warnedFunctions = new Set();
+
+function warnDeprecatedOnce(name) {
+  if (warnedFunctions.has(name)) return;
+  warnedFunctions.add(name);
+  console.warn(`[session-orchestrator] ${name} is deprecated. Move this calculation into your project before the next major upgrade.`);
+}
+
 function finite(value, name) {
   if (!Number.isFinite(value)) throw new TypeError(`${name} must be a finite number`);
 }
@@ -33,8 +42,10 @@ function unitInterval(value) {
  * @param {number} n Number of trials.
  * @param {{z?: number}} [options] Positive normal critical value, defaulting to the 95% interval.
  * @returns {{lower: number, upper: number, p: number}}
+ * @deprecated Move this calculation into your project before upgrading to the next major version.
  */
 export function wilson(successes, n, { z = 1.959964 } = {}) {
+  warnDeprecatedOnce('wilson');
   integerAtLeast(successes, 0, 'successes');
   integerAtLeast(n, 0, 'n');
   positive(z, 'z');
@@ -76,8 +87,10 @@ function quantile(sorted, fraction) {
  * @param {{iterations?: number, seed?: number, alpha?: number}} [options]
  *   The seed defaults to 0 and uses the low 32 bits of a safe integer. Alpha must be in (0, 1).
  * @returns {{estimate: number, lower: number, upper: number}}
+ * @deprecated Move this calculation into your project before upgrading to the next major version.
  */
 export function clusterBootstrap(groups, statFn, { iterations = 2000, seed = 0, alpha = 0.05 } = {}) {
+  warnDeprecatedOnce('clusterBootstrap');
   array(groups, 'groups');
   if (groups.length === 0) throw new RangeError('groups must not be empty');
   if (typeof statFn !== 'function') throw new TypeError('statFn must be a function');
@@ -105,8 +118,10 @@ export function clusterBootstrap(groups, statFn, { iterations = 2000, seed = 0, 
  * A rate with a zero denominator is NaN, as is kappa when chance agreement is 1.
  * @param {{truth: boolean, pred: boolean}[]} pairs
  * @returns {{tp: number, fp: number, tn: number, fn: number, tpr: number, tnr: number, agreement: number, kappa: number}}
+ * @deprecated Move this calculation into your project before upgrading to the next major version.
  */
 export function confusion(pairs) {
+  warnDeprecatedOnce('confusion');
   array(pairs, 'pairs');
   let tp = 0;
   let fp = 0;
@@ -146,8 +161,10 @@ function validateForecasts(probs, outcomes) {
  * @param {number[]} probs
  * @param {(boolean|0|1)[]} outcomes
  * @returns {number}
+ * @deprecated Move this calculation into your project before upgrading to the next major version.
  */
 export function brier(probs, outcomes) {
+  warnDeprecatedOnce('brier');
   validateForecasts(probs, outcomes);
   return probs.reduce((sum, prob, index) => sum + (prob - Number(outcomes[index])) ** 2, 0) / probs.length;
 }
@@ -159,8 +176,10 @@ export function brier(probs, outcomes) {
  * @param {(boolean|0|1)[]} outcomes
  * @param {{bins?: number}} [options]
  * @returns {number}
+ * @deprecated Move this calculation into your project before upgrading to the next major version.
  */
 export function ece(probs, outcomes, { bins = 10 } = {}) {
+  warnDeprecatedOnce('ece');
   validateForecasts(probs, outcomes);
   integerAtLeast(bins, 1, 'bins');
   const binErrors = new Map();
@@ -181,8 +200,10 @@ export function ece(probs, outcomes, { bins = 10 } = {}) {
  * @param {number[]} pValues
  * @param {number} [alpha=0.05]
  * @returns {{p: number, adjusted: number, reject: boolean}[]}
+ * @deprecated Move this calculation into your project before upgrading to the next major version.
  */
 export function holm(pValues, alpha = 0.05) {
+  warnDeprecatedOnce('holm');
   array(pValues, 'pValues');
   probability(alpha, 'alpha');
   const sorted = Array.from(pValues, (p, index) => {
@@ -289,8 +310,10 @@ function integrate(fn, left, right, tolerance) {
  * @param {number} a2 Positive first shape of Y.
  * @param {number} b2 Positive second shape of Y.
  * @returns {number}
+ * @deprecated Move this calculation into your project before upgrading to the next major version.
  */
 export function betaLessProb(a1, b1, a2, b2) {
+  warnDeprecatedOnce('betaLessProb');
   positive(a1, 'a1');
   positive(b1, 'b1');
   positive(a2, 'a2');

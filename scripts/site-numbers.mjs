@@ -418,6 +418,14 @@ function ledgerFile(root, name) {
   return main !== resolve(root) && existsSync(shared) ? shared : own;
 }
 
+/** Check only the live inputs required for a release. Empty files count as zero.
+ * Use the same checkout fallback and reader as collect(), without a snapshot or network fallback.
+ * @param {string} root
+ */
+export function missingSiteLedgers(root) {
+  return LEDGER_METRICS.filter((id) => countJsonlEntries(ledgerFile(root, `${id}.jsonl`)) === null);
+}
+
 // ---------------------------------------------------------------------------
 // The metric table — the part that must never be re-derived by hand
 // ---------------------------------------------------------------------------
@@ -1035,12 +1043,14 @@ export const SITEMAP_PAGES = Object.freeze([
   { page: 'de/commands/index.html', loc: 'https://session-orchestrator.com/de/commands' },
   { page: 'lead/index.html', loc: 'https://session-orchestrator.com/lead' },
   { page: 'mcp/index.html', loc: 'https://session-orchestrator.com/mcp' },
+  { page: 'de/mcp/index.html', loc: 'https://session-orchestrator.com/de/mcp' },
   { page: 'edih/index.html', loc: 'https://session-orchestrator.com/edih' },
   { page: 'de/edih/index.html', loc: 'https://session-orchestrator.com/de/edih' },
   { page: 'impressum/index.html', loc: 'https://session-orchestrator.com/impressum' },
   { page: 'datenschutz/index.html', loc: 'https://session-orchestrator.com/datenschutz' },
   { page: 'terms/index.html', loc: 'https://session-orchestrator.com/terms' },
   { page: 'trust/index.html', loc: 'https://session-orchestrator.com/trust' },
+  { page: 'gitlab-review/index.html', loc: 'https://session-orchestrator.com/gitlab-review' },
 ]);
 
 const URL_BLOCK_RE = /<url>([\s\S]*?)<\/url>/g;

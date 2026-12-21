@@ -71,8 +71,10 @@ Dropping a pair re-proposes its learning.
 - learning-id: `394088e1-3ec4-48ff-8e3d-8adc52a6cca5`  <!-- markers only (substance: expires 2026-12-12 (within sweep horizon), prose swept 2026-12-06) -->
 - learning-key: `anti-pattern/a-prose-only-call-x-before-y-skill-step-gets-skipped-make-it-one-verifying-cli-call`
 - learning-id: `2626da55-765d-458a-953e-b1ae44f26586`
+- vault-note: `40-learnings/session-orchestrator/a-prose-only-call-x-before-y-skill-step-gets-skipped-make-it-one-verifying-cli-call.md`
 - learning-key: `anti-pattern/die-phantom-stop-klasse-wandert-mit-dem-ledger-dieselbe-fehldiagnose-ein-drittes-mal`
 - learning-id: `98898feb-d742-424f-987f-0eaf975e5ac6`
+- vault-note: `40-learnings/session-orchestrator/die-phantom-stop-klasse-wandert-mit-dem-ledger-dieselbe-fehldiagnose-ein-drittes-mal.md`
 - learning-key: `proven-pattern/a-running-subagent-s-own-transcript-mtime-is-a-liveness-signal-it-freezes-only-during-one-tool-call-and-the-meta-sidecar-is-written-at-start`
 - learning-id: `f532363d-0da7-4cbf-9418-200131ce1df8`
 - learning-key: `anti-pattern/a-hook-deadline-derived-from-one-harness-manifest-is-inert-on-harnesses-with-a-shorter-timeout`

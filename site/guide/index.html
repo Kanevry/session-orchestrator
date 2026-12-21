@@ -109,7 +109,7 @@
           "name": "Which tools does it work with?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Claude Code runs the guard hooks directly. Cursor and Pi use bridges with documented limits. Codex CLI offers selectable workflow skills and runs the destructive-command guard as a Bash hook that blocks; its file-scope rules are instructions only, because Codex edits files through apply_patch, which the scope guard does not read. Parallel agents are available on Claude Code and Codex; Cursor and Pi run tasks sequentially."
+            "text": "Claude Code runs the guard hooks directly. Cursor and Pi use bridges with documented limits. Codex CLI offers the workflow as skills. Once approved, its hooks check Bash commands and compare apply_patch edits with the active wave's file list. Parallel agents are available on Claude Code and Codex; Cursor and Pi run tasks sequentially."
           }
         },
         {
@@ -157,7 +157,7 @@
           "name": "Does it work on Windows?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. The Node core uses portable paths, but the shell-based hooks and optional MCP server need WSL or Git Bash."
+            "text": "macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. Git for Windows provides the shell for hook scripts. Claude Code starts the local MCP server with Node. The default launcher in mcp/servers.json uses Bash."
           }
         },
         {
@@ -173,7 +173,7 @@
           "name": "Can it break my project?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "It can still make mistakes. On Claude Code and Codex, an active destructive-command hook applies 14 blocking rules and 4 warning rules. Cursor and Pi use bridges with documented limits. Codex does not enforce the file-scope guard. For supported edits with an active scope hook, strict blocks violations, warn reports them, and off disables the check. Review changes and keep backups; the checks do not guarantee correct code."
+            "text": "It can still make mistakes. On Claude Code and Codex, an active destructive-command hook applies 14 blocking rules and 4 warning rules. Cursor and Pi use bridges with documented limits. In Codex, the approved scope hook checks apply_patch edits against the active file list. For supported edits outside that list, strict blocks the edit, warn reports it and off skips this check. Review changes and keep backups; the checks do not guarantee correct code."
           }
         },
         {
@@ -193,7 +193,7 @@
 <link rel="preload" as="font" type="font/woff2" href="/fonts/space-grotesk-latin.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/source-sans-3-var.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/ibm-plex-mono-400.woff2" crossorigin>
-<link rel="stylesheet" href="/assets/site.css?v=20261214">
+<link rel="stylesheet" href="/assets/site.css?v=20261220-3">
 <link rel="stylesheet" href="/assets/guide.css?v=20261113">
 </head>
 <body class="guide-page">
@@ -201,7 +201,7 @@
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.24.0</span></span></a>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.25.0</span></span></a>
     <nav class="nav" aria-label="Main"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide" aria-current="page">Guide</a><a href="/lead">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a></nav>
     <p class="lang"><a href="/guide" aria-current="page" lang="en">EN</a><a href="/de" lang="de" hreflang="de" title="Startseite auf Deutsch – die Anleitung gibt es nur auf Englisch">DE<span class="sr"> – Startseite auf Deutsch, die Anleitung gibt es nur auf Englisch</span></a></p>
     <details class="nav-menu"><summary>Menu</summary><nav class="nav" aria-label="Mobile navigation"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide" aria-current="page">Guide</a><a href="/lead">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a><a class="menu-de" href="/de" lang="de" hreflang="de">Deutsch</a></nav></details>
@@ -223,7 +223,7 @@
         <h2 id="pick-h" class="small">Pick your tool</h2>
         <ul class="tool-pick">
           <li><a href="#claude-code"><span class="tool-name">Claude Code</span><span class="tool-verdict">Agents work in parallel. Risky commands are stopped, and edits outside the plan are flagged.</span><span class="hero-cmd-then">Show the steps</span></a></li>
-          <li><a href="#codex"><span class="tool-name">Codex CLI</span><span class="tool-verdict">Agents work in parallel. Risky commands are stopped. Edits outside the plan are not checked.</span><span class="hero-cmd-then">Show the steps</span></a></li>
+          <li><a href="#codex"><span class="tool-name">Codex CLI</span><span class="tool-verdict">Agents work in parallel. Approved hooks can check Bash commands and compare <code>apply_patch</code> edits with the active wave&rsquo;s file list.</span><span class="hero-cmd-then">Show the steps</span></a></li>
           <li><a href="#cursor"><span class="tool-name">Cursor IDE</span><span class="tool-verdict">Agents work one after another.</span><span class="hero-cmd-then">Show the steps</span></a></li>
           <li><a href="#pi"><span class="tool-name">Pi</span><span class="tool-verdict">Agents work one after another.</span><span class="hero-cmd-then">Show the steps</span></a></li>
         </ul>
@@ -250,7 +250,7 @@
       <li><a href="#pi">Pi</a></li>
       <li><a href="#which-command">Which command when?</a></li>
       <li><a href="#more">When you need more</a></li>
-      <li><a href="/guide#how-it-works">How it works</a></li>
+      <li><a href="#how-it-works">How it works</a></li>
       <li><a href="#film">The session film</a></li>
       <li><a href="#fits-together">How it fits together</a></li>
       <li><a href="#tools">Compare coding tools</a></li>
@@ -274,30 +274,30 @@
           <h3>Install <span class="where">Chat in your coding tool</span></h3>
           <p class="cmd"><code>/plugin marketplace add Kanevry/session-orchestrator</code><button class="copy" type="button" data-copy="/plugin marketplace add Kanevry/session-orchestrator">Copy</button></p>
           <p class="cmd"><code>/plugin install session-orchestrator@kanevry</code><button class="copy" type="button" data-copy="/plugin install session-orchestrator@kanevry">Copy</button></p>
-          <p>Current Claude Code installs the Node dependencies itself. Only if a command fails, use <a href="#when-wrong">the dependency check</a>.</p>
+          <p>Restart Claude Code or run <code>/reload-plugins</code> to load the plugin. Current Claude Code installs the Node dependencies itself. Only if a command fails, use <a href="#when-wrong">the dependency check</a>.</p>
         </li>
         <li>
           <h3>Set up once <span class="where">Chat in your coding tool</span></h3>
-          <p class="cmd"><code>/bootstrap --fast --no-interview</code><button class="copy" type="button" data-copy="/bootstrap --fast --no-interview">Copy</button></p>
-          <p>No questions, sensible defaults. If you want to choose the settings yourself, run <code>/bootstrap</code> and answer the interview.</p>
+          <p class="cmd"><code>/session-orchestrator:bootstrap --fast --no-interview</code><button class="copy" type="button" data-copy="/session-orchestrator:bootstrap --fast --no-interview">Copy</button></p>
+          <p>No questions, sensible defaults. If you want to choose the settings yourself, run <code>/session-orchestrator:bootstrap</code> and answer the interview.</p>
         </li>
         <li id="first-session">
           <h3>Your first session <span class="where">Chat in your coding tool</span></h3>
-          <p class="cmd"><code>/session feature add a CSV export</code><button class="copy" type="button" data-copy="/session feature add a CSV export">Copy</button></p>
-          <p>Then <code>/go</code>, then <code>/close</code>.</p>
+          <p class="cmd"><code>/session-orchestrator:session feature add a CSV export</code><button class="copy" type="button" data-copy="/session-orchestrator:session feature add a CSV export">Copy</button></p>
+          <p>Review the plan before approving with <code>/session-orchestrator:go</code>. Finish with <code>/session-orchestrator:close</code>.</p>
           <table class="kv">
             <caption class="sr">What the three commands do</caption>
             <tbody>
-              <tr><th scope="row"><code>/session</code></th><td>reads your repository and proposes what to work on; nothing changes until you agree</td></tr>
-              <tr><th scope="row"><code>/go</code></th><td>does the agreed work in rounds (waves) and checks each round with your tests</td></tr>
-              <tr><th scope="row"><code>/close</code></th><td>runs the full check, commits, and writes down what is left as issues</td></tr>
+              <tr><th scope="row"><code>/session-orchestrator:session</code></th><td>reads your repository and proposes what to work on; nothing changes until you agree</td></tr>
+              <tr><th scope="row"><code>/session-orchestrator:go</code></th><td>does the agreed work in rounds (waves) and checks each round with your tests</td></tr>
+              <tr><th scope="row"><code>/session-orchestrator:close</code></th><td>runs the full check, commits, and writes down what is left as issues</td></tr>
             </tbody>
           </table>
         </li>
         <li>
           <h3>What success looks like</h3>
-          <p>You see a short report and a proposed plan. Nothing in your code has changed yet. You answer with <code>/go</code> or correct the plan.</p>
-          <p>After <code>/close</code> you see what was done, what was checked and which issues were opened for the rest.</p>
+          <p>You see a short report and a proposed plan. Nothing in your code has changed yet. You answer with <code>/session-orchestrator:go</code> or correct the plan.</p>
+          <p>After <code>/session-orchestrator:close</code> you see what was done, what was checked and which issues were opened for the rest.</p>
         </li>
       </ol>
       <p class="run-record">Last documented install run: 2026-10-28, plugin 5.14.0, Claude Code 2.1.312 on macOS (Node 24.22.1), from the public GitHub mirror in an empty profile. <code>marketplace add</code> and <code>install</code> exit 0, 11 of 11 runtime dependencies resolve, and <code>bootstrap --fast --no-interview</code> wrote the Session Config block. A feature session (model <code>gpt-6-sol</code> on an Anthropic-compatible endpoint) ended at a plan offering <code>/go</code> after one or two answered questions (scope, CI), with no project file changed. In 2 of 5 runs a model-chosen command printed the session's own messaging token, which the plugin's secret detector flagged (#1873). Re-run 2026-10-29 on plugin 5.16.0: install and readiness passed (11 of 11), bootstrap and session not measurable because the model endpoint answered 429.</p> <!-- site-numbers:historical -->
@@ -307,11 +307,11 @@
   <section class="sec tool-sec" id="codex" aria-labelledby="codex-h">
     <div class="wrap">
       <h2 id="codex-h">Codex CLI</h2>
-      <p class="lede">Agents run in parallel. Once approved, the Bash hook can stop accidental commands like a hard reset. The file list only guides Codex because the hook cannot check edits made through <code>apply_patch</code>.</p>
+      <p class="lede">Agents run in parallel. Once approved, the Bash hook can stop accidental commands like a hard reset. The approved patch hook checks files changed through <code>apply_patch</code> against the active wave&rsquo;s file list. The <a href="/commands#editions">standalone&nbsp;Codex&nbsp;package</a> has four skills and no hooks.</p>
       <ol class="steps">
         <li>
           <h3>You need <span class="where">Terminal</span></h3>
-          <p>Node.js 24 or later, a Git repository and Codex CLI 0.160 or later (check with <code>codex --version</code>).</p>
+          <p>Node.js 24 or later, a Git repository and Codex CLI 0.160 or later, 0.177.1 or later with a ChatGPT account (check with <code>codex --version</code>).</p>
         </li>
         <li>
           <h3>Install <span class="where">Terminal</span></h3>
@@ -361,10 +361,15 @@
         </li>
         <li>
           <h3>Install <span class="where">Terminal</span></h3>
-          <p class="cmd"><code>git clone https://github.com/Kanevry/session-orchestrator.git</code><button class="copy" type="button" data-copy="git clone https://github.com/Kanevry/session-orchestrator.git">Copy</button></p>
-          <p class="cmd"><code>cd session-orchestrator &amp;&amp; npm install</code><button class="copy" type="button" data-copy="cd session-orchestrator &amp;&amp; npm install">Copy</button></p>
-          <p class="cmd"><code>node scripts/cursor-install.mjs /absolute/path/to/your/project</code><button class="copy" type="button" data-copy="node scripts/cursor-install.mjs /absolute/path/to/your/project">Copy</button></p>
-          <p>Give the absolute path of your project. Without it, the installer uses the current directory.</p>
+          <p>Open Bash or Zsh at the root of your Git project. Install once in a new folder under your home directory. If this project already uses a clone, keep using that clone.</p>
+          <p class="cmd"><code>mkdir ~/.so-cursor &amp;&amp; npm i --prefix ~/.so-cursor --ignore-scripts session-orchestrator</code><button class="copy" type="button" data-copy="mkdir ~/.so-cursor &amp;&amp; npm i --prefix ~/.so-cursor --ignore-scripts session-orchestrator">Copy</button></p>
+          <p>After installation, run this in each project. Keep <code>~/.so-cursor</code> in place. Setup stops if <code>.cursor</code> or its rules, commands or skills folders are symlinks.</p>
+          <p class="cmd"><code>test ! -L .cursor &amp;&amp; test ! -L .cursor/rules &amp;&amp; test ! -L .cursor/commands &amp;&amp; test ! -L .cursor/skills &amp;&amp; node ~/.so-cursor/node_modules/session-orchestrator/scripts/cursor-install.mjs .</code><button class="copy" type="button" data-copy="test ! -L .cursor &amp;&amp; test ! -L .cursor/rules &amp;&amp; test ! -L .cursor/commands &amp;&amp; test ! -L .cursor/skills &amp;&amp; node ~/.so-cursor/node_modules/session-orchestrator/scripts/cursor-install.mjs .">Copy</button></p>
+          <p>If you see <code>SKIP</code>, check that bootstrap.md and session.md in <code>.cursor/commands/</code> point to this package. Your existing <code>.cursor/hooks.json</code> stays in place. Reload Cursor.</p>
+          <p>Keep your project as the working directory. Find the plugin’s <code>commands/</code>, <code>skills/</code> and <code>scripts/</code> in <code>~/.so-cursor/node_modules/session-orchestrator</code>.</p>
+          <details><summary>Update or repair this npm installation</summary>
+            <p>To update all projects linked to this folder, run <code>npm i --prefix ~/.so-cursor --ignore-scripts session-orchestrator@latest</code>. To restore its locked dependencies, run <code>npm ci --prefix ~/.so-cursor --ignore-scripts</code>. Then repeat the project step and reload Cursor.</p>
+          </details>
         </li>
         <li>
           <h3>Set up once <span class="where">Chat in your coding tool</span></h3>
@@ -421,21 +426,22 @@
   <section class="sec" id="which-command" aria-labelledby="which-command-h">
     <div class="wrap">
       <h2 id="which-command-h">Which command when?</h2>
-      <p class="lede">Pick the row that matches your situation.</p>
+      <p class="lede">Pick the row that matches your situation. See the <a href="#first-session">first session in Claude Code</a>.</p>
       <table class="table">
         <caption class="sr">Which command fits which situation</caption>
         <thead>
-          <tr><th scope="col">Your situation</th><th scope="col">Type</th></tr>
+          <tr><th scope="col">Your situation</th><th scope="col">Type in Claude Code</th></tr>
         </thead>
         <tbody>
-          <tr><td>A new project idea</td><td><code>/plan new</code></td></tr>
-          <tr><td>A feature that is not clear yet</td><td><code>/plan feature</code></td></tr>
-          <tr><td>A feature that is clear</td><td><code>/session feature</code></td></tr>
-          <tr><td>A big or unclear change: look first, then build</td><td><code>/session deep</code></td></tr>
-          <tr><td>Tidy up and maintain</td><td><code>/session housekeeping</code></td></tr>
+          <tr><td>A new project idea</td><td><code>/session-orchestrator:plan new</code></td></tr>
+          <tr><td>A feature that is not clear yet</td><td><code>/session-orchestrator:plan feature</code></td></tr>
+          <tr><td>A feature that is clear</td><td><code>/session-orchestrator:session feature</code></td></tr>
+          <tr><td>A big or unclear change: look first, then build</td><td><code>/session-orchestrator:session deep</code></td></tr>
+          <tr><td>Tidy up and maintain</td><td><code>/session-orchestrator:session housekeeping</code></td></tr>
         </tbody>
       </table>
-      <p class="small"><code>/plan new</code> runs without extra setup; with <code>plan-baseline-path</code> set it uses your baseline's templates. On Codex, put <code>$session-orchestrator:</code> in front of the command name. Every command, by situation: <a href="/commands">/commands</a>.</p>
+      <p class="small">In <a href="#codex">Codex</a>, replace the leading <code>/</code> with <code>$</code>. In <a href="#cursor">Cursor</a> and <a href="#pi">Pi</a>, omit <code>session-orchestrator:</code>.</p>
+      <p class="small">Planning a new project works without extra setup. Set <code>plan-baseline-path</code> to use your baseline's templates. <a href="/commands">See all commands by situation</a>.</p>
     </div>
   </section>
 
@@ -447,7 +453,7 @@
       <details class="technical-detail" id="before">
         <summary><h3>Before you start: requirements and the instruction file</h3></summary>
         <div>
-          <p>macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. The shell hooks and the optional MCP server need WSL or Git Bash. The plugin validator and some wave-scope snippets also need <code>jq</code>.</p>
+          <p>macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. Git for Windows provides the shell for hook scripts. Claude Code starts the local MCP server with Node. The default launcher in mcp/servers.json uses Bash. Install <code>jq</code> for the metrics example below or if your installed validator requests it.</p>
           <p>Your settings live in the project&rsquo;s instruction file: <code>CLAUDE.md</code> on Claude Code and Cursor, <code>AGENTS.md</code> on Codex CLI and Pi. The contents are the same.</p>
           <p>Each tool keeps its own session state (<code>STATE.md</code> in <code>.claude/</code>, <code>.codex/</code>, <code>.cursor/</code> or <code>.pi/</code>). Session records and lessons in <code>.orchestrator/metrics/</code> are shared, and so are the issues. Switching tools keeps your history.</p>
         </div>
@@ -470,8 +476,8 @@ enforcement: warn</pre>
             <button class="copy" type="button" data-copy="## Session Config&#10;&#10;test-command: npm test&#10;typecheck-command: npm run typecheck&#10;lint-command: npm run lint&#10;agents-per-wave: 6&#10;waves: 5&#10;persistence: true&#10;enforcement: warn">Copy</button>
           </div>
           <p>The heading must read <code>## Session Config</code> exactly. Pasting the block alone does not finish setup: bootstrap also writes <code>.orchestrator/bootstrap.lock</code>, so run bootstrap once.</p>
-          <p><code>enforcement</code> takes <code>strict</code> (edits outside the file list are blocked), <code>warn</code> (they are reported) or <code>off</code>. Every key: <a href="https://github.com/Kanevry/session-orchestrator/blob/main/docs/session-config-reference.md">configuration reference</a>.</p>
-          <p>Not sure a key does anything? Connect the <a href="/mcp">docs server</a> and ask your agent to check your block: its <code>check_session_config</code> tool names keys that have no effect, with the key you probably meant.</p>
+          <p>Set <code>enforcement</code> to <code>strict</code>, <code>warn</code> or <code>off</code>. See <a href="#tools">which mode each wave uses</a> and the <a href="https://github.com/Kanevry/session-orchestrator/blob/main/docs/session-config-reference.md">configuration reference</a>.</p>
+          <p>Unsure whether a key works? Try the <a href="/mcp">read-only docs server</a> with a fictional example such as <code>persistance: true</code>. Ask your agent to run <code>check_session_config</code> and suggest the correct spelling. This sends the example to the hosted server. Keep private settings and secrets local.</p>
         </div>
       </details>
 
@@ -486,7 +492,7 @@ enforcement: warn</pre>
             </thead>
             <tbody>
               <tr><td>Claude Code</td><td>blocked by a hook</td><td>blocked in <code>strict</code></td></tr>
-              <tr><td>Codex CLI</td><td>blocked by a hook (Codex honours the deny)</td><td>an instruction only</td></tr>
+              <tr><td>Codex CLI</td><td>blocked by a hook (Codex honours the deny)</td><td>blocked in <code>strict</code> for <code>apply_patch</code></td></tr>
               <tr><td>Cursor IDE</td><td>through a bridge</td><td>blocked in <code>strict</code></td></tr>
               <tr><td>Pi</td><td>through a bridge</td><td>blocked in <code>strict</code></td></tr>
             </tbody>
@@ -499,7 +505,7 @@ enforcement: warn</pre>
         <summary><h3>What to do when a command is blocked</h3></summary>
         <div>
           <p>Read the reason in the message first. Most blocks protect work you did not create.</p>
-          <p>If you really mean it, run the command yourself in your own terminal, or relax the guard from outside the agent&rsquo;s reach: start the session with <code>SO_HOOK_PROFILE=relaxed</code> (or set <code>hooks.profile: relaxed</code> in your host-local <code>owner.yaml</code>), which only warns on cases the guard can prove recoverable. <code>SO_DISABLED_HOOKS=pre-bash-destructive-guard</code> turns the guard off. The old <code>allow-destructive-ops: true</code> line in the Session Config is ignored, because the agent could write it itself.</p>
+          <p>An agent with write access can edit <code>owner.yaml</code>. The plugin limits the profiles that file can select and ignores attempts there to disable safety hooks. Review the <a href="https://github.com/Kanevry/session-orchestrator/blob/main/SECURITY.md#what-the-guards-are-and-are-not">guard settings</a> before changing them. The plugin ignores <code>allow-destructive-ops: true</code> in Session Config.</p>
           <p>If a legitimate edit is blocked by the file list, check the plan and the other agents&rsquo; files before you add the path. <code>enforcement: off</code> turns off the file-scope and blocked-command checks, not the destructive-command guard.</p>
         </div>
       </details>
@@ -507,6 +513,7 @@ enforcement: warn</pre>
       <details class="technical-detail" id="when-wrong">
         <summary><h3>When something goes wrong</h3></summary>
         <div>
+          <p><strong>Unsure what a command should do?</strong> Use the <a href="/mcp#tools">docs server</a> to search for the command and fetch one relevant section. Compare the docs version with your installed plugin. Leave logs, project paths and secrets out of the question.</p>
           <p><strong>A command fails right after installing on Claude Code.</strong> Check the dependencies once. In a terminal, run <code>claude plugin list --json</code>, take the <code>installPath</code> of the enabled <code>session-orchestrator@kanevry</code> entry, then:</p>
           <p class="cmd"><code>cd "/absolute/installPath/from/the/list" &amp;&amp; { [ -d node_modules/js-yaml ] &amp;&amp; echo "dependencies present" || npm install; }</code><button class="copy" type="button" data-copy="cd &quot;/absolute/installPath/from/the/list&quot; &amp;&amp; { [ -d node_modules/js-yaml ] &amp;&amp; echo &quot;dependencies present&quot; || npm install; }">Copy</button></p>
           <p>If it installed anything, restart Claude Code.</p>
@@ -541,12 +548,12 @@ enforcement: warn</pre>
   <section class="sec how-sec" id="how-it-works">
     <div class="wrap">
       <div class="section-heading"><div><p class="eyebrow">How it works</p><h2>Five steps.<br>You type three commands.</h2></div><p>One task from start to finish: “Add a CSV export to the dashboard.” The task is an example; the commands and the steps are the real ones.</p></div>
-      <p class="how-once"><span class="how-once-label">Once per repository, before the first session</span> Type <code>/bootstrap</code>. It sets up your repository; add <code>--fast --no-interview</code> to skip its questions. After that, each task needs only the three commands below. On Codex you pick every command as a skill: <code>$session-orchestrator:bootstrap</code>, <code>$session-orchestrator:session</code>, <code>$session-orchestrator:go</code>, <code>$session-orchestrator:close</code>.</p>
+      <p class="how-once"><span class="how-once-label">Once per repository, before the first session</span> In <a href="#first-session">Claude Code</a>, type <code>/session-orchestrator:bootstrap</code>. Add <code>--fast --no-interview</code> to skip the setup questions. After that, each task needs only the three commands below. In Codex, pick the skills <code>$session-orchestrator:bootstrap</code>, <code>$session-orchestrator:session</code>, <code>$session-orchestrator:go</code>, <code>$session-orchestrator:close</code>.</p>
       <div class="how-grid">
         <ol class="how-steps">
           <li class="how-step" id="step-read">
             <h3><span class="guide-step-title"><span class="how-n">1</span>Read</span></h3>
-            <p class="how-type"><span>You type</span><code>/session feature add a CSV export</code></p>
+            <p class="how-type"><span>Claude Code</span><code>/session-orchestrator:session feature add a CSV export</code></p>
             <p>It reads your code, open issues, recent commits and the last session, then recommends what to work on. <b>Nothing has changed yet.</b></p>
             <figure class="see-fig">
               <div class="see-label">What you see next</div>
@@ -566,12 +573,12 @@ enforcement: warn</pre>
               </div>
               <figcaption>Recreated from a real /session overview, shortened; repository and numbers made up.</figcaption>
             </figure>
-            <p>You pick an option or answer in your own words. Then it shows the plan. Nothing is built before you type <code>/go</code>.</p>
+            <p>You pick an option or answer in your own words. Then it shows the plan. Work starts only after you approve the plan.</p>
           </li>
           <li class="how-step" id="step-plan">
             <h3><span class="guide-step-title"><span class="how-n">2</span>Plan</span></h3>
-            <p class="how-type"><span>You type</span><code>/go</code></p>
-            <p>Correct the plan by writing in the chat, or say yes by typing <code>/go</code>. Every agent gets its own list of files, and overlaps are rejected before work starts.</p>
+            <p class="how-type"><span>Claude Code</span><code>/session-orchestrator:go</code></p>
+            <p>Ask for changes in chat or approve the plan with the command above. Every agent gets its own list of files, and overlaps are rejected before work starts.</p>
           </li>
           <li class="how-step" id="step-go">
             <h3><span class="guide-step-title"><span class="how-n">3</span>Go</span></h3>
@@ -585,8 +592,8 @@ enforcement: warn</pre>
           </li>
           <li class="how-step" id="step-close">
             <h3><span class="guide-step-title"><span class="how-n">5</span>Close</span></h3>
-            <p class="how-type"><span>You type</span><code>/close</code></p>
-            <p>It runs the full check, compares the result with the plan, commits the work and turns what is left into issues. The next <code>/session</code> starts here.</p>
+            <p class="how-type"><span>Claude Code</span><code>/session-orchestrator:close</code></p>
+            <p>It runs the full check, compares the result with the plan, commits the work and turns what is left into issues. The next session starts here.</p>
           </li>
         </ol>
 </div>
@@ -597,7 +604,7 @@ enforcement: warn</pre>
         </figure>
         <div class="keep-copy">
           <h3>Nothing gets lost.</h3>
-          <p>A crash, a closed laptop or a long weekend does not cost you the work. <code>STATE.md</code> records every finished round, so the next <code>/session</code> offers to resume. What <code>/close</code> could not finish is waiting as an issue on GitLab or GitHub.</p>
+          <p>A crash, a closed laptop or a long weekend does not cost you the work. <code>STATE.md</code> records every finished round, so you can resume in the next session. Unfinished work is waiting as an issue on GitLab or GitHub.</p>
         </div>
       </div>
 
@@ -675,19 +682,19 @@ enforcement: warn</pre>
         <caption class="sr">What works in which coding tool</caption>
         <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader"><span class="sr">What</span></th><th scope="col" role="columnheader">Claude Code</th><th scope="col" role="columnheader">Codex CLI</th><th scope="col" role="columnheader">Cursor IDE</th><th scope="col" role="columnheader">Pi</th></tr></thead>
         <tbody role="rowgroup">
-          <tr role="row"><th scope="row" role="rowheader">You type</th><td role="cell" data-what="You type" data-label="Claude Code"><code>/session</code></td><td role="cell" data-what="You type" data-label="Codex CLI"><code>$session-orchestrator:session</code></td><td role="cell" data-what="You type" data-label="Cursor IDE"><code>/session</code></td><td role="cell" data-what="You type" data-label="Pi"><code>/session</code></td></tr>
+          <tr role="row"><th scope="row" role="rowheader">You type</th><td role="cell" data-what="You type" data-label="Claude Code"><code>/session-orchestrator:session</code></td><td role="cell" data-what="You type" data-label="Codex CLI"><code>$session-orchestrator:session</code></td><td role="cell" data-what="You type" data-label="Cursor IDE"><code>/session</code></td><td role="cell" data-what="You type" data-label="Pi"><code>/session</code></td></tr>
           <tr role="row"><th scope="row" role="rowheader">Agents</th><td role="cell" data-what="Agents" data-label="Claude Code">side by side</td><td role="cell" data-what="Agents" data-label="Codex CLI">side by side</td><td role="cell" data-what="Agents" data-label="Cursor IDE">one after another</td><td role="cell" data-what="Agents" data-label="Pi">one after another</td></tr>
           <tr role="row"><th scope="row" role="rowheader">Dangerous commands</th><td role="cell" data-what="Dangerous commands" data-label="Claude Code" class="t-yes">blocked</td><td role="cell" data-what="Dangerous commands" data-label="Codex CLI" class="t-yes">blocked</td><td role="cell" data-what="Dangerous commands" data-label="Cursor IDE">blocked through a bridge</td><td role="cell" data-what="Dangerous commands" data-label="Pi">blocked through a bridge</td></tr>
-          <tr role="row"><th scope="row" role="rowheader">File list per agent</th><td role="cell" data-what="File list per agent" data-label="Claude Code" class="t-yes">blocks in strict mode</td><td role="cell" data-what="File list per agent" data-label="Codex CLI" class="t-part">an instruction only</td><td role="cell" data-what="File list per agent" data-label="Cursor IDE">blocks in strict mode</td><td role="cell" data-what="File list per agent" data-label="Pi">blocks in strict mode</td></tr>
+          <tr role="row"><th scope="row" role="rowheader">File list for the wave</th><td role="cell" data-what="File list for the wave" data-label="Claude Code" class="t-yes">blocks in strict mode</td><td role="cell" data-what="File list for the wave" data-label="Codex CLI" class="t-yes">blocks <code>apply_patch</code> edits in strict mode</td><td role="cell" data-what="File list for the wave" data-label="Cursor IDE">blocks in strict mode</td><td role="cell" data-what="File list for the wave" data-label="Pi">blocks in strict mode</td></tr>
           <tr role="row" class="t-same"><th scope="row" role="rowheader">Tests and checks</th><td role="cell" data-what="Tests and checks" data-label="Claude Code">yes</td><td role="cell" data-what="Tests and checks" data-label="Codex CLI">yes</td><td role="cell" data-what="Tests and checks" data-label="Cursor IDE">yes</td><td role="cell" data-what="Tests and checks" data-label="Pi">yes</td></tr>
           <tr role="row" class="t-same"><th scope="row" role="rowheader">Lessons and rules</th><td role="cell" data-what="Lessons and rules" data-label="Claude Code">yes</td><td role="cell" data-what="Lessons and rules" data-label="Codex CLI">yes</td><td role="cell" data-what="Lessons and rules" data-label="Cursor IDE">yes</td><td role="cell" data-what="Lessons and rules" data-label="Pi">yes</td></tr>
           <tr role="row"><th scope="row" role="rowheader">Lead Inbox pane</th><td role="cell" data-what="Lead Inbox pane" data-label="Claude Code" class="t-yes">yes, a mod in the <a href="/lead#start">lead npm package</a> (early access)</td><td role="cell" data-what="Lead Inbox pane" data-label="Codex CLI">sessions are led; the pane runs in Claude Code</td><td role="cell" data-what="Lead Inbox pane" data-label="Cursor IDE">not documented</td><td role="cell" data-what="Lead Inbox pane" data-label="Pi">not documented</td></tr>
         </tbody>
       </table>
-      <p class="tools-note"><b>Bridge:</b> on Cursor and Pi the guards run through a small adapter, for the commands those tools report. <b>Strict mode:</b> set <code>enforcement: strict</code> in your Session Config; with the default <code>warn</code>, an edit outside the file list is reported, not blocked.</p>
+      <p class="tools-note">Cursor and Pi use a bridge for commands they report. For supported edits outside the file list, <code>strict</code> blocks, <code>warn</code> reports the edit and <code>off</code> skips the scope check. Without a separate worktree, the planner changes <code>warn</code> to <code>strict</code> for that wave.</p>
       <div class="reco-box">
         <p class="eyebrow">My recommendation</p>
-        <p><b>Want every guard to block, and the lead Inbox?</b> Use Claude Code. <b>Prefer Codex?</b> You get the same commands as skills, agents side by side and the command guard. Only the file list per agent is an instruction, not a block, because Codex edits files through <code>apply_patch</code>. <b>Cursor or Pi?</b> Everything works, one agent after another.</p>
+        <p><b>Want the lead Inbox?</b> Use Claude Code. <b>Prefer Codex?</b> You get the same commands as skills and agents side by side. Approve the hooks to check Bash commands and <code>apply_patch</code> edits. <b>Cursor or Pi?</b> Everything works, one agent after another.</p>
         <a href="/guide">Install guide for each tool<svg class="icon-link" aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 15 15 5M5 5h10v10"/></svg></a>
       </div>
     </div>
@@ -695,7 +702,7 @@ enforcement: warn</pre>
 
   <section class="sec story-sec" id="story"><div class="wrap story-grid"><div><p class="eyebrow">Made by Bernhard Götzendorfer</p><h2>It started with<br>a Notion page.</h2></div><div class="story-copy"><p>I kept 20–30 prompts there for different projects. Before each session I would find the right row, copy it, and explain how I wanted to work all over again.</p><p>That routine gradually became Plan, Go, Close. I now use it on my Mac M4 and the M5 at the office. Session Orchestrator is the tool that grew out of it.</p></div></div></section>
 
-  <section class="sec technical-sec" id="under-the-hood"><div class="wrap"><div class="section-heading"><div><p class="eyebrow">Under the hood</p><h2>What is enforced,<br>and where it stops.</h2></div><p>See which checks run, what they cover and where their limits are. With the source files to inspect.</p></div><p class="measured-line"><span class="n"><span class="num" data-metric="sessions">344</span></span><span>sessions have built Session Orchestrator with itself so far, counted from the maintainer&rsquo;s session log (development activity, not users). Counted on <span class="num" data-metric="counted-at">2026-12-16</span>. <a href="/_census.json">See the receipt</a> or <a href="#measured">all numbers</a>.</span></p><details class="technical-detail" id="enforced"><summary>Checks and their source files</summary><div class="detail-body">
+  <section class="sec technical-sec" id="under-the-hood"><div class="wrap"><div class="section-heading"><div><p class="eyebrow">Under the hood</p><h2>What is enforced,<br>and where it stops.</h2></div><p>See which checks run, what they cover and where their limits are. With the source files to inspect.</p></div><p class="measured-line"><span class="n"><span class="num" data-metric="sessions">346</span></span><span>sessions have built Session Orchestrator with itself so far, counted from the maintainer&rsquo;s session log (development activity, not users). Counted on <span class="num" data-metric="counted-at">2026-12-21</span>. <a href="/_census.json">See the receipt</a> or <a href="#measured">all numbers</a>.</span></p><details class="technical-detail" id="enforced"><summary>Checks and their source files</summary><div class="detail-body">
       <div class="grid-12">
         <div class="col-4">
           <p class="lede">Some protections run in code; others are instructions the agent must follow. Their strength depends on the tool and configuration.</p>
@@ -712,8 +719,8 @@ enforcement: warn</pre>
             <td data-label="Source"><code>scripts/validate-wave-scope.mjs --assert-disjoint</code></td>
           </tr>
           <tr>
-            <td data-label="Claim">With an active scope hook on Claude Code, Cursor or Pi, strict blocks supported out-of-scope edits, warn reports them, and off disables the check. Codex has no scope enforcement.</td>
-            <td data-label="Source"><code>hooks/enforce-scope.mjs</code></td>
+            <td data-label="Claim">An active scope hook checks supported edits against the wave&rsquo;s file list. In Codex it handles <code>apply_patch</code>. Outside the list, strict blocks the edit, warn reports it and off skips the check.</td>
+            <td data-label="Source"><code>hooks/enforce-scope.mjs</code>, <code>hooks/codex-apply-patch-guard.mjs</code></td>
           </tr>
           <tr>
             <td data-label="Claim">With the destructive-command hook active, Claude Code and Codex apply 14 blocking rules and 4 warning rules. Cursor and Pi use bridges.</td>
@@ -737,7 +744,7 @@ enforcement: warn</pre>
         <li>Independent and community-maintained. <b>Not affiliated with or endorsed by Anthropic, OpenAI, or Cursor.</b></li>
         <li>Shipped as-is, maintained by one person, with no service level agreement.</li>
         <li>Local by default, without its own account. Optional telemetry is off until you consent. Two background connections are on by default, the npm update check (<code>SO_DISABLE_UPDATE_CHECK=1</code>) and the security check (Node release index, CISA KEV, lockfile package names and versions to OSV; <code>SO_SECURITY_PULSE_REFRESH=off</code>); both can be switched off.</li>
-        <li>macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. Shell hooks and the optional MCP server need WSL or Git Bash.</li>
+        <li>macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. Git for Windows provides the shell for hook scripts. Claude Code starts the local MCP server with Node. The default launcher in mcp/servers.json uses Bash.</li>
         <li>Hook-level enforcement is not the same on every harness. The list below is the current state, not a roadmap. The configured quality checks run on all four tools.</li>
       </ul>
 
@@ -747,25 +754,25 @@ enforcement: warn</pre>
           <tr><th scope="row">Claude Code</th><td>direct guard hooks; scope blocking requires strict mode</td></tr>
           <tr><th scope="row">Cursor IDE</th><td>bridge for supported tool and shell calls; scope blocking requires strict mode. Post-edit checks cannot prevent a write</td></tr>
           <tr><th scope="row">Pi</th><td>tool-call bridge for supported calls; scope blocking requires strict mode</td></tr>
-          <tr><th scope="row">Codex CLI</th><td>destructive-command guard runs as a Bash hook and blocks; file-scope rules are instructions only, because edits go through <code>apply_patch</code></td></tr>
+          <tr><th scope="row">Codex CLI</th><td>approved hooks check Bash commands and compare <code>apply_patch</code> edits with the active wave&rsquo;s file list</td></tr>
         </tbody>
       </table>
     </div></details><details class="technical-detail" id="measured"><summary>Repository numbers and their receipt</summary><div class="detail-body">
 
       <div class="cards">
-        <div class="card"><p class="n">v<span class="num" data-metric="version">5.24.0</span></p><p class="l">current release</p></div>
-        <div class="card"><p class="n"><span class="num" data-metric="skills">55</span></p><p class="l">skills</p></div>
-        <div class="card"><p class="n"><span class="num" data-metric="commands">34</span></p><p class="l">slash commands</p></div>
+        <div class="card"><p class="n">v<span class="num" data-metric="version">5.25.0</span></p><p class="l">current release</p></div>
+        <div class="card"><p class="n"><span class="num" data-metric="skills">57</span></p><p class="l">skills</p></div>
+        <div class="card"><p class="n"><span class="num" data-metric="commands">36</span></p><p class="l">slash commands</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="agents">14</span></p><p class="l">typed sub-agents</p></div>
-        <div class="card"><p class="n"><span class="num" data-metric="hooks">33</span></p><p class="l">hook files</p></div>
-        <div class="card"><p class="n"><span class="num" data-metric="tests">953</span></p><p class="l">test files</p></div>
-        <div class="card"><p class="n"><span class="num" data-metric="sessions">344</span></p><p class="l">session records in this repo</p></div>
+        <div class="card"><p class="n"><span class="num" data-metric="hooks">34</span></p><p class="l">hook files</p></div>
+        <div class="card"><p class="n"><span class="num" data-metric="tests">972</span></p><p class="l">test files</p></div>
+        <div class="card"><p class="n"><span class="num" data-metric="sessions">346</span></p><p class="l">session records in this repo</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="learnings">47</span></p><p class="l">learnings in this repo</p></div>
-        <div class="card"><p class="n"><span class="num" data-metric="npm-downloads-30d">2940</span></p><p class="l">npm downloads, last 30 days</p></div>
+        <div class="card"><p class="n"><span class="num" data-metric="npm-downloads-30d">2889</span></p><p class="l">npm downloads, last 30 days</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="github-stars">54</span></p><p class="l">GitHub stars</p></div>
       </div>
 
-      <p class="small muted">Counted on <span class="num" data-metric="counted-at">2026-12-16</span> at commit <span class="num" data-metric="counted-sha">c62b509f</span>. Repository records describe development activity, not active users. The session count includes only sessions that actually ran, not every line in the session log, so it is lower than on older versions of this page. npm downloads include automated requests. <a href="/_census.json">See the count receipt</a>.</p>
+      <p class="small muted">Counted on <span class="num" data-metric="counted-at">2026-12-21</span> in the working tree at <span class="num" data-metric="counted-sha">8d32906b3</span>. Session and learning counts use the latest snapshot from a checkout with local logs. Downloads and stars use the last online measurement. Repository records describe development activity, not active users. The session count includes only sessions that actually ran, not every line in the session log, so it is lower than on older versions of this page. npm downloads include automated requests. <a href="/_census.json">See the count receipt</a>.</p>
     </div></details></div></section>
 
   <section class="sec" id="faq">
@@ -783,7 +790,7 @@ enforcement: warn</pre>
         </details>
         <details class="faq-item">
           <summary>Which tools does it work with?</summary>
-          <p>Claude Code runs the guard hooks directly. Cursor and Pi use bridges with documented limits. Codex CLI offers selectable workflow skills and runs the destructive-command guard as a Bash hook that blocks; its file-scope rules are instructions only, because Codex edits files through apply_patch, which the scope guard does not read. Parallel agents are available on Claude Code and Codex; Cursor and Pi run tasks sequentially.</p>
+          <p>Claude Code runs the guard hooks directly. Cursor and Pi use bridges with documented limits. Codex CLI offers the workflow as skills. Once approved, its hooks check Bash commands and compare apply_patch edits with the active wave's file list. Parallel agents are available on Claude Code and Codex; Cursor and Pi run tasks sequentially.</p>
         </details>
         <details class="faq-item">
           <summary>Can a team use it?</summary>
@@ -807,7 +814,7 @@ enforcement: warn</pre>
         </details>
         <details class="faq-item">
           <summary>Does it work on Windows?</summary>
-          <p>macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. The Node core uses portable paths, but the shell-based hooks and optional MCP server need WSL or Git Bash.</p>
+          <p>macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. Git for Windows provides the shell for hook scripts. Claude Code starts the local MCP server with Node. The default launcher in mcp/servers.json uses Bash.</p>
         </details>
         <details class="faq-item">
           <summary>What does it cost?</summary>
@@ -815,7 +822,7 @@ enforcement: warn</pre>
         </details>
         <details class="faq-item">
           <summary>Can it break my project?</summary>
-          <p>It can still make mistakes. On Claude Code and Codex, an active destructive-command hook applies 14 blocking rules and 4 warning rules. Cursor and Pi use bridges with documented limits. Codex does not enforce the file-scope guard. For supported edits with an active scope hook, strict blocks violations, warn reports them, and off disables the check. Review changes and keep backups; the checks do not guarantee correct code.</p>
+          <p>It can still make mistakes. On Claude Code and Codex, an active destructive-command hook applies 14 blocking rules and 4 warning rules. Cursor and Pi use bridges with documented limits. In Codex, the approved scope hook checks apply_patch edits against the active file list. For supported edits outside that list, strict blocks the edit, warn reports it and off skips this check. Review changes and keep backups; the checks do not guarantee correct code.</p>
         </details>
         <details class="faq-item">
           <summary>Who maintains it?</summary>

@@ -37,9 +37,11 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, posix, relative, sep } from 'node:path';
 
+import { resolveCliConfigPath } from './common.mjs';
 import { _coerceString } from './config/coercers.mjs';
-import { _extractConfigSection, _parseKV } from './config/section-extractor.mjs';
+import { _extractConfigSection, _parseKV, GATE_COMMAND_KEYS as COMMAND_KEYS } from './config/section-extractor.mjs';
 import { execFileSync } from './native-command.mjs';
+import { detectPlatform, resolveConfigFile } from './platform.mjs';
 import { loadCommandsFromSessionConfigDetailed } from './quality-gate.mjs';
 
 /**
@@ -64,8 +66,10 @@ export const RECENT_CHANGE_DAYS = 7;
  */
 const GIT_TIMEOUT_MS = 1500;
 
-/** The three keys this banner watches, Session Config spelling. */
-const COMMAND_KEYS = ['test-command', 'lint-command', 'typecheck-command'];
+// git log -G uses POSIX ERE. Match all three column-zero spellings
+// (`key: value`, `- key: value`, `- **key:** value`), excluding children (#2515).
+const COMMAND_NAME = `(${COMMAND_KEYS.join('|')})`;
+const COMMAND_LINE = `^((-[[:space:]]+)?${COMMAND_NAME}:[[:space:]]|-[[:space:]]+[*][*][[:space:]]*${COMMAND_NAME}[[:space:]]*:[*][*])`;
 
 /** Lockfile → package manager, in precedence order. */
 const LOCKFILES = [
@@ -107,21 +111,6 @@ function degradedBanner(reason) {
 }
 
 /**
- * Resolve the config file name the way `scripts/parse-config.mjs` does
- * (`SO_CONFIG_FILE` → `CLAUDE.md` → `AGENTS.md`), at `repoRoot` only.
- *
- * @param {string} repoRoot
- * @returns {string|null} file name relative to `repoRoot`, or null.
- */
-function resolveConfigFileName(repoRoot) {
-  const soConfigFile = (process.env.SO_CONFIG_FILE || '').trim();
-  if (soConfigFile && existsSync(join(repoRoot, soConfigFile))) return soConfigFile;
-  if (existsSync(join(repoRoot, 'CLAUDE.md'))) return 'CLAUDE.md';
-  if (existsSync(join(repoRoot, 'AGENTS.md'))) return 'AGENTS.md';
-  return null;
-}
-
-/**
  * The repo-relative path git must look at for the config file: the file the
  * loader reads, with symlinks resolved (e.g. a tracked `CLAUDE.md -> AGENTS.md`,
  * where `HEAD:CLAUDE.md` is the link text, not the config).
@@ -131,12 +120,12 @@ function resolveConfigFileName(repoRoot) {
  * caller passing a sub-directory root.
  *
  * @param {string} repoRoot
- * @param {string} fileName
+ * @param {string} configPath
  * @returns {string|null} POSIX-style repo-relative path, or null when the
  *   target lies outside the repo.
  */
-function resolveGitPath(repoRoot, fileName) {
-  const rel = relative(realpathSync(repoRoot), realpathSync(join(repoRoot, fileName)));
+function resolveGitPath(repoRoot, configPath) {
+  const rel = relative(realpathSync(repoRoot), realpathSync(configPath));
   if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
   return rel.split(sep).join('/');
 }
@@ -272,8 +261,16 @@ export async function checkQgCommandDrift(opts = {}) {
   const repoRoot = opts.repoRoot ?? process.cwd();
   const now = opts.now instanceof Date ? opts.now : new Date();
 
-  const fileName = resolveConfigFileName(repoRoot);
-  if (!fileName) return null; // No Session Config: nothing that could change.
+  // Compare the file the gate's CLI actually selects, including its override.
+  const configPath = resolveCliConfigPath(repoRoot, resolveConfigFile(detectPlatform(repoRoot)));
+  if (!configPath) return null;
+  let gitPath;
+  try {
+    gitPath = resolveGitPath(repoRoot, configPath);
+  } catch {
+    return degradedBanner('config-unreadable');
+  }
+  if (gitPath === null) return degradedBanner('config-outside-repo');
 
   // A config `parse-config.mjs` rejects makes the gate fall back to its
   // defaults; report that failed read (#1031) before measuring any change.
@@ -289,15 +286,11 @@ export async function checkQgCommandDrift(opts = {}) {
   }
 
   let working;
-  let gitPath;
   try {
-    working = readCommands(readFileSync(join(repoRoot, fileName), 'utf8'));
-    gitPath = resolveGitPath(repoRoot, fileName);
+    working = readCommands(readFileSync(configPath, 'utf8'));
   } catch {
     return degradedBanner('config-unreadable');
   }
-  // A config linked to outside the repo has no HEAD version to compare with.
-  if (gitPath === null) return degradedBanner('config-outside-repo');
 
   const since = new Date(now.getTime() - RECENT_CHANGE_DAYS * 86_400_000).toISOString();
   const show = git(['show', `HEAD:${gitPath}`], repoRoot);
@@ -310,11 +303,8 @@ export async function checkQgCommandDrift(opts = {}) {
         '1',
         `--since=${since}`,
         '--format=%h%x09%cs',
-        // NAMED CEILING (BV-004): matches the plain `key: value` form only, not
-        // the `- **key:** value` form `_parseKV` also accepts. REVISIT TRIGGER:
-        // a fleet repo writing its commands in the bold-list form.
         '-G',
-        '^(test|lint|typecheck)-command:',
+        COMMAND_LINE,
         '--',
         gitPath,
       ],

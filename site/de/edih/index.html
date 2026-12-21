@@ -41,7 +41,7 @@
 <link rel="preload" as="font" type="font/woff2" href="/fonts/space-grotesk-latin.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/source-sans-3-var.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/ibm-plex-mono-400.woff2" crossorigin>
-<link rel="stylesheet" href="/assets/site.css?v=20261214">
+<link rel="stylesheet" href="/assets/site.css?v=20261220-3">
 </head>
 <body>
 <a class="skip" href="#main">Zum Inhalt</a>
@@ -60,7 +60,7 @@
       <h1 class="h-display">Eine erste Coding-Sitzung mit Prüfungen an einem Nachmittag.</h1>
       <p class="lede">Session Orchestrator ist ein freies Werkzeug für Softwareteams, die mit KI-Coding-Agenten arbeiten. Sie stimmen einen Plan ab, prüfen die Änderungen mit den eigenen Projektbefehlen und halten die Übergabe schriftlich fest.</p>
       <p><strong>0 EUR.</strong> Das Werkzeug steht unter MIT-Lizenz. Session Orchestrator läuft lokal in Ihrem Git-Repository ohne eigenes Konto oder eigenen Server. Das Modell kommt vom Coding-Agenten. Dessen Anbieter kann eigene Kosten verrechnen.</p>
-      <p>Standardmäßig fragt das Plugin bei der npm-Registry nach Updates. Die Sicherheitsprüfung ruft die Versionsliste von Node.js und den CISA-KEV-Feed ab. Sie filtert private Pakete heraus, bevor sie Paketnamen und Versionen aus Ihrer Lockdatei an OSV sendet. Bei GitHub-Remotes fragt sie außerdem über <code>gh</code> private Schwachstellenmeldungen ab. Mit <code>SO_DISABLE_UPDATE_CHECK=1</code> schalten Sie die Update-Prüfung ab, mit <code>SO_SECURITY_PULSE_REFRESH=off</code> die Sicherheitsprüfung. <code>DO_NOT_TRACK=1</code> oder <code>CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1</code> schalten beide Prüfungen ab. Telemetrie ist nur mit Zustimmung aktiv. Siehe <a href="/guide#faq" hreflang="en">Netzwerkverbindungen in der Anleitung (Englisch)</a>.</p>
+      <p>Standardmäßig fragt das Plugin bei der npm-Registry nach Updates. Die Sicherheitsprüfung ruft die Versionsliste von Node.js und den CISA-KEV-Feed ab. Sie filtert private Pakete heraus, bevor sie Paketnamen und Versionen aus Ihrer Lockdatei an OSV sendet. Bei GitHub-Remotes fragt sie außerdem über <code>gh</code> private Meldungen zu Schwachstellen ab. Mit <code>SO_DISABLE_UPDATE_CHECK=1</code> schalten Sie die Update-Prüfung ab, mit <code>SO_SECURITY_PULSE_REFRESH=off</code> die Sicherheitsprüfung. <code>DO_NOT_TRACK=1</code> oder <code>CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1</code> schalten beide Prüfungen ab. Telemetrie ist nur mit Zustimmung aktiv. Siehe <a href="/guide#faq" hreflang="en">Netzwerkverbindungen in der Anleitung (Englisch)</a>.</p>
       <a class="btn btn-primary" href="#install">Jetzt ausprobieren</a>
     </div>
   </section>
@@ -70,9 +70,9 @@
       <h2 id="install-h">Von der Installation bis zur Übergabe</h2>
       <p>EDIH-Beratung und Entwicklung probieren den Ablauf gemeinsam aus. Sie brauchen Node.js 24 oder neuer, ein Git-Repository mit funktionierenden Prüfungen und eine kleine Änderung, die sich am selben Nachmittag begutachten lässt.</p>
       <ol>
-        <li>Installieren Sie Session Orchestrator in Claude Code zuerst mit <code>/plugin marketplace add Kanevry/session-orchestrator</code> und dann mit <code>/plugin install session-orchestrator@kanevry</code>. Für Codex CLI, Cursor oder Pi folgen Sie der <a href="https://github.com/Kanevry/session-orchestrator/blob/main/docs/install.md" hreflang="en">Installationsanleitung (Englisch)</a> für Ihren Coding-Agenten.</li>
-        <li>Öffnen Sie das Projekt im Coding-Agenten und richten Sie die Session Config mit <code>/bootstrap</code> ein. Tragen Sie unter <code>test-command</code>, <code>typecheck-command</code> und <code>lint-command</code> Ihre eigenen Prüfbefehle ein. In einem npm-Projekt können das <code>npm test</code>, <code>npm run typecheck</code> und <code>npm run lint</code> sein.</li>
-        <li>Starten Sie mit <code>/session feature</code> und stimmen Sie den Plan ab. Starten Sie die erste Runde mit <code>/go</code> und prüfen Sie die Ergebnisse. Schließen Sie mit <code>/close</code> ab und lesen Sie gemeinsam die Übergabe. Die <a href="/guide" hreflang="en">Anleitung (Englisch)</a> zeigt die Aufrufe für die einzelnen Coding-Agenten.</li>
+        <li>Installieren Sie Session Orchestrator in Claude Code zuerst mit <code>/plugin marketplace add Kanevry/<wbr>session-orchestrator</code> und dann mit <code>/plugin install session-orchestrator<wbr>@kanevry</code>. Für Codex CLI, Cursor oder Pi folgen Sie der <a href="https://github.com/Kanevry/session-orchestrator/blob/main/docs/install.md" hreflang="en">Anleitung zur Installation (Englisch)</a> für Ihren Coding-Agenten.</li>
+        <li>Öffnen Sie das Projekt in einer neuen Claude-Code-Sitzung. Richten Sie die Session Config mit <code>/session-orchestrator:<wbr>bootstrap</code> ein. Tragen Sie unter <code>test-command</code>, <code>typecheck-command</code> und <code>lint-command</code> Ihre eigenen Prüfbefehle ein. In einem npm-Projekt können das <code>npm test</code>, <code>npm run typecheck</code> und <code>npm run lint</code> sein.</li>
+        <li>Starten Sie mit <code>/session-orchestrator:<wbr>session feature</code> und stimmen Sie den Plan ab. Führen Sie die erste Runde mit <code>/session-orchestrator:<wbr>go</code> aus und prüfen Sie die Ergebnisse. Schließen Sie mit <code>/session-orchestrator:<wbr>close</code> ab und lesen Sie gemeinsam die Übergabe. Die <a href="/guide" hreflang="en">Anleitung (Englisch)</a> zeigt die Aufrufe für die einzelnen Coding-Agenten.</li>
       </ol>
     </div>
   </section>
@@ -93,7 +93,7 @@
     </div>
   </section>
 </main>
-<footer class="foot"><div class="wrap"><div class="footer-main"><a class="brand" href="/de">session-orchestrator</a></div><div class="footer-links"><nav aria-label="Weitere Links"><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a><a href="https://www.npmjs.com/package/session-orchestrator">npm</a><a href="/guide" hreflang="en">Anleitung (Englisch)</a><a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a><a href="/trust" hreflang="en">Sicherheit (Englisch)</a><a href="/terms" hreflang="en">Nutzungsbedingungen (Englisch)</a></nav></div></div></footer>
+<footer class="foot"><div class="wrap"><div class="footer-main"><a class="brand" href="/de"><span>session-<wbr>orchestrator</span></a></div><div class="footer-links"><nav aria-label="Weitere Links"><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a><a href="https://www.npmjs.com/package/session-orchestrator">npm</a><a href="/guide" hreflang="en">Anleitung (Englisch)</a><a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a><a href="/trust" hreflang="en">Sicherheit (Englisch)</a><a href="/terms" hreflang="en">Nutzungsbedingungen (Englisch)</a></nav></div></div></footer>
 <script src="/_vercel/insights/script.js" defer></script>
 <script src="/assets/ui.js?v=20261118" defer></script>
 </body>

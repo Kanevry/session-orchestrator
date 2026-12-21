@@ -86,7 +86,7 @@ Discovery requires the Claude harness agent-directory shape and reciprocal Git w
 
 The post-Bash hook reads control state from the coordinator but observes Git changes in the agent checkout. Its saved observations are keyed by both roots and the manifest path, preventing one agent's snapshot from hiding another's changes.
 
-These guarantees require the named hooks to run. On Codex only the Bash half runs: `enforce-commands.mjs` and `post-bash-write-verify.mjs` are wired in `hooks/hooks-codex.json` and read `.codex/wave-scope.json` (deny honoured, measured 2026-10-20 on codex-cli 0.160.1, #1691). The Edit/Write guards are not wired, because `apply_patch` is not mapped to the Edit/Write matchers. Codex sessions still require explicit scope manifests, disjoint assignments and diff verification; there is no native pre-tool enforcement for file edits. The environment-only commit guard and dispatch-ledger retention are separate mechanisms.
+These guarantees require the named hooks to run. On Codex, `enforce-commands.mjs` and `post-bash-write-verify.mjs` are wired in `hooks/hooks-codex.json` and read `.codex/wave-scope.json` (deny honoured, measured 2026-10-20 on codex-cli 0.160.1, #1691). The [Codex adapter](codex-setup.md#which-pretooluse-guards-run-on-codex--the-reason-corrected) runs `enforce-scope.mjs` for files touched by `apply_patch` and supported Bash heredocs. With the hook active, `strict` blocks edits outside the wave's allowed paths. Keep checking that assignments are disjoint and review the diff. Other writes can bypass the adapter. The environment-only commit guard and dispatch-ledger retention are separate mechanisms.
 
 ## 3. The collision algorithm
 
@@ -271,4 +271,4 @@ The coordinator's OWN direct edits go in a `coordinator.json` under (a) **and mu
 - `.claude/rules/parallel-sessions.md` § Decision Tree (why a file in two declared scopes is never a benign sibling signal), § PSA-006 (measurement discipline).
 - `hooks/enforce-scope.mjs` — the write-time gate, fail-**closed**; the deliberate inversion of this hook's posture. Its Gate 3b is the reader of the § 2.3 session binding; `scripts/lib/session-identity/own-session.mjs` holds the identity half.
 - `skills/_shared/state-ownership.md` § `wave-scope.json` Session Binding — the same contract from the ownership side (which shared working-copy artefact belongs to which session).
-- [`docs/adr/0011-guard-degradation-semantics.md`](adr/0011-guard-degradation-semantics.md) — the exit-0 hook protocol (#906) and why a truncated stdout envelope reads as no-decision, i.e. as ALLOW.
+- [`docs/adr/0011-guard-degradation-semantics.md`](https://github.com/Kanevry/session-orchestrator/blob/main/docs/adr/0011-guard-degradation-semantics.md) — the exit-0 hook protocol (#906) and why a truncated stdout envelope reads as no-decision, i.e. as ALLOW.

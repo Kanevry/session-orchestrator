@@ -157,7 +157,9 @@ export const SAFETY_HOOKS = Object.freeze([
   'pre-edit-sessions-ledger-guard',
   'config-protection',
   'pre-task-scope-disjoint',
-  'pre-bash-staging-fence',
+  // Not 'pre-bash-staging-fence': since #2480 it only records work trees for
+  // scope drift and commit attribution and blocks nothing, so owner.yaml may
+  // switch it off like any reporting hook (#2481).
   // Codex route to enforce-scope / config-protection / the ledger guard (#1913):
   // disabling it would disarm all three there.
   'codex-apply-patch-guard',

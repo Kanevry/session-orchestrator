@@ -64,12 +64,26 @@
       if (!tabs.length || panes.some((p) => !p)) return;
       list.setAttribute('role', 'tablist');
       list.setAttribute('aria-orientation', 'vertical');
+      // Keep the command reference and language links on the chosen tool.
+      const commands = document.querySelectorAll('a[href="/commands"], a[href="/de/commands"]');
+      const languages = document.querySelectorAll('.lang a[lang], .menu-de[lang]');
+      let query = '';
+      const updateLinks = () => {
+        commands.forEach((link) => { link.search = query; });
+        languages.forEach((link) => {
+          link.search = query;
+          link.hash = window.location.hash === '#install' ? '#install' : '';
+        });
+      };
+      window.addEventListener('hashchange', updateLinks);
       const select = (i, focus) => {
         tabs.forEach((t, j) => {
           t.setAttribute('aria-selected', String(i === j));
           t.tabIndex = i === j ? 0 : -1;
           panes[j].hidden = i !== j;
         });
+        query = i === 0 ? '' : '?tool=' + tabs[i].id.slice(2);
+        updateLinks();
         if (focus) tabs[i].focus();
       };
       tabs.forEach((t, i) => {
@@ -87,14 +101,14 @@
           select(j, true);
         });
       });
-      select(0, false);
+      const requested = new URLSearchParams(window.location.search).get('tool');
+      select(Math.max(0, tabs.findIndex((tab) => tab.id === 't-' + requested)), false);
     });
 
     const status = document.getElementById('copy-live') || document.createElement('span');
     status.className = 'sr';
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
-    document.body.appendChild(status);
 
     document.querySelectorAll('button.copy[data-copy]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -117,6 +131,9 @@
           });
       });
     });
+
+    // site.css reveals copy buttons when this is a direct child of body.
+    document.body.appendChild(status);
 
     function revealTarget(hash = window.location.hash) {
       const id = hash.slice(1);

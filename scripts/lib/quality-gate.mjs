@@ -497,9 +497,9 @@ function listWorkingTreeChangedFiles(repoRoot) {
  * The union is the whole point (#1058). The committed half alone answered a
  * question nobody asks: wave agents never commit — `.claude/rules/parallel-sessions.md`
  * § PSA-007 forbids every git-write operation to a dispatched subagent, and the
- * auto-commit that would have closed the gap does not exist (`skills/wave-executor/wave-loop.md`
- * marks it "not yet implemented as of v3.10.0"; `scripts/lib/auto-commit.mjs` is
- * absent, verified 2026-08-23). So at the moment {@link detectSharedLibTouch}
+ * auto-commit that would have closed the gap was never built (the no-op key
+ * `auto-commit-per-wave` was removed on 2026-12-16, #1219; `scripts/lib/auto-commit.mjs`
+ * does not exist). So at the moment {@link detectSharedLibTouch}
  * runs, every file the wave produced is UNCOMMITTED, and a committed-only diff
  * reports the previous coordinator commit's files or nothing at all. The FL-3
  * auto-promotion to the Full Gate could therefore never fire on the wave's own

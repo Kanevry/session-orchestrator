@@ -64,6 +64,13 @@ For each configured `extra-sources` entry `{path, kind, learning-type}`:
 
 For each of the 9 built-in analyzer learning types, apply these heuristics.
 
+**Session evidence (#2437).** Keep the Step 3.1 ledger path as `sessionsPath`. For each mechanical
+finding, collect `supportingSessionIds` from the exact records that demonstrate that pattern.
+For example, include a session with the matching stagnation pair once, even if it recurred in
+several waves. Exclude unrelated records in the sample, ambiguous time windows, and aggregate
+counts without attributable sessions. Use `[]` when no session can be identified. Neither the
+operator's approval nor the current analysis run provides evidence on its own.
+
 **Population rule (every analyzer, #1321):** work only on the real sessions from Step 3.1. Every learning candidate's `evidence` states the population it was drawn from as `n=<records or waves used>`. Below `n=5`, emit `evolve: WARN <type> n=<k> below min 5` instead of a learning candidate.
 
 #### 1. fragile-file (type: `fragile-file`)
@@ -79,7 +86,7 @@ For each of the 9 built-in analyzer learning types, apply these heuristics.
 #### 2. effective-sizing (type: `effective-sizing`)
 
 - Compare `total_agents` and `total_waves` across session types
-- Calculate average agents per wave for each session type. Read a wave's agent count with `waveAgentCount(wave)` (`scripts/lib/session-schema/filters.mjs`) — older records use other keys: `agent_count`, else `agents` when it is a number, else the length of `agents` when it is an array (of descriptions), else `agents_dispatched`, else `agent_count_started` / `agents_started`; no key → unmeasured, skip the wave. A record with `total_waves: 0` contributes no per-wave ratio — skip it rather than divide by zero. Exclude coordinator-direct waves from the ratio with `isCoordinatorDirectWave(wave)`: `coordinator_direct: true` OR a measured count of 0 without the flag (#1652 — 222 of 238 0-agent waves in this ledger carry no flag, measured 2026-10-17; excluding only flagged waves lowered the average from 3.92 to 2.96). When a candidate reports per-role numbers, group roles by `normalizeWaveRole(role)` (case- and separator-insensitive: `Finalization`/`finalization`, `Express-Path`/`Express Path` are one role). In particular, a record whose waves are all coordinator-direct `Housekeeping` waves (predicate `isCoordinatorDirectHousekeeping` in `scripts/lib/session-schema/filters.mjs`, the session-end writer shape since #1321) contributes no per-wave ratio, same as `total_waves: 0`. Counting it would log a false 0.0 agents-per-wave observation.
+- Calculate average agents per wave for each session type. Read a wave's agent count with `waveAgentCount(wave)` (`scripts/lib/session-schema/filters.mjs`) — older records use other keys: `agent_count`, else `agents` when it is a number, else the length of `agents` when it is an array (of descriptions), else `agents_dispatched` / `dispatched`, else `agent_count_started` / `agents_started`; no key → unmeasured, skip the wave. A record with `total_waves: 0` contributes no per-wave ratio — skip it rather than divide by zero. Exclude coordinator-direct waves from the ratio with `isCoordinatorDirectWave(wave)`: `coordinator_direct: true` OR a measured count of 0 without the flag (#1652 — 222 of 238 0-agent waves in this ledger carry no flag, measured 2026-10-17; excluding only flagged waves lowered the average from 3.92 to 2.96). When a candidate reports per-role numbers, group roles by `normalizeWaveRole(role)` (case- and separator-insensitive: `Finalization`/`finalization`, `Express-Path`/`Express Path` are one role). In particular, a record whose waves are all coordinator-direct `Housekeeping` waves (predicate `isCoordinatorDirectHousekeeping` in `scripts/lib/session-schema/filters.mjs`, the session-end writer shape since #1321) contributes no per-wave ratio, same as `total_waves: 0`. Counting it would log a false 0.0 agents-per-wave observation.
 - **Group by `(session_type, session_profile)` (#1247), never by `session_type` alone.** `ultradeep` is a PROFILE over `session_type: deep` (7 waves vs. deep's 4-5, STATE.md frontmatter key `session-profile` — see `scripts/lib/state-md.mjs`), not a distinct type, so a bare `session_type` grouping folds a 7-wave ultradeep session and a 5-wave deep session into the same row and silently averages their agents-per-wave numbers together.
 - Subject = `sizingSubject({ session_type, session_profile })` from `scripts/lib/learnings/sizing-subject.mjs` — e.g. `deep-session-sizing` (no profile, byte-identical to the pre-#1247 literal), `deep-ultradeep-session-sizing` (profile `ultradeep`), or `feature-session-sizing`. Always derive via this helper; do not hand-concatenate the subject string.
 - Insight = "Deep sessions average X agents across Y waves" or "Ultradeep sessions average X agents across Y waves" (name the profile in the insight whenever `session_profile` is present, so the two rows read as distinct sizing observations, not variants of one sentence)
@@ -224,10 +231,24 @@ If user selects "Skip all" or selects nothing, abort gracefully: "No learnings s
 
 ### Step 3.5: Write Confirmed Learnings
 
-For confirmed learnings, use atomic rewrite strategy:
+Initialize the recorder once for the canonical sessions ledger before rewriting the sidecar.
+
+```js
+import { createEvidenceRecorder } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/learnings/evidence-sessions.mjs';
+const recordEvidence = createEvidenceRecorder(sessionsPath);
+```
+
+It checks nominated IDs against measured sessions and counts aliases of one harness session once.
+Write only the operator's confirmed selections from Step 3.4. Keep the generation check in Step 3.5(5).
 
 1. Snapshot the store into the sidecar: `node "${CLAUDE_PLUGIN_ROOT}/scripts/sweep-expired-learnings.mjs" --prune --snapshot .orchestrator/tmp/learnings-next.jsonl`. It writes every record of `.orchestrator/metrics/learnings.jsonl` to that file behind a line-1 `{"_store_generation": "sha256:…", "_store_path": "…"}` header naming the exact store state and the store they came from. Read the SIDECAR, not the store, as your starting set — step 5 explains why. On a non-default store, pass the SAME `--file` / `--archive` here as to the step-5 apply: the apply refuses (exit `1`) a sidecar snapshotted from another store. A store holding a malformed (unparseable) line does NOT stop the snapshot: it prints a stderr WARN naming the line numbers and adds a `malformed` count to its summary. The sidecar carries records only, and the step-5 apply keeps the store's malformed lines verbatim at the end of the rewrite, never archived — report the count to the operator; never hand-edit the store to remove them. The one sanctioned repair is `node "${CLAUDE_PLUGIN_ROOT}/scripts/sweep-expired-learnings.mjs" --drop-malformed --line N [--line M …]`: a dry run by default, printing each line's preview, any readable record it still carries (`bom` / `embedded_record`) and the store generation; only after the operator confirmed those previews, `--drop-malformed --line N --apply --generation <TOKEN> --repo-root "$(pwd)"` removes the lines (backup `<stem>.pre-drop-malformed.jsonl.bak-<ISO>` beside the store). A line still holding a readable record needs `--accept-embedded`; a store that changed since the dry run exits `3`. If the snapshot holds zero records, check `<state-dir>/metrics/learnings.jsonl` as a legacy fallback and add its records below line 1; they are migrated to the v2 path on write (step 5).
 2. Apply confidence updates for confirmed existing learnings:
+   - For an existing record with `evidence_sessions`, call
+     `const { learning, added } = recordEvidence(existing, { supportingSessionIds })`.
+     Use the returned `learning` in the sidecar. If `added === 0`, skip the boost and expiry
+     reset and exclude it from the reinforced count. Repeating the same evidence adds nothing.
+     For manual and legacy records without this field, leave it absent and keep the existing
+     confirmation procedure. Never add a confirmation for a contradiction.
    - Increment confidence by +0.15
    - Cap at 1.0
    - Reset `expires_at` using `deriveExpiresAt(now, type)` unless the candidate supplies a more specific expiry
@@ -239,6 +260,11 @@ For confirmed learnings, use atomic rewrite strategy:
    - `subject`: the pattern subject
    - `insight`: human-readable description of the pattern. **MUST be `insight`** — do NOT use `description` or `recommendation` (legacy alias keys that vault-mirror cannot read; see #303).
    - `evidence`: specific data points that support the pattern
+   - For a **new mechanical finding** only, append the complete record returned by
+     `recordEvidence(candidate, { newMechanical: true, supportingSessionIds }).learning`.
+     This sets `evidence_sessions` even when empty. Keep the record in the store while it
+     has fewer than three distinct confirmations so a later analysis can reinforce it.
+     Omit the field for a manually authored entry. Never copy `source_session` into it.
    - `confidence`: use the candidate's derived confidence when supplied (e.g., `autonomy-verdict`); otherwise 0.5 for new learnings
    - `source_session`: **non-empty kebab-slug string** identifying the session from which the pattern was extracted (e.g. `main-2026-04-27-1942`). MUST be a string — never an object, array, number, or null. If multiple sessions contributed, use the earliest. If unknown, use `"unknown"` (the string). **Never** pass `String(<object>)` — that yields `"[object Object]"` and breaks the YAML mirror downstream (#307). Optional pre-write validation: `jq -e 'select(.source_session | type == "string" and length > 2)'`.
    - `created_at`: current ISO 8601 date
@@ -323,8 +349,10 @@ For confirmed learnings, use atomic rewrite strategy:
    `expired | pruned | superseded | merged`:
 
    - **6. Prune** — `expires_at` < now → `expired`; `confidence <= 0.0` → `pruned`.
-   - **7. Consolidate duplicates (NULL-SUBJECT SAFE)** — same `type` + non-empty `subject`: the
-     highest-confidence entry wins; each loser is archived `superseded` with a
+   - **7. Consolidate duplicates (NULL-SUBJECT SAFE)** — for the same `type` and non-empty
+     trimmed `subject`, first keep one version per learning ID. Then separate pending findings
+     from those that pass the session evidence check. Both steps prefer the highest confidence,
+     retaining the first match on ties. Archive each loser as `superseded` with a
      `_superseded_by: <winning id>` tombstone. Entries with null/empty/missing `subject` are NEVER
      collapsed — each is keyed by its unique `id` and always preserved (issue #284).
    - **8. Rewrite** — via `rewriteLearnings()`: full schema validation, a `.bak-<ISO>` snapshot

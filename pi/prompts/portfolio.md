@@ -1,5 +1,5 @@
 ---
-description: Aggregate cross-repo issue/MR/CI health across vault-registered projects into a single Markdown dashboard
+description: Use to preview open, critical and stale issues across vault-registered GitLab and GitHub projects, or refresh their Markdown dashboard
 argument-hint: "[--dry-run] [--repo <name>]"
 ---
 

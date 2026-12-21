@@ -108,9 +108,7 @@ import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
 
 import { expandTilde } from '../common.mjs';
-import { parseSessionConfig, readConfigFile } from '../config.mjs';
 import { learningKeyOf } from '../learnings/kebab.mjs';
-import { inspectOwnerPatterns, matchOwnerPath } from '../validate/check-owner-leakage.mjs';
 import { resolveLearningNotePath } from '../vault-mirror/process.mjs';
 import {
   countReconcileBacklog,
@@ -128,6 +126,7 @@ import {
   makeCandidateId,
   mergeCandidates as realMergeCandidates,
 } from './idempotency.mjs';
+import { isPublicNotePath, loadVaultNoteContext } from './vault-note.mjs';
 import { appendRun, loadVerdictLedger } from './verdict-ledger.mjs';
 
 /**
@@ -521,29 +520,12 @@ async function runReconcileInner(
     const keptEligible = sortedEligible.slice(0, maxProposalsPerRun);
     const cappedEligible = sortedEligible.slice(maxProposalsPerRun);
 
+    // Same gate as the one-time migration of existing rules (#2168): vault
+    // configured, owner policy loaded, else no vault-note line at all.
     let vault;
     let privateSlugPatterns;
     if (repoRoot && keptEligible.length > 0) {
-      try {
-        const config = parseSessionConfig(await readConfigFile(repoRoot));
-        const integration = config['vault-integration'];
-        if (integration.enabled && integration.mode !== 'off' && integration['vault-dir']) {
-          const owner = inspectOwnerPatterns({ refresh: true });
-          if (owner.status === 'ok') {
-            // Tracked rules use the full CP6 list, including vault-clear slugs.
-            privateSlugPatterns = owner.policy.privateSlugs.map(
-              (slug) => new RegExp(`\\b${RegExp.escape(slug)}\\b`, 'i'),
-            );
-            vault = {
-              repoRoot,
-              vaultDir: expandTilde(integration['vault-dir']),
-              vaultName: integration['vault-name'],
-            };
-          }
-        }
-      } catch {
-        // Reconcile also runs in repositories without Session Config.
-      }
+      ({ vault, privateSlugPatterns } = await loadVaultNoteContext(repoRoot));
     }
 
     // --- Pipeline step 4 — per eligible learning (wrapped per-item) ---------
@@ -551,8 +533,7 @@ async function runReconcileInner(
       try {
         const metadata = toActivationMetadata(learning, { ruleExpiryDays, now, minRuleDays });
         const notePath = vault ? resolveLearningNotePath(learning, vault) : null;
-        const vaultNotePath = notePath && !matchOwnerPath(notePath) &&
-          !privateSlugPatterns.some((pattern) => pattern.test(notePath)) ? notePath : null;
+        const vaultNotePath = notePath && isPublicNotePath(notePath, privateSlugPatterns) ? notePath : null;
         const { slug, path, content } = renderRule(learning, metadata, { vaultNotePath });
         const candidateId = makeCandidateId(metadata.learningKey, slug);
 

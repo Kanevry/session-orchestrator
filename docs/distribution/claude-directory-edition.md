@@ -71,7 +71,8 @@ Hat die Ausgabe eine `marketplace.json`, liest `claude plugin validate` auf dem 
 - Die README byteweise so, wie der Exporter sie für Skills, Namen und Repo schreibt (`readme-unexpected`).
 - `.mcp.json` byteweise so, wie der Exporter sie schreibt; `mcpServers` oder `hooks` im Manifest sind ein Verstoß.
 - Jede Datei außerhalb von Manifest, `.mcp.json`, README, LICENSE, Icon und erlaubten Skills ist ein Verstoß (`not-allowlisted`), also auch `package.json`, ein Lockfile, `scripts/` oder `bin/`. Ausgenommen ist nur `.git` (Ordner oder Worktree-Datei) direkt unter dem geprüften Ordner, damit ein Klon des veröffentlichten Repos prüfbar ist; ein `.git` tiefer im Baum und `.git` in einem Zip bleiben Verstöße (#2300).
-- Die Grenzen des Scans: höchstens 512 Dateien, keine Datei außer dem Icon über 256 KiB, README mit mindestens 40 Wörtern außerhalb von Codeblöcken, kein Verweis auf eine Umgebungsvariable mit Zugangsdaten-Namen (`…TOKEN`, `…API_KEY`, `…SECRET`, `…PASSWORD`, `…CREDENTIALS`).
+- Höchstens 512 Dateien mit portablen, einheitlich geschriebenen Pfaden. Die Ausgabe verlangt UTF-8 ohne NUL-Bytes, unter 256 KiB je Textdatei und unter 5 MiB für das SVG-Icon. Die [Checkliste](https://claude.com/docs/plugins/pre-submission-checklist) unterscheidet technische Sperren und Befunde für die manuelle Prüfung. Der Exporter meldet beides als Fehler.
+- README mit mindestens 40 Wörtern außerhalb von Codeblöcken, kein Verweis auf eine Umgebungsvariable mit Zugangsdaten-Namen (`…TOKEN`, `…API_KEY`, `…SECRET`, `…PASSWORD`, `…CREDENTIALS`).
 - Kein `color` im Frontmatter einer `SKILL.md` (`frontmatter-verified-only`). Die Portal-Validierung vom 2026-11-26 lehnte diesen Schlüssel in `skills/debug/SKILL.md` ab, weil sie Schlüssel außerhalb ihrer erlaubten Liste nur von Verified-Organisationen annimmt. Claude Code liest `color` bei Skills nicht (nur bei Agenten); seit diesem Fund trägt kein Skill des Repos den Schlüssel mehr. Die vollständige Liste veröffentlicht das Verzeichnis nicht; `claude plugin validate --profile directory` meldete den Schlüssel nicht.
 
 `--zip` ist billig und deterministisch, aber nicht der Einreichungsweg: das Verzeichnis liest Plugins aus einem GitHub-Repository.
@@ -106,8 +107,10 @@ Der Scan liest bei jedem neuen Commit auf dem verfolgten Branch oder Tag neu. `v
 
 **Plugin-Name.** Vorgabe ist `session-orchestrator`, mit `--name` änderbar.
 
-- Gleicher Name wie das volle Plugin: die Marke bleibt eine, und das Listing führt zum bekannten Namen. Dafür teilen sich beide Plugins denselben Namensraum: wer beide installiert, hat zweimal `session-orchestrator:grill` und zwei MCP-Server namens `session-orchestrator`, und das Verzeichnis kann einen zweiten Eintrag gleichen Namens als „Name may be confused with an existing listing“ an einen Prüfer geben. Ob das bei derselben Organisation greift, sagen die Seiten nicht.
-- Eigener Name (etwa mit Zusatz): kein Konflikt neben dem vollen Plugin, klare Trennung im Verzeichnis. Dafür ein zweiter Name, den Nutzer der Marke zuordnen müssen. Der Name darf nicht mit `claude-`, `anthropic-` oder `cc-plugin-` beginnen und keine Wörter wie `official` neben `claude` tragen; `--name` prüft das vor dem Build.
+- Mit gleichem Namen teilen sich die Plugins den Namensraum für Skills und MCP. Das Verzeichnis kann einen zweiten Eintrag gleichen Namens als „Name may be confused with an existing listing“ an einen Prüfer geben. Ob das bei derselben Organisation greift, sagen die Seiten nicht.
+- Für den Parallelbetrieb eine eigene Kennung wie `--name session-orchestrator-lite` wählen. Der Name darf nicht mit `claude-`, `anthropic-` oder `cc-plugin-` beginnen und keine Wörter wie `official` neben `claude` tragen. `--name` prüft das vor dem Build.
+
+Im lokalen Test mit Claude Code 2.1.353, zwei `--plugin-dir`-Angaben und simulierten Diensten blieb bei gleichem Plugin-Namen nur der zuletzt geladene MCP-Server sichtbar. Mit verschiedenen Plugin-Namen listete der Client in beiden Reihenfolgen alle sieben Werkzeuge trotz des gemeinsamen MCP-Schlüssels `session-orchestrator`. Die Testaufrufe für `session_config` und `list_skills` erreichten jeweils den richtigen Dienst.
 
 Der Anzeigename bleibt ohne `--display-name` in beiden Fällen „Session Orchestrator“.
 

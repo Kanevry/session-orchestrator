@@ -8,8 +8,11 @@
  */
 import { collectTopLevelKeyLines, collectUnparsableLines, isSessionConfigHeading } from '../../scripts/lib/config/section-extractor.mjs';
 
-/** Longest text a single tool result carries; longer sections are cut with a note. */
+/** Release notes may be much longer than a section. Keep the existing preview budget. */
 export const MAX_TEXT_CHARS = 12_000;
+// A fetched section must be complete, including the closing fence of a copyable config.
+// The corpus regression checks every document against this limit before deployment.
+const MAX_SECTION_CHARS = 20_000;
 /** Longest Session Config text `check_session_config` accepts. */
 export const MAX_CONFIG_CHARS = 20_000;
 /** Most findings of one kind `check_session_config` lists; the rest is a count. */
@@ -25,6 +28,10 @@ const READ_ONLY = { readOnlyHint: true, openWorldHint: false, destructiveHint: f
 const STOPWORDS = new Set(
   'a an and are as at be by do does for from how i in is it my of on or that the this to what when where which with'.split(' '),
 );
+
+// German articles and common function words otherwise match fragments of English prose.
+// Keep this local to documentation search. Skill names and config keys retain their spelling.
+const DOC_STOPWORDS = new Set('bei das dem den der des die ein eine für ich im ist und welche wie zu zur'.split(' '));
 
 /** Lower-case word tokens without stopwords. */
 export function tokenize(text) {
@@ -43,7 +50,22 @@ export function tokenize(text) {
  * no index. Revisit when users demonstrably miss sections that exist.
  */
 export function searchDocuments(documents, query, limit) {
-  const terms = [...new Set(tokenize(query))].slice(0, MAX_QUERY_TERMS);
+  // Recognize standalone product names only. Preserve identifiers, paths and flags.
+  // Keep the literal for manifest questions and when the short name is already present.
+  // A directory like .claude-plugin can be a better clue than a second "Claude".
+  const manifest = /\bmanifests?\b/i.test(query);
+  let original;
+  const text = query.replace(
+    /(?<!\S)(?:(ChatGPT|OpenAI|Claude|Codex)\p{Pd}?Plugins?|(MCP)\p{Pd}?Servers?)(?=[.,?!:;]?(?:\s|$))/gu,
+    (name, plugin, mcp) => {
+      if (mcp) return mcp;
+      original ??= new Set(tokenize(query));
+      const repeated = original.has(plugin.toLowerCase()) && original.has(name.toLowerCase());
+      return manifest || repeated ? name : plugin;
+    },
+  );
+  const words = tokenize(text).filter((t) => !DOC_STOPWORDS.has(t));
+  const terms = [...new Set(words)].slice(0, MAX_QUERY_TERMS);
   if (terms.length === 0) return [];
   const scored = [];
   for (const doc of documents) {
@@ -71,6 +93,11 @@ export function searchDocuments(documents, query, limit) {
   }));
 }
 
+// A supplementary character starting just before the cut spans two UTF-16 code units.
+function splitsPair(text, boundary) {
+  return (text.codePointAt(boundary - 1) ?? 0) > 0xffff;
+}
+
 function snippetFor(text, terms) {
   const lower = text.toLowerCase();
   let at = -1;
@@ -78,14 +105,19 @@ function snippetFor(text, terms) {
     const i = lower.indexOf(term);
     if (i !== -1 && (at === -1 || i < at)) at = i;
   }
-  const start = Math.max(0, at - 80);
-  const cut = text.slice(start, start + 280).replace(/\s+/g, ' ').trim();
-  return `${start > 0 ? '…' : ''}${cut}${start + 280 < text.length ? '…' : ''}`;
+  let start = Math.max(0, at - 80);
+  let end = start + 280;
+  // Move both edges inward when the window splits a UTF-16 surrogate pair.
+  if (splitsPair(text, start)) start++;
+  if (splitsPair(text, end)) end--;
+  const cut = text.slice(start, end).replace(/\s+/g, ' ').trim();
+  return `${start > 0 ? '…' : ''}${cut}${end < text.length ? '…' : ''}`;
 }
 
-function clip(text) {
-  if (text.length <= MAX_TEXT_CHARS) return { text, truncated: false };
-  return { text: `${text.slice(0, MAX_TEXT_CHARS)}\n\n[cut after ${MAX_TEXT_CHARS} characters; open the URL for the full section]`, truncated: true };
+function previewRelease(text) {
+  if (text.length <= MAX_TEXT_CHARS) return text;
+  const end = splitsPair(text, MAX_TEXT_CHARS) ? MAX_TEXT_CHARS - 1 : MAX_TEXT_CHARS;
+  return `${text.slice(0, end)}\n\n[cut after ${end} characters; open the URL for the full section]`;
 }
 
 // Words every question about skills carries; they would match almost every skill.
@@ -93,7 +125,7 @@ const SKILL_NOISE = new Set(['skill', 'skills', 'session', 'orchestrator', 'help
 
 /**
  * Skills for a query, best match first. Without usable words: all skills, by
- * name. A skill is ranked by how many of the query's words it covers (a word
+ * name. An exact name comes first. Otherwise rank by query coverage (a word
  * counts when a word of the skill starts with it), then by hits in its name.
  * Skills covering fewer than half as many words as the best one are dropped, so
  * a task question returns the few skills that fit, not the alphabetical list.
@@ -101,16 +133,19 @@ const SKILL_NOISE = new Set(['skill', 'skills', 'session', 'orchestrator', 'help
 export function rankSkills(skills, query) {
   const terms = [...new Set(tokenize(query))].filter((t) => !SKILL_NOISE.has(t)).slice(0, MAX_QUERY_TERMS);
   if (terms.length === 0) return skills;
+  const requestedName = query.trim().toLowerCase();
   const scored = skills
     .map((skill) => {
-      const nameWords = skill.name.toLowerCase().split('-');
+      const name = skill.name.toLowerCase();
+      const exact = name === requestedName;
+      const nameWords = name.split('-');
       const words = [...nameWords, ...tokenize(skill.description)];
-      const covered = terms.filter((t) => words.some((w) => w.startsWith(t))).length;
+      const covered = exact ? terms.length : terms.filter((t) => words.some((w) => w.startsWith(t))).length;
       const inName = terms.filter((t) => nameWords.some((w) => w.startsWith(t))).length;
-      return { skill, covered, inName };
+      return { skill, exact, covered, inName };
     })
     .filter((x) => x.covered > 0)
-    .sort((a, b) => b.covered - a.covered || b.inName - a.inName);
+    .sort((a, b) => Number(b.exact) - Number(a.exact) || b.covered - a.covered || b.inName - a.inName);
   const floor = (scored[0]?.covered ?? 0) / 2;
   return scored.filter((x) => x.covered >= floor).slice(0, 10).map((x) => x.skill);
 }
@@ -257,15 +292,17 @@ export function createTools(corpus) {
       handler({ id }) {
         const doc = byId.get(id);
         if (!doc) return { isError: true, text: `No section with id "${id}". Call search first and pass one of its ids.` };
-        const { text, truncated } = clip(doc.text);
-        return { structuredContent: { id: doc.id, title: doc.title, text, url: doc.url, metadata: { source: doc.source, plugin_version: corpus.version, truncated } } };
+        if (doc.text.length > MAX_SECTION_CHARS) {
+          return { isError: true, text: `Section too large for a complete response. Read it at ${doc.url}` };
+        }
+        return { structuredContent: { id: doc.id, title: doc.title, text: doc.text, url: doc.url, metadata: { source: doc.source, plugin_version: corpus.version, truncated: false } } };
       },
     },
     {
       name: 'list_skills',
       title: 'List Session Orchestrator skills',
       description:
-        'Use this when the user asks which skills or commands Session Orchestrator has, or which one fits a task. Returns each skill with its description and whether the user can invoke it directly. With a query it returns the best-matching skills first; without one, all skills.',
+        'List skills and commands in the full plugin or find the best matches for a task. Omit query for all entries. user_invocable applies to that edition. Check the client for installed skills.',
       inputSchema: {
         type: 'object',
         properties: { query: str('Optional words to filter by, for example "debug" or "release".', { maxLength: 200 }) },
@@ -301,7 +338,7 @@ export function createTools(corpus) {
       name: 'check_session_config',
       title: 'Check a Session Config block',
       description:
-        'Use this when the user wants a Session Config block from CLAUDE.md or AGENTS.md checked. Pass the block text. Reports keys this plugin version does not read (with the likely intended key), duplicate keys, the line numbers of lines that cannot be parsed and starter keys left at their default. The text is checked in memory and is not stored.',
+        'Check a public Session Config example from CLAUDE.md or AGENTS.md for unknown keys, likely corrections, duplicates, unreadable lines and unchanged defaults. This public server checks in memory without storing the text. Never send secrets or private settings.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -378,7 +415,7 @@ export function createTools(corpus) {
           const changelogUrl = corpus.config.reference_url.replace(/docs\/.*$/, 'CHANGELOG.md');
           return { structuredContent: { latest_version: latest, available_versions: available, changelog_url: changelogUrl } };
         }
-        const { text } = clip(release.text);
+        const text = previewRelease(release.text);
         return { structuredContent: { latest_version: latest, version: release.version, date: release.date, notes: text, url: release.url, available_versions: available } };
       },
     },

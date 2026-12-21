@@ -88,6 +88,7 @@ Dropping a pair re-proposes its learning.
 - learning-id: `af06cd79-e9d0-4d84-9bf3-d4aaf9d9fe3d`  <!-- markers only (substance: expired 2026-12-05, prose swept 2026-12-06) -->
 - learning-key: `anti-pattern/hook-import-set-drift-blocks-every-parallel-agent-via-vitest-globalsetup`
 - learning-id: `20580fc8-f5b4-4797-bf08-212eade59e67`
+- vault-note: `40-learnings/session-orchestrator/hook-import-set-drift-blocks-every-parallel-agent-via-vitest-globalsetup.md`
 - learning-key: `anti-pattern/zwischenstand-mit-vorwaertsreferenz-in-hook-importiertem-modul-sperrt-bash-edit-host-weit`
 - learning-id: `31c5c269-e284-4310-9f02-2efb1a462164`  <!-- markers only (substance: expired 2026-12-03, prose swept 2026-12-06) -->
 - learning-key: `anti-pattern/ein-frischer-git-worktree-ohne-node-modules-laesst-lint-staged-still-scheitern-der-push-nimmt-den-alten-head`

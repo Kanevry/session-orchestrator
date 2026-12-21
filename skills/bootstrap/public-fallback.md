@@ -70,12 +70,19 @@ customisations on bootstrap re-runs or Upgrade Flow passes (issue #108). `claude
 touches the name, the content stays):
 
 ```bash
-cd "$REPO_ROOT"
-if [[ ! -s "$REPO_ROOT/AGENTS.md" ]] && [[ ! -f "$REPO_ROOT/CLAUDE.md" ]]; then
-  claude init 2>/dev/null
-  CLAUDE_INIT_STATUS=$?
-  # canonical name is AGENTS.md; no CLAUDE.md is left behind
-  [[ -s "$REPO_ROOT/CLAUDE.md" ]] && mv "$REPO_ROOT/CLAUDE.md" "$REPO_ROOT/AGENTS.md"
+[[ -n "${REPO_ROOT:-}" ]] && CDPATH= cd -P -- "$REPO_ROOT" || exit 2
+REPO_ROOT="$PWD"
+for _file in AGENTS.md CLAUDE.md; do
+  [[ ! -L "$_file" && ( ! -e "$_file" || -f "$_file" ) ]] || exit 2
+done
+if [[ ! -e "$REPO_ROOT/AGENTS.md" ]] && [[ ! -f "$REPO_ROOT/CLAUDE.md" ]]; then
+  CLAUDE_INIT_STATUS=0
+  claude init 2>/dev/null || CLAUDE_INIT_STATUS=$?
+  if [[ -e CLAUDE.md || -L CLAUDE.md ]]; then
+    # Leave incomplete output in place for inspection. Never replace a concurrent AGENTS.md.
+    [[ "$CLAUDE_INIT_STATUS" == 0 && ! -L CLAUDE.md && -f CLAUDE.md && -s CLAUDE.md ]] || exit 2
+    [[ ! -e AGENTS.md && ! -L AGENTS.md ]] && mv -n CLAUDE.md AGENTS.md && [[ ! -e CLAUDE.md ]] || exit 2
+  fi
 fi
 ```
 
@@ -84,12 +91,20 @@ If `claude init` exits 0 and produces a non-empty file, the renamed `AGENTS.md` 
 **Inject `## Hard Rules` section** — append the canonical hard-rules content BEFORE the Session Config block, if neither title is present. `## Hard Rules` is current; `## Harte Regeln` is the pre-#2246 German title that existing consumer repos still carry, so accept both (a re-bootstrap must not duplicate the section):
 
 ```bash
-if ! grep -qE "^## (Hard Rules|Harte Regeln)" "$REPO_ROOT/AGENTS.md" 2>/dev/null; then
-  cat "${CLAUDE_PLUGIN_ROOT}/templates/_shared/harte-regeln.md" >> "$REPO_ROOT/AGENTS.md"
+[[ -n "${REPO_ROOT:-}" ]] && CDPATH= cd -P -- "$REPO_ROOT" || exit 2
+REPO_ROOT="$PWD"
+[[ ! -L AGENTS.md && -f AGENTS.md && -r AGENTS.md ]] || exit 2
+if ! grep -qE "^## (Hard Rules|Harte Regeln)" AGENTS.md; then
+  node --input-type=module - "${CLAUDE_PLUGIN_ROOT}" <<'NODE' || exit 2
+import { pathToFileURL } from 'node:url';
+const { appendBootstrapInstructions } = await import(pathToFileURL(process.argv[2] + '/scripts/lib/baseline-archetypes.mjs').href);
+try { appendBootstrapInstructions(process.cwd(), { rules: true }); }
+catch { process.exitCode = 2; }
+NODE
 fi
 ```
 
-**Inject `## Session Config` section** — append after the last line of the generated AGENTS.md if the section is absent:
+**Inject `## Session Config` section** — use Fast Step 2b to add a missing section. Resolve the following values for this repo:
 
 ```markdown
 ## Session Config
@@ -109,7 +124,7 @@ stale-branch-days: 7
 
 Note: `plan-baseline-path` is intentionally omitted on the Public path. The 7 mandatory fields enforced by the Session Config validator (`scripts/lib/config-schema.mjs`, issue #182) are: `test-command`, `typecheck-command`, `lint-command`, `agents-per-wave`, `waves`, `persistence`, `enforcement`.
 
-If `claude init` fails (non-zero exit or empty output), fall through to the template path below.
+Use the template fallback only when init left neither instruction file. If it left incomplete output, stop for review. Keep an existing owner file and use Fast Step 2b for missing configuration.
 
 #### If `PLATFORM = codex` or `PLATFORM = cursor` (also the fallback for Claude Code)
 
@@ -141,8 +156,7 @@ Use the minimal template to synthesize `AGENTS.md` on every platform:
 
 3. Write the substituted output to `AGENTS.md` (Claude Code, Cursor, Codex CLI, Pi).
 
-   Create the file with the harness's file-writing tool (Write), or append with
-   `>>` when it already exists. Never build it with a truncating shell redirect
+   Create the file with the harness's file-writing tool only if neither instruction file exists. Never append a template to an owner file. Never build it with a truncating shell redirect
    (`… > AGENTS.md`): the destructive guard denies `>` onto `AGENTS.md` and
    a legacy `CLAUDE.md` even when the file does not exist yet, and the denied call costs a
    turn (#2246).

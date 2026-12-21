@@ -91,6 +91,7 @@ import { getProjectDir } from './lib/platform.mjs';
 import {
   admitSuiteCounts,
   collectDebugArtifacts,
+  gateDurationsFromEnvelope,
   joinGateKillFields,
   publishGateOutcome,
   resolveGateTimeoutMs,
@@ -985,6 +986,14 @@ async function main() {
     // #1487 point 3 (owner decision, option a): the reporting variants keep
     // `.passed` and their exit code, but carry the check verdict as a field.
     const checkFailed = REPORTING_VARIANTS.has(variant) ? checkFailedFromGateStdout(gateStdout) : null;
+    // Per-check run times (#2392). A receipt replays an OLD envelope, so its
+    // times are not this run's: omitted, like `duration_ms` below.
+    let gateDurations = null;
+    if (!reusedFrom) {
+      try {
+        gateDurations = gateDurationsFromEnvelope(JSON.parse(gateStdout));
+      } catch { /* no JSON envelope — nothing measured */ }
+    }
     await emitEvent(
       `orchestrator.quality_gate.${failed ? 'failed' : 'passed'}`,
       {
@@ -995,6 +1004,7 @@ async function main() {
         ...(reusedFrom ? {} : { duration_ms: Math.max(0, Math.round(performance.now() - startedMono)), host: 'local' }),
         ...killFields,
         ...(checkFailed !== null ? { check_failed: checkFailed } : {}),
+        ...(gateDurations ? { gate_durations: gateDurations } : {}),
         ...(counts ? { counts } : {}),
         ...(failedFiles ? { failed_files: failedFiles } : {}),
         ...(rerun ? { rerun } : {}),

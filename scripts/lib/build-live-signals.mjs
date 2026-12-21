@@ -134,11 +134,14 @@ export async function buildLiveSignals(opts = {}) {
     // `state-md-completed` ones `isRealSession` lets through) BEFORE normalizing
     // — they would otherwise count toward the mode-selector's session-type
     // history. Filtered on the raw record so normalization cannot mask markers.
-    const parsed = canonical.filter(isMeasuredSession).map((obj) => normalizeSession(obj));
+    const measured = canonical.filter(isMeasuredSession);
     // Take the tail AFTER measured filtering, using the same population as
-    // site-numbers and dispatcher; a status-only filter would narrow it again.
-    recentSessions = Number.isFinite(sessionTailN) && sessionTailN > 0
-      ? parsed.slice(-Math.floor(sessionTailN)) : [];
+    // site-numbers and dispatcher. Only normalize the rows the selector needs.
+    // The shell can forward stderr to the model. Keep IDs in local data only.
+    if (Number.isFinite(sessionTailN) && sessionTailN >= 1) {
+      recentSessions = measured.slice(-Math.floor(sessionTailN))
+        .map((row) => normalizeSession(row, { includeSessionIds: false }));
+    }
   } catch {
     // Branch 3: file unreadable — recentSessions stays [] (readCanonicalSessions
     // itself never throws, but the graceful-null contract is kept as a backstop).

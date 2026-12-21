@@ -40,10 +40,12 @@
  */
 
 import { httpRequest } from './http-request.mjs';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { writeJsonAtomicSync } from './io.mjs';
+import { spawnSync } from './native-command.mjs';
+import { hookProgram } from './program-lookup.mjs';
 import { OFFLINE_ENV_KEYS, isTruthyFlag } from './offline-flags.mjs';
 import { readPluginVersionFromPackageJson } from './bootstrap-lock-freshness.mjs';
 
@@ -80,6 +82,19 @@ function firstActiveKillSwitch(env) {
     if (isTruthyFlag(env?.[key])) return key;
   }
   return null;
+}
+
+/**
+ * Is the source-drift check switched off? Only `SO_DISABLE_UPDATE_CHECK`: the
+ * check reads local git refs and sends nothing, so the offline flags that
+ * silence the registry request do not apply to it. The hook asks this before
+ * it reserves time, so a switched-off check is never reported as skipped.
+ *
+ * @param {Record<string,string|undefined>} [env]
+ * @returns {boolean}
+ */
+export function isSourceDriftDisabled(env = process.env) {
+  return isTruthyFlag(env?.SO_DISABLE_UPDATE_CHECK);
 }
 
 /**
@@ -396,4 +411,81 @@ export async function checkPluginUpdate({
     installed,
     latest,
   };
+}
+
+/** Per git call bound of {@link checkPluginSourceDrift}: local refs only, no network. */
+export const SOURCE_DRIFT_GIT_TIMEOUT_MS = 500;
+
+/** Upper bound of {@link checkPluginSourceDrift} (three git calls), for the hook's deadline admission. */
+export const SOURCE_DRIFT_BUDGET_MS = 3 * SOURCE_DRIFT_GIT_TIMEOUT_MS;
+
+/** Inherited variables that would point `git -C <root>` at another repository. */
+const GIT_LOCATION_ENV_KEYS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_CEILING_DIRECTORIES'];
+
+/**
+ * Is the RUNNING plugin source a git checkout that stands behind its upstream?
+ * (LSO#1921.) On the operator host Claude Code reads the plugin straight from a
+ * checkout (`claude plugin list` → "Read from: <checkout>"); it stood 158 commits
+ * behind origin/main for days without a word, because {@link checkPluginUpdate}
+ * compares version labels and a checkout between releases carries the same label.
+ *
+ * Local refs only: the hook never fetches. The count is therefore only as fresh
+ * as the last fetch, so the message names the FETCH_HEAD time; a stale fetch
+ * shows as an old date rather than as an all-clear.
+ *
+ * Silent (`null`) when the root is not the top of a git work tree (a marketplace
+ * cache copy, or an npm install inside some consumer repo, whose upstream is not
+ * the plugin's), when the branch has no upstream, when it is not behind, and on
+ * any git failure or timeout: no statement, never "up to date".
+ *
+ * @param {object} [opts]
+ * @param {string} [opts.pluginRoot]  Defaults to the RUNNING module's own root.
+ * @param {Record<string,string|undefined>} [opts.env]  Defaults to `process.env`.
+ * @param {number} [opts.now]  Injected clock (ms) for the fetch age.
+ * @returns {{severity: 'warn', message: string, behind: number, upstream: string, fetchedAt: string|null}|null}
+ */
+export function checkPluginSourceDrift({ pluginRoot, env = process.env, now = Date.now() } = {}) {
+  if (isSourceDriftDisabled(env)) return null;
+  const root = typeof pluginRoot === 'string' && pluginRoot.length > 0 ? pluginRoot : ownPluginRoot();
+  const childEnv = { ...env };
+  for (const key of GIT_LOCATION_ENV_KEYS) delete childEnv[key];
+  const git = (args) => {
+    const r = spawnSync(hookProgram('git', root, childEnv), ['-C', root, ...args], {
+      encoding: 'utf8',
+      env: childEnv,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: SOURCE_DRIFT_GIT_TIMEOUT_MS,
+      windowsHide: true,
+    });
+    return r.status === 0 && typeof r.stdout === 'string' ? r.stdout.trim().split(/\r?\n/) : null;
+  };
+  try {
+    // FETCH_HEAD: a fetch in a linked worktree writes its own, one in the main checkout the common one.
+    const where = git(['rev-parse', '--show-toplevel', '--git-path', 'FETCH_HEAD', '--git-common-dir']);
+    if (!where || where.length < 3 || realpathSync(where[0]) !== realpathSync(root)) return null;
+    const upstream = git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])?.[0];
+    if (!upstream) return null;
+    const behind = Number(git(['rev-list', '--count', 'HEAD..@{upstream}'])?.[0]);
+    if (!Number.isInteger(behind) || behind <= 0) return null;
+    let fetchedAt = null;
+    for (const file of [resolve(root, where[1]), resolve(root, where[2], 'FETCH_HEAD')]) {
+      try {
+        const { mtime } = statSync(file);
+        if (!fetchedAt || mtime > fetchedAt) fetchedAt = mtime;
+      } catch { /* not fetched from there; neither file = never fetched since the clone */ }
+    }
+    const fetched = fetchedAt
+      ? `last fetched ${fetchedAt.toISOString().slice(0, 16).replace('T', ' ')} UTC, ${Math.max(0, Math.floor((now - fetchedAt.getTime()) / 86_400_000))} d ago`
+      : 'never fetched since clone';
+    return {
+      severity: 'warn',
+      message: `⚠ plugin source ${root} is ${behind} commit${behind === 1 ? '' : 's'} behind ${upstream} (${fetched}) — ` +
+        `pull it (\`git -C ${root} pull\`), then restart the session.`,
+      behind,
+      upstream,
+      fetchedAt: fetchedAt ? fetchedAt.toISOString() : null,
+    };
+  } catch {
+    return null;
+  }
 }

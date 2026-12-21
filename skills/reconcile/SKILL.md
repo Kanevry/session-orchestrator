@@ -31,6 +31,13 @@ The user invoked `/reconcile` with arguments: **$ARGUMENTS** — parsed in Phase
 
 **Engine seams used:** `runReconcile` (engine.mjs) · `writeApprovedRules` (writer.mjs) · `reconcile` config block · `.claude/rules/` write target.
 
+**One-time migration, `vault-note` in existing rules (#2168).** The engine adds the `- vault-note:` line only to rules it renders now. Existing generated rules get it from a separate command:
+
+- `node "${CLAUDE_PLUGIN_ROOT}/scripts/reconcile-vault-notes.mjs"`: dry run, the default. It lists every provenance pair, the bytes it would add, the free space under `generated-byte-ceiling` and which pairs the ceiling would cut. Add `--json` for machine output.
+- `node "${CLAUDE_PLUGIN_ROOT}/scripts/reconcile-vault-notes.mjs" --apply`: writes the lines. It writes only as many pairs as fit under the ceiling and never raises the ceiling. Order: rule file name, then pair order. A second run changes nothing.
+
+The command looks up each learning in `learnings.jsonl` and its archive, and it needs an existing note in the vault. It applies the same privacy check as the engine. If the owner policy cannot be loaded, it writes nothing and exits with code 3. The other exit codes are listed in the head of the script.
+
 On-demand version of the session-end Phase 3.6.8 reconciliation flow. Turns eligible learnings
 from `.orchestrator/metrics/learnings.jsonl` into proposed `.claude/rules/<slug>.md` entries,
 presenting each batch of 4 to the coordinator via AUQ multiSelect for operator approval before

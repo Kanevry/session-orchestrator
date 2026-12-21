@@ -3,8 +3,8 @@
  *
  * Pure functions — no file I/O.
  *
- * Plus on-disk wrappers (`appendDeviationOnDisk`, `markExpressPathCompleteOnDisk`,
- * `recordAutoCommitOnDisk`) added for PRD 2026-05-22 § 4 Pattern 1 (issue #518).
+ * Plus on-disk wrappers (`appendDeviationOnDisk`, `markExpressPathCompleteOnDisk`)
+ * added for PRD 2026-05-22 § 4 Pattern 1 (issue #518).
  * The on-disk wrappers delegate to the pure helpers above and route the
  * read+write cycle through `writeStateMd` from frontmatter-mutators.mjs, which
  * acquires `.orchestrator/state.lock` for mechanical serialization (PSA-004).
@@ -701,30 +701,6 @@ export function markOpenQuestionAnswered(contents, question, answer) {
 }
 
 /**
- * Records an auto-commit checkpoint in the `## Deviations` section of STATE.md.
- *
- * Phase-1 stub — appends a human-readable deviation entry only. Does NOT perform
- * any git operations. The procedural commit body (`scripts/lib/auto-commit.mjs`)
- * is deferred to V3.6 (GitLab #214). Until then, callers (wave-executor coordinator)
- * invoke this function AFTER the git commit succeeds to create the audit trail.
- *
- * @param {string} contents - current STATE.md text
- * @param {object} options
- * @param {string} options.sha - short git SHA of the auto-commit (e.g. 'a1b2c3d')
- * @param {number} options.waveN - wave number that triggered the checkpoint
- * @param {string} options.waveResultSummary - one-line summary, e.g. 'Impl-Core, Quality-Lite PASS, 12 files'
- * @param {string} [options.timestamp] - ISO 8601 UTC; defaults to current time
- * @returns {string} updated STATE.md text
- */
-export function recordAutoCommit(contents, options) {
-  const opts = options || {};
-  const { sha, waveN, waveResultSummary } = opts;
-  const timestamp = opts.timestamp ?? new Date().toISOString();
-  const message = `Wave ${waveN} auto-commit: ${sha} (${waveResultSummary})`;
-  return appendDeviation(contents, timestamp, message);
-}
-
-/**
  * Finalizes a STATE.md after express-path coord-direct execution.
  * Sets `status: completed`, appends an `Express path:` deviation, refreshes `updated`.
  * No-op (returns input unchanged) if `contents` is unparseable.
@@ -770,6 +746,33 @@ function requireRepoRoot(repoRoot, fnName) {
       `${fnName}: repoRoot is required (got ${typeof repoRoot}). Pass an explicit repo root, e.g. via execSync('git rev-parse --show-toplevel').`
     );
   }
+}
+
+// Compatibility with the 5.x note format. Neither helper invokes Git.
+const warnedNotes = new Set();
+
+function warnNote(name, replacement) {
+  if (warnedNotes.has(name)) return;
+  warnedNotes.add(name);
+  console.warn(`[session-orchestrator] ${name} is deprecated. Use ${replacement} to record an existing checkpoint.`);
+}
+
+function checkpointNote(contents, options) {
+  const { sha, waveN, waveResultSummary, timestamp } = options || {};
+  return appendDeviation(contents, timestamp ?? new Date().toISOString(), `Wave ${waveN} auto-commit: ${sha} (${waveResultSummary})`);
+}
+
+/** @deprecated Use appendDeviation to record a checkpoint. */
+export function recordAutoCommit(contents, options) {
+  warnNote('recordAutoCommit', 'appendDeviation');
+  return checkpointNote(contents, options);
+}
+
+/** @deprecated Use appendDeviationOnDisk to record a checkpoint. */
+export async function recordAutoCommitOnDisk(repoRoot, options, opts = {}) {
+  warnNote('recordAutoCommitOnDisk', 'appendDeviationOnDisk');
+  requireRepoRoot(repoRoot, 'recordAutoCommitOnDisk');
+  return writeStateMd(repoRoot, (contents) => checkpointNote(contents, options), opts);
 }
 
 /**
@@ -821,24 +824,6 @@ export async function appendWhatNotToRetryOnDisk(repoRoot, entry, opts = {}) {
 /** Append the structured entry under the shared What Not To Retry writer's lock. */
 export function appendAbandonedBranchOnDisk(repoRoot, entry, opts = {}) {
   return appendWhatNotToRetryOnDisk(repoRoot, entry, opts);
-}
-
-/**
- * Lock-guarded `recordAutoCommit` for express-path / wave-checkpoint flows.
- *
- * @param {string} repoRoot  — absolute path to the repository root (required)
- * @param {{ sha: string, waveN: number, waveResultSummary: string, timestamp?: string }} options
- * @param {object} [opts]
- * @returns {Promise<{ written: boolean, path: string, contents: string|null }>}
- * @throws {Error} when repoRoot is undefined, null, or empty
- */
-export async function recordAutoCommitOnDisk(repoRoot, options, opts = {}) {
-  requireRepoRoot(repoRoot, 'recordAutoCommitOnDisk');
-  return writeStateMd(
-    repoRoot,
-    (contents) => recordAutoCommit(contents, options),
-    opts
-  );
 }
 
 /**

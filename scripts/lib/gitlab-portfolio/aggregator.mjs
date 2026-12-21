@@ -14,14 +14,19 @@
 import { normalizeLabel, normalizedLabelSet } from '../label-scope.mjs';
 import { spawn as _spawn } from '../native-command.mjs';
 
-/** Default timeout per repo CLI invocation (ms). */
+/** Default timeout per repo, shared by every CLI page (ms). */
 export const DEFAULT_TIMEOUT_MS = 15_000;
 
 /** Default max parallel CLI invocations. */
 export const DEFAULT_CONCURRENCY = 8;
 
-/** Default issues per-page. */
+/** GitLab page size. gh handles cursor pagination itself. */
 export const DEFAULT_PER_PAGE = 100;
+
+// gh issue list without search filters requests at most 100 per GraphQL
+// page. Its --limit is a cap on the *total*, not the page size. Ask for the
+// full signed 32-bit issue number range in one deadline-bound invocation.
+const GH_ISSUE_LIMIT = 2_147_483_647;
 
 // ── Normalization ──────────────────────────────────────────────────────────────
 
@@ -63,23 +68,21 @@ export function normalizeIssue(issue, vcs, repo) {
  * precedent established in runner.mjs (issue #399).
  *
  * @param {string} cmd
- * @param {string[]} args
- * @param {{ timeoutMs?: number, spawn?: Function }} opts
- * @returns {Promise<{ stdout: string, stderr: string }>}
+ * @param {{ timeoutMs: number, spawn: Function }} opts
+ * @returns {{ run: (args: string[]) => Promise<{stdout:string,stderr:string}>, clear: () => void }}
  */
-async function execWithTimeout(cmd, args, opts = {}) {
-  const { timeoutMs = DEFAULT_TIMEOUT_MS, spawn: spawnImpl = _spawn } = opts;
-
+function repoRunner(cmd, { timeoutMs, spawn: spawnImpl }) {
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
 
-  try {
+  async function run(args) {
     const proc = spawnImpl(cmd, args, {
       env: process.env,
       signal: controller.signal,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
+    proc.stdout.setEncoding?.('utf8');
     let stdout = '';
     let stderr = '';
     proc.stdout.on('data', (chunk) => { stdout += chunk; });
@@ -94,7 +97,7 @@ async function execWithTimeout(cmd, args, opts = {}) {
         }
       });
       proc.on('close', (code, signal) => {
-        if (signal === 'SIGTERM' || code === null) {
+        if (controller.signal.aborted || signal === 'SIGTERM' || code === null) {
           reject(new Error(`timeout: ${cmd} ${args[0]} after ${timeoutMs}ms`));
         } else if (code !== 0) {
           const err = new Error(`exit ${code}: ${cmd} ${args[0]}`);
@@ -106,9 +109,22 @@ async function execWithTimeout(cmd, args, opts = {}) {
         }
       });
     });
-  } finally {
-    clearTimeout(timeoutHandle);
   }
+
+  return { run, clear: () => clearTimeout(timeoutHandle) };
+}
+
+// Parse errors can quote issue text. Keep page diagnostics free of response data.
+function parsePage(stdout, cmd, page) {
+  if (!stdout.trim()) throw new Error(`${cmd} returned empty output on page ${page}`);
+  let items;
+  try {
+    items = JSON.parse(stdout);
+  } catch {
+    throw new Error(`JSON parse failure on page ${page}`);
+  }
+  if (!Array.isArray(items)) throw new Error(`Expected array from ${cmd} on page ${page}`);
+  return items;
 }
 
 // ── Single-repo fetch ─────────────────────────────────────────────────────────
@@ -145,6 +161,9 @@ export async function fetchRepoIssues(opts) {
   let args;
 
   if (vcs === 'gitlab') {
+    if (!Number.isSafeInteger(perPage) || perPage < 1 || perPage > 100) {
+      return { ok: false, error: 'GitLab perPage must be an integer from 1 to 100' };
+    }
     cmd = 'glab';
     args = [
       'issue', 'list',
@@ -157,42 +176,42 @@ export async function fetchRepoIssues(opts) {
     args = [
       'issue', 'list',
       '--repo', repo,
-      '--limit', String(perPage),
+      '--limit', String(GH_ISSUE_LIMIT),
       '--json', 'number,title,body,labels,updatedAt,milestone,state,url',
     ];
   }
 
+  const runner = repoRunner(cmd, { timeoutMs, spawn });
   try {
-    const result = await execWithTimeout(cmd, args, { timeoutMs, spawn });
-    const raw = String(result.stdout ?? '').trim();
-    if (!raw) {
-      return { ok: false, error: `${cmd} returned empty output for ${repo}` };
+    const issues = [];
+    const seen = new Set();
+    for (let page = 1; ; page++) {
+      const argv = vcs === 'gitlab' ? [...args, '--page', String(page)] : args;
+      const { stdout } = await runner.run(argv);
+      const items = parsePage(stdout, cmd, page);
+      for (const item of items) {
+        const state = (item?.state ?? '').toLowerCase();
+        // A moving list or an ignored page argument can repeat earlier rows.
+        const key = vcs === 'gitlab' ? 'iid' : 'number';
+        const rawId = item?.[key];
+        const id = String(rawId ?? '');
+        if (!['string', 'number'].includes(typeof rawId) || !/^[1-9]\d*$/.test(id)) {
+          throw new Error(`invalid ${vcs} ${key} on page ${page}`);
+        }
+        if (seen.has(id)) throw new Error(`duplicate ${vcs} ${key} on page ${page}`);
+        seen.add(id);
+        if (!['opened', 'open', 'closed'].includes(state)) throw new Error(`invalid ${vcs} state on page ${page}`);
+        if (state === 'opened' || state === 'open') issues.push(normalizeIssue(item, vcs, repo));
+      }
+      // Count raw rows before filtering. A full GitLab page needs a successor,
+      // even when that successor is empty. gh returns all pages together.
+      if (vcs === 'github' || items.length < perPage) return { ok: true, issues };
     }
-
-    let parsed;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (parseErr) {
-      return { ok: false, error: `JSON parse failure for ${repo}: ${parseErr.message}` };
-    }
-
-    if (!Array.isArray(parsed)) {
-      return { ok: false, error: `Expected array from ${cmd} for ${repo}, got ${typeof parsed}` };
-    }
-
-    // Filter to open issues only (defensive — CLI should already filter, but
-    // glab may include all states on some versions).
-    const issues = parsed
-      .filter((issue) => {
-        const state = (issue.state ?? '').toLowerCase();
-        return state === 'opened' || state === 'open';
-      })
-      .map((issue) => normalizeIssue(issue, vcs, repo));
-
-    return { ok: true, issues };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, error: `fetch failed for ${repo}: ${msg}` };
+  } finally {
+    runner.clear();
   }
 }
 

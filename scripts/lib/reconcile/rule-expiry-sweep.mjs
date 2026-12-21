@@ -151,7 +151,7 @@ import { resolveLedgerPath } from '../ledger-path.mjs';
 import { parseLearningsText } from '../learnings/io.mjs';
 import { archivePathFor } from '../learnings/store-role.mjs';
 import { listMachineGeneratedRules } from '../instruction-budget-guard.mjs';
-import { parseGlobsFrontmatter, ruleExpiryInstantMs } from '../rule-loader.mjs';
+import { isRuleExpired, parseGlobsFrontmatter, ruleExpiryInstantMs } from '../rule-loader.mjs';
 import { markCandidateProcessed } from './idempotency.mjs';
 import { isUntrustedEndLine } from './sanitize.mjs';
 
@@ -841,6 +841,8 @@ function keepOrRaisePlan(base, parsed, advisory, raiseTo) {
  * @param {number} [opts.horizonDays=0]    sweep entries that expire within
  *   this many days of `now` (cutoff = now - grace + horizon). Default 0.
  * @param {string} [opts.learningsPath]    override the learnings store
+ * @param {boolean} [opts.includeCurrentExpiry=false]  add currentExpiry to
+ *   reliably mapped plans for the local deep-session report (#2442)
  * @returns {Promise<{plans: Array<object>, skipped: Array<{file: string, reason: string}>, malformedLines: number, archiveMalformedLines: number, ok: boolean}>}
  */
 export async function planRuleExpirySweep(opts = {}) {
@@ -910,6 +912,16 @@ export async function planRuleExpirySweep(opts = {}) {
     const advisory = headerAdvisory(parsed, expiryById, cutoffMs, nowMs);
     const raiseTo = headerRaiseTarget(parsed, expiryById, cutoffMs, nowMs);
 
+    // #2442: the horizon can select live entries. Keep the two clocks
+    // separate using this same index snapshot. The SO header gate says
+    // nothing about path matches or what a native harness has loaded.
+    const currentExpiry = (expired, unresolved = 0) => opts.includeCurrentExpiry ? {
+      currentExpiry: {
+        header_expired: isRuleExpired(parsed.expiresAt, nowMs),
+        expired, unexpired: substantive.length - expired - unresolved, unresolved,
+      },
+    } : {};
+
     if (
       parsed.counterLine === -1 &&
       parsed.counterUnrecognisedLine === -1 &&
@@ -954,6 +966,7 @@ export async function planRuleExpirySweep(opts = {}) {
         bytesBefore: Buffer.byteLength(content, 'utf8'),
         headings: 0,
         substantivePairs: 1,
+        ...currentExpiry(Number(effectiveAt <= nowMs)),
       };
       if (effectiveAt <= cutoffMs) {
         plans.push({
@@ -1045,10 +1058,12 @@ export async function planRuleExpirySweep(opts = {}) {
     const expired = [];
     const kept = [];
     const unresolved = [];
+    let expiredNow = 0;
     substantive.forEach((pair, idx) => {
       const entry = parsed.entries[idx];
       const raw = expiryById.get(pair.id);
       const at = raw !== undefined ? Date.parse(raw) : Number.NaN;
+      if (at < nowMs) expiredNow += 1; // NaN falls through to unresolved.
       if (!Number.isFinite(at)) {
         unresolved.push({ pair, entry }); // FAIL-OPEN (decision 2)
       } else if (at < cutoffMs) {
@@ -1063,6 +1078,7 @@ export async function planRuleExpirySweep(opts = {}) {
       expiredPairIds: expired.map((e) => e.pair.id),
       keptPairIds: kept.map((p) => p.id),
       unresolvedPairIds: unresolved.map((u) => u.pair.id),
+      ...currentExpiry(expiredNow, unresolved.length),
       bytesBefore: Buffer.byteLength(content, 'utf8'),
       headings: parsed.entries.length,
       substantivePairs: substantive.length,
@@ -1173,7 +1189,7 @@ function rewriteContent({ parsed, expired, earliest, nowMs }) {
  * @param {string} file      plan-relative name, for the message
  * @returns {void}
  */
-function assertSweepable(abs, rulesDir, file) {
+export function assertSweepable(abs, rulesDir, file) {
   const confined = `${resolve(rulesDir)}${sep}`;
   const resolved = resolve(abs);
   if (!resolved.startsWith(confined)) {

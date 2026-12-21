@@ -245,15 +245,21 @@ export function vercelArgs(mode, { scope, url }) {
 }
 
 /**
- * The deployment URL Vercel prints: the last whitespace-separated token on stdout that
- * is a whole deployment URL ({@link isVercelDeploymentUrl}), without a trailing `/`.
+ * The deployment URL Vercel prints: the last whitespace-separated token that is a whole
+ * deployment URL ({@link isVercelDeploymentUrl}), without a trailing `/`. stdout wins;
+ * stderr is read only when stdout has none, because Vercel CLI 65.16.0 prints
+ * `▲ Production  https://….vercel.app` on stderr and nothing on stdout (#2540).
  * A token only CONTAINING one (`https://x.vercel.app.example/…`) is not cut down to it.
  * @param {string} stdout
+ * @param {string} [stderr]
  * @returns {string|null}
  */
-export function deploymentUrlFrom(stdout) {
-  const urls = String(stdout).split(/\s+/).filter(isVercelDeploymentUrl);
-  return urls.length > 0 ? urls[urls.length - 1].replace(/\/$/, '') : null;
+export function deploymentUrlFrom(stdout, stderr = '') {
+  for (const stream of [stdout, stderr]) {
+    const urls = String(stream ?? '').split(/\s+/).filter(isVercelDeploymentUrl);
+    if (urls.length > 0) return urls[urls.length - 1].replace(/\/$/, '');
+  }
+  return null;
 }
 
 /** Directory (relative to the checkout) of the stage receipts `promote` requires. */

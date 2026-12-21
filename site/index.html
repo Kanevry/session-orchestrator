@@ -124,13 +124,13 @@
 <link rel="preload" as="font" type="font/woff2" href="/fonts/source-sans-3-var.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/ibm-plex-mono-400.woff2" crossorigin>
 <script src="/assets/thread.js?v=20261113"></script>
-<link rel="stylesheet" href="/assets/site.css?v=20261214">
+<link rel="stylesheet" href="/assets/site.css?v=20261220-3">
 </head>
 <body class="home">
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.24.0</span></span></a>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.25.0</span></span></a>
     <nav class="nav" aria-label="Main"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide">Guide</a><a href="/lead">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a></nav>
     <p class="lang"><a href="/" aria-current="page" lang="en">EN</a><a href="/de" lang="de">DE</a></p>
     <details class="nav-menu"><summary>Menu</summary><nav class="nav" aria-label="Mobile navigation"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide">Guide</a><a href="/lead">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a><a class="menu-de" href="/de" lang="de" hreflang="de">Deutsch</a></nav></details>
@@ -247,11 +247,11 @@
           <p><strong>Type these two lines in the Claude Code chat</strong>, one after the other.</p>
           <div class="cmd-row"><code><b>/plugin</b> marketplace add Kanevry/<span class="nw">session-orchestrator</span></code><button class="copy" type="button" data-copy="/plugin marketplace add Kanevry/session-orchestrator">Copy</button></div>
           <div class="cmd-row"><code><b>/plugin</b> install <span class="nw">session-orchestrator</span><wbr>@kanevry</code><button class="copy" type="button" data-copy="/plugin install session-orchestrator@kanevry">Copy</button></div>
-          <p class="then">Once per project: <code class="i">/bootstrap <span class="nw">--fast</span> <span class="nw">--no-interview</span></code> (skips the setup questions). Then <code class="i">/session</code> gives you a plan, and nothing in your code changes until you answer <code class="i">/go</code>.</p>
+          <p class="then">Restart Claude Code or run <code class="i">/reload-plugins</code>. Run <code class="i">/session-orchestrator:bootstrap <span class="nw">--fast</span> <span class="nw">--no-interview</span></code> once per project. Ask for a plan with <code class="i">/session-orchestrator:session feature</code>. Review it before approving with <code class="i">/session-orchestrator:go</code>. Finish with <code class="i">/session-orchestrator:close</code>.</p>
         </div>
         <div class="pane" id="p-codex">
           <h3 class="pane-h">Codex</h3>
-          <p><strong>In a terminal, once.</strong> Requires Codex CLI 0.160 or later.</p>
+          <p><strong>In a terminal, once.</strong> Requires Codex CLI 0.160 or later, 0.177.1 or later with a ChatGPT account.</p>
           <div class="cmd-row"><code>git clone https://github.com/Kanevry/session-orchestrator.git ~/Projects/session-orchestrator</code><button class="copy" type="button" data-copy="git clone https://github.com/Kanevry/session-orchestrator.git ~/Projects/session-orchestrator">Copy</button></div>
           <div class="cmd-row"><code>cd ~/Projects/session-orchestrator &amp;&amp; npm install &amp;&amp; node scripts/codex-install.mjs</code><button class="copy" type="button" data-copy="cd ~/Projects/session-orchestrator &amp;&amp; npm install &amp;&amp; node scripts/codex-install.mjs">Copy</button></div>
           <p class="then">Then start a fresh Codex task, type <code class="i">/hooks</code> and approve the Session Orchestrator hooks. Once per project: <code class="i">$session-orchestrator:bootstrap <span class="nw">--fast</span> <span class="nw">--no-interview</span></code>.</p>
@@ -259,11 +259,11 @@
         </div>
         <div class="pane" id="p-cursor">
           <h3 class="pane-h">Cursor</h3>
-          <p><strong>In a terminal, once:</strong></p>
-          <div class="cmd-row"><code>git clone https://github.com/Kanevry/session-orchestrator.git</code><button class="copy" type="button" data-copy="git clone https://github.com/Kanevry/session-orchestrator.git">Copy</button></div>
-          <div class="cmd-row"><code>cd session-orchestrator &amp;&amp; npm install</code><button class="copy" type="button" data-copy="cd session-orchestrator &amp;&amp; npm install">Copy</button></div>
-          <div class="cmd-row"><code>node scripts/cursor-install.mjs /absolute/path/to/your/project</code><button class="copy" type="button" data-copy="node scripts/cursor-install.mjs /absolute/path/to/your/project">Copy</button></div>
-          <p class="then">Then <code class="i">/bootstrap</code> once and <code class="i">/session</code> in the Cursor chat.</p>
+          <p><strong>Open Bash or Zsh in your project’s root folder.</strong> Install once per user account. If you use a clone, keep updating that clone.</p>
+          <div class="cmd-row"><code>mkdir ~/.so-cursor &amp;&amp; npm i --prefix ~/.so-cursor --ignore-scripts session-orchestrator</code><button class="copy" type="button" data-copy="mkdir ~/.so-cursor &amp;&amp; npm i --prefix ~/.so-cursor --ignore-scripts session-orchestrator">Copy</button></div>
+          <p>Then run this once per project. Keep <code class="i">~/.so-cursor</code> in place.</p>
+          <div class="cmd-row"><code>test ! -L .cursor &amp;&amp; test ! -L .cursor/rules &amp;&amp; test ! -L .cursor/commands &amp;&amp; test ! -L .cursor/skills &amp;&amp; node ~/.so-cursor/node_modules/session-orchestrator/scripts/cursor-install.mjs .</code><button class="copy" type="button" data-copy="test ! -L .cursor &amp;&amp; test ! -L .cursor/rules &amp;&amp; test ! -L .cursor/commands &amp;&amp; test ! -L .cursor/skills &amp;&amp; node ~/.so-cursor/node_modules/session-orchestrator/scripts/cursor-install.mjs .">Copy</button></div>
+          <p class="then">If you see <code class="i">SKIP</code>, check that bootstrap.md and session.md in <code class="i">.cursor/commands/</code> point to this package. Reload Cursor. In chat, run <code class="i">/bootstrap</code>, then <code class="i">/session</code>. <a href="/guide#cursor">Paths, updates and repair</a></p>
         </div>
         <div class="pane" id="p-pi">
           <h3 class="pane-h">Pi</h3>
@@ -273,7 +273,7 @@
           <p class="then">Then <code class="i">/bootstrap</code> once and <code class="i">/session</code> in Pi.</p>
         </div>
         <p class="more">The plugin is free; your coding tool has its own costs. <a href="/guide">Step by step in the guide</a></p>
-        <p class="more">Not installed yet? Let your agent <a href="/mcp">read the docs first</a>, with one URL and nothing to install.</p>
+        <p class="more">Wondering which skill can help with a failing test? <a href="/mcp">Ask the docs through your agent</a> before you install the plugin.</p>
       </div>
     </div>
   </section>
@@ -303,10 +303,10 @@
     <div class="section-heading">
       <h2 class="h2" id="next-step-h">Next step</h2>
     </div>
-    <div class="choose-grid">
+    <div class="choose-grid choose-pairs">
       <article class="choose-card">
         <h3 class="choose-when"><a href="https://agenticbuilders.at/so?utm_source=session-orchestrator&amp;utm_medium=next-step">Take the starter course</a></h3>
-        <p class="choose-get">A free starter course walks you through your first planned session.</p>
+        <p class="choose-get">A free course guides you through your first planned session, with an advanced course to follow.</p>
       </article>
       <article class="choose-card">
         <h3 class="choose-when"><a href="/lead">Run several sessions</a></h3>
@@ -315,6 +315,10 @@
       <article class="choose-card">
         <h3 class="choose-when"><a href="https://www.gotzendorfer.at/en/what-you-get?utm_source=session-orchestrator&amp;utm_medium=next-step#umgebung">Set up the plugin with the author</a></h3>
         <p class="choose-get">The author works with you to set up the pipeline, rules and limits in your repository.</p>
+      </article>
+      <article class="choose-card">
+        <h3 class="choose-when"><a href="https://www.gotzendorfer.at/en/what-you-get?utm_source=session-orchestrator&amp;utm_medium=next-step#workshops">Learn it as a team</a></h3>
+        <p class="choose-get">In the workshop, your team builds an agent workflow for a task you already do.</p>
       </article>
     </div>
   </section>

@@ -282,7 +282,7 @@ Use code blocks for structured output templates.
 
 ### Example: Minimal Skill
 
-```markdown
+````markdown
 ---
 name: lint-check
 description: >
@@ -317,7 +317,7 @@ Capture the exit code. If non-zero, parse the output for error count and file lo
 - **Warnings**: [count]
 - **Files**: [list of files with errors]
 ```
-```
+````
 
 ## Adding a New Skill
 

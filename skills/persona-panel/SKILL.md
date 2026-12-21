@@ -24,9 +24,9 @@ The user invoked `/persona-panel` with arguments: **$ARGUMENTS**. Parse them bef
 
 **Recognized flags:**
 
-- `--personas <names,...>` — comma-separated subset of catalog names to include (e.g. `physicist,ai-expert`). Default: all personas discovered in `.claude/personas/`. Names are matched case-insensitively against `<name>.md` catalog files.
+- `--personas <names,...>` — comma-separated subset of the active catalog (e.g. `physicist,ai-expert`). Names match catalog keys case-insensitively. By default, dispatch the full repo catalog or, when missing or empty, all three plugin presets.
 - `--mode <voting|hard-gate|summary>` — consolidation mode; the short forms are aliases of the Phase 4 mode names `voting-quorum`, `hard-gate-threshold` and `coordinator-summary` respectively. Default: `voting-quorum`. `summary` emits an explicit WARN that this mode adds one additional LLM call.
-- `--threshold <spec>` — quorum spec. Accepted forms: `M-of-N` where M and N are integers 1..20, `all`, or `any`. Parsed by `scripts/lib/persona-panel/threshold.mjs::parseThreshold()`. Default: `all` for `hard-gate-threshold`. In `voting-quorum` the majority default of Phase 4 applies unless `--quorum <M>` overrides it.
+- `--threshold <spec>` — quorum spec. Accepted forms: `M-of-N` where M and N are integers 1..20, `all`, or `any`. Parsed by `scripts/lib/persona-panel/threshold.mjs::parseThreshold()`. Default: `all` for `hard-gate-threshold`. For `voting-quorum`, see Phase 4 for the default when no threshold or quorum is given.
 - `--quorum <M>` — integer M-of-N override for `voting-quorum` (see Phase 4).
 - `--grounding <off|re-derive>` — Grounding-Review mode (#730 Epic H). `off` (default): personas evaluate the target as-is. `re-derive`: each persona independently re-derives supporting sources via Read/Grep/Glob instead of trusting a "Sources" section the target may already assert, and reports them as `derived_sources`. Advisory-only in v1 — never influences `final_verdict`. See `skills/persona-panel/persona-format.md` § "Grounding Mode (optional)".
 - `--lines <start>-<end>` — restrict the review to a line range of the target (validated in Phase 2: start ≤ end, both positive integers).
@@ -48,7 +48,7 @@ The user invoked `/persona-panel` with arguments: **$ARGUMENTS**. Parse them bef
 ```
 /persona-panel src/app/api/invoices.ts
 ```
-All `.claude/personas/*.md` are dispatched, voting consolidation, sidecar written.
+Dispatches the entire active catalog, consolidates votes and writes a sidecar.
 
 ```
 /persona-panel src/app/api/invoices.ts --personas physicist,ai-expert
@@ -77,9 +77,9 @@ Persona Panel runs any number of catalog-defined personas in parallel against a 
 coordinator consolidates the verdicts into a final result using one of three configurable modes
 and persists a sidecar record for audit and trend-tracking.
 
-The catalog lives in `.claude/personas/*.md` — per-repo, never plugin-central. This is
-intentional: climate-research repos need physicists; SaaS repos need buyer personas;
-compliance repos need auditors. Plugin-central catalogs block that diversity.
+The repo catalog in `.claude/personas/` always takes precedence. Only `/persona-panel`
+uses the three plugin presets when that directory is missing or empty. Wave gates
+continue to call `loadCatalog()` without fallback.
 
 ## What a panel verdict can carry
 
@@ -114,24 +114,19 @@ Measured with this user prompt through `claude -p` (`claude-sonnet-5-5`, no tool
 
 ## Bundled Presets
 
-The plugin ships one ready-made preset alongside the general `templates/personas/` catalog: a
-3-lens PM/Designer/Engineer panel at `skills/persona-panel/presets/` (`pm-lens.md`,
+The plugin ships a PM/Designer/Engineer panel at `skills/persona-panel/presets/` (`pm-lens.md`,
 `designer-lens.md`, `engineer-lens.md`; tier `domain-expert`). Each lens audits one assumption
 dimension — value (PM), usability (Designer), feasibility (Engineer) — as three parallel
 domain-expert personas rather than one reviewer working all three serially.
 
-Reach for it on feature/PRD/design reviews in a repo whose `.claude/personas/` is empty or
-missing and no domain-specific catalog exists yet. It is a starting point, not a substitute —
-the per-repo catalog philosophy above still holds; copy and adapt into the project's own
-catalog rather than referencing the plugin copy in place.
+The panel loads these presets directly for repos without a catalog. To customize them,
+open the `presets/` directory next to this installed `SKILL.md`. Copy the three files
+into an empty `.claude/personas/` directory in the project and edit the copies there.
+Keep any existing catalog intact.
 
-Install:
-```bash
-mkdir -p .claude/personas
-# Claude Code has no `plugin dir` subcommand — resolve the install path from the cache.
-SO_DIR="$(dirname "$(find ~/.claude/plugins/cache -path '*session-orchestrator*' -name package.json 2>/dev/null | head -1)")"
-cp "$SO_DIR/skills/persona-panel/presets/"*.md .claude/personas/
-```
+**Build no further personas until E4 is refuted** (see E4 in
+[What a panel verdict can carry](#what-a-panel-verdict-can-carry)): personas did not beat a
+plain reviewer, so more of them add cost, not findings.
 
 ## Phase 0: Bootstrap Gate
 
@@ -146,32 +141,39 @@ Do NOT proceed past Phase 0 if GATE_CLOSED. There is no bypass. Refer to
 
 ## Phase 1: Catalog Discovery
 
-Load the per-repo persona catalog via `loadCatalog()` from
-`scripts/lib/persona-panel/catalog-loader.mjs`.
+Use `loadPanelCatalog` from `scripts/lib/persona-panel/catalog-loader.mjs` with the current
+project root. An explicit `personasDir` disables fallback.
 
-**Failure modes — all are hard stops:**
-
-**(a) `.claude/personas/` directory missing:**
-```
-Error (exit 2): .claude/personas/ directory not found in this repo.
-Create persona files there to use /persona-panel.
-See templates/personas/ for starter templates (issue #458).
+```js
+const { catalog, source } = await loadPanelCatalog({ projectRoot });
 ```
 
-**(b) `.claude/personas/` present but empty (no `.md` files):**
+**(a) Missing or (b) empty `.claude/personas/`** selects the three plugin presets.
+Print exactly one catalog status line, including on `--dry-run`. For `source === 'plugin-presets'` print
 ```
-Error (exit 2): .claude/personas/ exists but contains no persona files (*.md).
-Add at least one persona file to use /persona-panel.
-See templates/personas/ for starter templates (issue #458).
+persona-panel: kein eigener Katalog in .claude/personas/ — nutze die 3 Plugin-Presets (pm-lens, designer-lens, engineer-lens).
 ```
+
+For `source === 'repo'` print
+```
+Catalog: [N] personas loaded from .claude/personas/. Tier breakdown: domain-expert [N], buyer-persona [N], compliance [N], custom [N].
+```
+
+For `--personas <names>`, lowercase the names and select only matching keys from the returned
+`catalog` Map. This also selects presets (e.g. `--personas pm-lens,designer-lens`). Never merge
+catalogs or retry a missing name against another source. Report the active set.
 
 **(c) `--personas <name>` arg specified but `name` not found in catalog:**
 ```
-Error (exit 1): Persona "<name>" not found in .claude/personas/.
+Error (exit 1): Persona "<name>" not found in the active catalog.
 Available personas: <list of names from catalog>.
 ```
 
-**(d) Malformed YAML frontmatter in a catalog file:**
+**(d) Catalog errors:** Report the loader error and exit 1. Invalid personas, duplicate names,
+path guard failures and read errors other than the missing default directory stop the run.
+If the default directory contains Markdown persona files but none has a valid filename,
+stop before fallback. Ignore `README.md` and hidden files when checking for misnamed personas.
+Example for malformed YAML
 ```
 Error (exit 1): Malformed YAML in .claude/personas/<filename>.md at line <N>: <error>.
 Fix the frontmatter before running /persona-panel.
@@ -188,13 +190,6 @@ AJV compile, the loader inspects each persona's `output_contract` object for for
 `$ref`, `$defs`, `allOf`, `anyOf`. Any occurrence triggers failure mode (d). This structural
 pre-check runs BEFORE `ajv.compile()`. The AJV compile call wraps in a 2-second AbortSignal
 timeout to guard against pathological schema inputs.
-
-After successful load, emit a one-line status banner:
-```
-Catalog: [N] personas loaded from .claude/personas/. Tier breakdown: domain-expert [N], buyer-persona [N], compliance [N], custom [N].
-```
-
-If `--personas <names>` was passed, filter to the named subset. Report the active set.
 
 ## Phase 2: Target-Input-Resolution
 
@@ -278,14 +273,15 @@ After all agents complete, run consolidation via `scripts/lib/persona-panel/cons
 
 ### `voting-quorum` (default)
 
-Deterministic M-of-N threshold. Default M = ceil(N / 2) + 1 (simple majority). Override with
-`--quorum <M>`.
+Count the personas actually dispatched after selection and the cap as N.
+Without an explicit `--threshold` or `--quorum`, use `majorityThreshold(N)` from
+`scripts/lib/persona-panel/consolidator.mjs`. A strict majority needs floor(N / 2) + 1 passes,
+so the three presets need two passes. An exact tie misses this default.
+For `--quorum <M>`, use M-of-N. Parse explicit thresholds with `parseThreshold()`.
 
-- Count personas whose `verdict == "pass"`.
-- If pass-count >= M: final-verdict = `"pass"`.
-- If pass-count < M: final-verdict = `"fail"`.
-- Tie: impossible when M > N/2. If M == ceil(N/2) exactly and count == M - 1: final-verdict =
-  `"fail"` (ties go to FAIL).
+Use the consolidator's `final_verdict` in the sidecar. Unanimous pass yields `PROCEED`.
+Meeting the threshold with dissent yields `PROCEED_WITH_FOLLOWUPS`. Fewer passes yield
+`BLOCKED`. Record dissent even when the threshold is met.
 
 ### `hard-gate-threshold`
 
@@ -327,6 +323,8 @@ Write the sidecar record and emit the final report.
 
 ### Sidecar Persistence
 
+Always record the Phase 1 `source` as a top-level field, even when `--personas` selects a subset.
+
 **Run ID generation (H1 security guard):**
 ```js
 const runId = randomUUID().slice(0, 8); // format: [a-z0-9-]{8}
@@ -344,61 +342,59 @@ Validate the sidecar target path with `validatePathInsideProject(sidecarAbsPath,
 (H1 path guard) before writing.
 
 **Schema validation (security M3 — validate BEFORE write):**
-Validate the sidecar object against `agents/schemas/persona-panel-sidecar.schema.json` using
-`validateAgentOutput()` from `scripts/lib/agent-output-schema.mjs` (AJV 2020-12). If
-validation fails: print the AJV errors to stderr and exit 1 — never write an invalid sidecar.
+Call `const checked = await validatePanelSidecar(sidecar)` from
+`scripts/lib/persona-panel/persona-runner.mjs`. It validates new records against
+`agents/schemas/persona-panel-sidecar.schema.json` (AJV 2020-12) and requires the catalog source.
+If `checked.ok` is false or the call fails, print the errors to stderr and exit 1 without writing.
 
-**Write via `writeJsonAtomic()` from `scripts/lib/io.mjs`** (atomic tmp-then-rename to prevent
-partial writes).
+**Write the validated payload** with `await writeJsonAtomic(sidecarAbsPath, checked.parsed)`
+from `scripts/lib/io.mjs` (atomic tmp-then-rename).
 
-**Sidecar schema shape** (matched by `agents/schemas/persona-panel-sidecar.schema.json`):
+**Sidecar schema shape** for a single selected preset (synthetic example).
+
+Use the actual model ID and the 16 hex digits returned by `computePromptHash()`.
+Record one output per invocation, including timeouts and dispatch errors. Use the
+consolidator's result for the tally and verdict. With grounding enabled, include
+the reported `derived_sources` and the optional `consolidation.grounding_diff`.
+See `agents/schemas/persona-panel-sidecar.schema.json` for the optional fields.
 
 ```json
 {
-  "run_id": "<string, 1-64 chars [a-z0-9-]>",
-  "target": "<absolute path to reviewed file>",
+  "schema_version": 1,
+  "iso_timestamp": "2026-05-20T14-30-00Z",
+  "run_id": "a1b2c3d4",
+  "target": "/project/docs/draft.md",
+  "source": "plugin-presets",
   "personas_invoked": [
     {
-      "name": "<persona name>",
-      "version": "<string>",
-      "model": "<full model ID used>",
-      "prompt_hash": "<sha256 of canonicalized prompt — see persona-format.md>",
-      "timestamp_start": "<ISO 8601>",
-      "timestamp_end": "<ISO 8601>",
-      "token_usage": {
-        "input": "<integer>",
-        "output": "<integer>",
-        "cache_read": "<integer>",
-        "cache_creation": "<integer>"
-      }
+      "name": "pm-lens",
+      "version": "1",
+      "model": "example-model",
+      "prompt_hash": "3fa2d176ae8f9254",
+      "timestamp_start": "2026-05-20T14:29:30Z",
+      "timestamp_end": "2026-05-20T14:30:00Z",
+      "token_usage": { "input": 320, "output": 48, "cache_read": 0, "cache_creation": 0 }
     }
   ],
   "outputs": [
     {
-      "persona_name": "<string>",
-      "verdict": "<pass|fail|warn>",
-      "rationale": "<string, max 4096 chars>",
-      "recommendations": ["<string>"],
-      "derived_sources": [
-        { "path": "<string, optional — only when groundingMode='re-derive'>", "supports_claim": "<string, optional>" }
-      ]
+      "persona_name": "pm-lens",
+      "mode": "validated",
+      "ok": true,
+      "verdict": "pass",
+      "rationale": "The draft names a measurable outcome for the onboarding change.",
+      "recommendations": []
     }
   ],
   "consolidation": {
-    "mode_used": "<voting-quorum|hard-gate-threshold|coordinator-summary>",
-    "final_verdict": "<PROCEED|PROCEED_WITH_FOLLOWUPS|BLOCKED|REQUIRES_COORDINATOR>",
-    "votes": { "pass": "<integer>", "fail": "<integer>", "warn": "<integer>", "error": "<integer>", "total": "<integer>" },
-    "threshold": "<string, e.g. all or 3-of-5>",
-    "threshold_met": "<boolean>",
-    "dissenting_personas": ["<name>"],
-    "tie_break_applied": "<boolean>",
-    "aggregator_warning": "<string, only in coordinator-summary mode>",
-    "notes": ["<string>"],
-    "grounding_diff": {
-      "unconfirmed_author_sources": ["<string, optional — only when authorSources was supplied>"],
-      "newly_derived": ["<string>"],
-      "personas_reporting": "<integer>"
-    }
+    "mode_used": "voting-quorum",
+    "final_verdict": "PROCEED",
+    "votes": { "pass": 1, "fail": 0, "warn": 0, "error": 0, "total": 1 },
+    "threshold": "1-of-1",
+    "threshold_met": true,
+    "dissenting_personas": [],
+    "tie_break_applied": true,
+    "notes": []
   }
 }
 ```
@@ -447,7 +443,7 @@ result. If `final_verdict == "PROCEED_WITH_FOLLOWUPS"` (warn): exit 0 with a war
 
 ## Anti-Patterns
 
-- Running without a catalog — Phase 1 must gate on catalog existence.
+- Dispatching with an empty catalog or masking repo validation errors with plugin presets.
 - Using a single persona as a "quick check" — dispatch all catalog members unless `--personas`
   restricts deliberately. The value is the N-dimensional view.
 - Ignoring dissenting personas in `voting-quorum` — record them in the sidecar even when the
@@ -460,7 +456,7 @@ result. If `final_verdict == "PROCEED_WITH_FOLLOWUPS"` (warn): exit 0 with a war
 
 - `scripts/lib/persona-panel/threshold.mjs` — parseThreshold() for `--threshold` specs
 - `agents/schemas/persona-panel-sidecar.schema.json` — sidecar JSON Schema (Draft 2020-12)
-- `scripts/lib/persona-panel/catalog-loader.mjs` — loadCatalog() implementation
+- `scripts/lib/persona-panel/catalog-loader.mjs` — loadPanelCatalog() for the panel and loadCatalog() for wave gates
 - `scripts/lib/persona-panel/persona-runner.mjs` — buildPersonaPrompt() implementation
 - `scripts/lib/persona-panel/consolidator.mjs` — consolidation logic (3 modes)
 - `scripts/lib/persona-panel/compare.mjs` — Compare Mode prompts and result

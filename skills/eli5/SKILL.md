@@ -12,12 +12,12 @@ Say it again in plain words. Same facts, in the order he needs them.
 
 ## Invocation
 
-Invoked as `/eli5 [topic]` with arguments: **$ARGUMENTS**.
+Use the full name your client shows for `eli5` in your chosen Session Orchestrator edition. Pass an optional topic as **$ARGUMENTS**.
 
 The argument is optional and is a topic, in prose. If `$ARGUMENTS` is empty, the target is my own last substantial output in this conversation; if there is none yet, say so rather than picking a topic for him.
 
-- `/eli5` — restate what I just said.
-- `/eli5 warum ist der Regel-Korpus voll?` — explain that, grounded in what this session measured.
+- No topic — restate what I just said.
+- `Warum ist der Regel-Korpus voll?` — explain that, grounded in what this session measured.
 
 ## The frame
 
@@ -27,8 +27,8 @@ He owns this repo. He is not missing knowledge, he is missing observation — he
 
 ## What to restate
 
-- `/eli5` — my last substantial output in this conversation. If there is none yet, say so instead of inventing a topic.
-- `/eli5 <topic>` — that topic (`$ARGUMENTS`), grounded in what THIS session already measured: name the file, command, or record it came from. If it was never measured here, say that rather than filling the gap from memory.
+- No topic — my last substantial output in this conversation. If there is none yet, say so instead of inventing a topic.
+- With a topic — explain `$ARGUMENTS` using what this session already measured. Name the file, command, or record it came from. If it was never measured here, say that rather than filling the gap from memory.
 
 Answer in the operator's language: `owner.language` from the owner config when the harness defines one (session-orchestrator: `~/.config/session-orchestrator/owner.yaml`), falling back to `en` when there is no such file, it is unreadable, or the key is absent — and follow the operator's own language the moment he writes in another one.
 
@@ -50,4 +50,4 @@ The output is text, so there is no picture to draw. When options differ in somet
 
 - **Not shorter by default.** Eight lines before may be eight lines after. Reorder first; cut only filler.
 - **Not a children's explanation.** The label is a poster, the reader is an expert who was not in the room.
-- **Not a second attempt at the answer.** If the first answer was wrong, fix the answer — `/eli5` restates, it never re-derives.
+- **Not a second attempt at the answer.** If the first answer was wrong, fix the answer. The `eli5` skill only restates the answer.

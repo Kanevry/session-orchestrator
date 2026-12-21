@@ -123,13 +123,15 @@ Metrics output (for consuming skills to capture):
 ```json
 {
   "variant": "full-gate",
-  "duration_seconds": null,
-  "typecheck": {"status": "pass|fail|skip", "error_count": 0},
-  "test": {"status": "pass|fail|skip", "total": 0, "passed": 0},
-  "lint": {"status": "pass|fail|skip", "warnings": 0},
+  "duration_seconds": 0,
+  "typecheck": {"status": "pass|fail|skip", "error_count": 0, "duration_seconds": 0.0},
+  "test": {"status": "pass|fail|skip", "total": 0, "passed": 0, "duration_seconds": 0.0},
+  "lint": {"status": "pass|fail|skip", "warnings": 0, "duration_seconds": 0.0},
   "debug_artifacts": []
 }
 ```
+
+Each check that was spawned carries its own `duration_seconds` from the monotonic clock, to the millisecond; a skipped or stubbed check has none (#2392). `scripts/run-quality-gate.mjs` and the remote pre-push gate copy them into `gate_durations` on `orchestrator.quality_gate.*`, and `scripts/quality-pulse.mjs` compares the newest passed Full Gate run per check with the median of the up to ten before it (`gate_durations` in its output; `null` under five runs).
 
 ## Variant 4: Per-File
 

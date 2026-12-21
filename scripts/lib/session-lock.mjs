@@ -39,7 +39,7 @@ import { performance } from 'node:perf_hooks';
 import { classifyMode } from './exclusivity-matrix.mjs';
 import { isLockShape, isValidLockTtlHours } from './session-lock-shape.mjs';
 import { isPidAliveOnHost, tryAcquireFileLock, releaseFileLock } from './file-lock.mjs';
-import { writeJsonAtomicSync } from './io.mjs';
+import { sleepSync, writeJsonAtomicSync } from './io.mjs';
 import { hostnamesMatch, lockHostCandidate, recordHostAlias, stableHostname } from './host-identity.mjs';
 import { isSafeSessionId } from './fleet-protocol.mjs';
 
@@ -121,7 +121,7 @@ export function mutatePrimaryLock(repoRoot, mutate, retryMs = 0) {
       if (guard.reason === 'fs-error') return { ok: false, reason: 'fs-error', error: guard.error };
       const remaining = deadline - performance.now();
       if (remaining <= 0 || attempt + 1 >= attempts) return { ok: false, reason: 'busy' };
-      sleepPrimaryWrite(Math.min(PRIMARY_WRITE_POLL_MS, remaining));
+      sleepSync(Math.min(PRIMARY_WRITE_POLL_MS, remaining));
     }
     try {
       return mutate();
@@ -182,16 +182,6 @@ export async function reportStaleAcquireGuard(repoRoot) {
     return true;
   } catch { /* a transient guard may already be gone */ }
   return false;
-}
-
-/** Same synchronous, CPU-cheap polling cadence as the underlying primitive. */
-function sleepPrimaryWrite(ms) {
-  const end = performance.now() + ms;
-  try {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  } catch {
-    while (performance.now() < end) { /* fallback for runtimes without Atomics.wait */ }
-  }
 }
 
 /**

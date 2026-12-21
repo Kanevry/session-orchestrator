@@ -1,54 +1,38 @@
 /**
- * io.mjs — Dependency-free leaf for Session Config file IO.
+ * io.mjs — Shared Session Config file IO.
  *
  * Holds the shared `readConfigFile` primitive so that both the orchestrator
  * (config.mjs) and the per-section parsers (e.g. config/cross-repo.mjs) can
- * import it without forming a cycle. This module imports ONLY Node built-ins —
- * never config.mjs, never any sibling config/*.mjs parser.
+ * import it without forming a cycle. Only Node built-ins are loaded
+ * up front. The lazy platform resolver has no dependency on config parsers.
  *
  * Extracted from config.mjs to break the length-2 cycle
  * config.mjs ⇄ config/cross-repo.mjs (issue #664).
  */
 
-import { readFile, access } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /**
- * Read CLAUDE.md or AGENTS.md from the project root.
- * Precedence: if AGENTS.md exists AND env var SO_PLATFORM === "codex" or "pi", prefer AGENTS.md.
- * Otherwise CLAUDE.md. Throws if neither file found.
+ * Read the first nonempty instruction file. An existing file without a
+ * Session Config still wins. Throw when neither file can be used.
  * @param {string} projectRoot — absolute path to project root
  * @returns {Promise<string>} file contents as string (CRLF-tolerant)
  */
 export async function readConfigFile(projectRoot) {
-  const claudeMd = join(projectRoot, 'CLAUDE.md');
-  const agentsMd = join(projectRoot, 'AGENTS.md');
-
-  const prefersAgents = process.env.SO_PLATFORM === 'codex' || process.env.SO_PLATFORM === 'pi';
-
-  if (prefersAgents) {
-    // Prefer AGENTS.md for Codex/Pi platforms
+  // Use the same host detection as the CLI and MCP without loading platform
+  // helpers for callers that only parse text. Keep path overrides CLI-only.
+  const { detectPlatform, resolveConfigFile } = await import('../platform.mjs');
+  const names = ['CLAUDE.md', 'AGENTS.md'];
+  if (resolveConfigFile(detectPlatform(projectRoot)) === 'AGENTS.md') names.reverse();
+  for (const name of names) {
+    const file = join(projectRoot, name);
     try {
-      await access(agentsMd);
-      return await readFile(agentsMd, 'utf8');
+      const info = await stat(file);
+      if (info.isFile() && info.size > 0) return await readFile(file, 'utf8');
     } catch {
-      // Fall through to CLAUDE.md
+      // Preserve the alternate-file fallback on an inaccessible file.
     }
   }
-
-  try {
-    await access(claudeMd);
-    return await readFile(claudeMd, 'utf8');
-  } catch {
-    // Try AGENTS.md as fallback (non-Codex)
-  }
-
-  try {
-    await access(agentsMd);
-    return await readFile(agentsMd, 'utf8');
-  } catch {
-    // Neither found
-  }
-
   throw new Error(`config.mjs: neither CLAUDE.md nor AGENTS.md found in '${projectRoot}'`);
 }

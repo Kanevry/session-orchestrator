@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFi
 import { isBuiltin } from 'node:module';
 import { dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 
+import { TEXT_BYTE_LIMIT } from '../directory-preflight.mjs';
 import { listRepoFiles } from '../validate/repo-files.mjs';
 import { assertSafeOutDir, CLAUDE_MARKETPLACE_PATH, claudeMarketplaceText, claudeRepoProblem, ExportRefusedError, githubUrl, ICON_PATH,
   marketplaceNameOf } from './package.mjs';
@@ -11,14 +12,14 @@ import { compileEntries } from './claude-full-bundle.mjs';
 import { analyzeAssets, restoreSourceUrls } from './claude-full-assets.mjs';
 import { vendorPartitions } from './claude-full-vendor.mjs';
 import { foldPrivateChunks, groupSharedChunks } from './claude-full-chunks.mjs';
-import { copyInstructions, sharedReferenceViolations, TEST_PATH } from './claude-full-skills.mjs';
+import { RUNNER_API, copyInstructions, rewriteDocumentLinks, sharedReferenceViolations, TEST_PATH } from './claude-full-skills.mjs';
 import { applyOutputRewrites, credentialEnvText, hookGrantViolations, mcpClosure, mcpLaunchEntries } from './claude-full-checks.mjs';
 import { bundledPackages, noticeText } from './claude-full-notice.mjs';
 
 import { smokeHooks } from './claude-full-smoke.mjs';
 
-// BV-004: the directory portal rejects more than 512 files or a text file
-// above 256 KiB (#2299). With --repo the output includes and counts
+// BV-004: automated review requires at most 512 files and text files
+// under 256 KiB (#2299). With --repo the output includes and counts
 // .claude-plugin/marketplace.json (#2410). After removing redundant skill
 // entries, merging shared references and avoiding calls at module load
 // (#2453), --repo ships 496 files (505 before, both measured 2026-12-12). The
@@ -26,7 +27,6 @@ import { smokeHooks } from './claude-full-smoke.mjs';
 // the output (.gitignore, workflow files).
 // Revisit when the portal changes either limit or a build exceeds 505: then
 // shrink the output, do not raise this toward 512.
-const LIMIT = 262144;
 const MAX_FILES = 505;
 const forbidden = /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|\.env[^/]*)$|^(?:bin|site)\//;
 const manifests = new Set(['hooks/hooks.json', '.claude-plugin/plugin.json', 'monitors.json', 'monitors/monitors.json', '.mcp.json']);
@@ -37,7 +37,9 @@ const manifests = new Set(['hooks/hooks.json', '.claude-plugin/plugin.json', 'mo
 const pluginRootData = new Set(['.orchestrator/policy/blocked-commands.json']);
 // The directory validator requires a README (README_MISSING) and the listing a
 // license. Both ship from the repo: already public text, no edition wording.
-const rootDocs = new Set(['README.md', 'LICENSE']);
+// /backlog requires its contract before the first run. Frozen eval rubrics
+// link to the standard by file path and must keep their original bytes.
+const rootDocs = new Set(['README.md', 'LICENSE', 'docs/backlog-refinement.md', 'docs/eval/aiat-llm-eval-v1.md']);
 // Plugin-root files that bootstrap reads or copies by path (#2399): the
 // Hard Rules block, the loop body and the minimal public templates (the
 // CLAUDE.md template also yields AGENTS.md on Codex). The rule
@@ -47,9 +49,9 @@ const rootDocs = new Set(['README.md', 'LICENSE']);
 // templates/<id>/ do not ship (28 files with package.json, over the limit).
 const bootstrapTemplates = new Set(['templates/_shared/harte-regeln.md', 'templates/_shared/loop.md',
   'templates/_minimal/CLAUDE.md.tmpl', 'templates/_minimal/README.md.tmpl', 'templates/_minimal/gitignore.tmpl']);
-// Markdown that bootstrap copies verbatim into a consumer repo: shipped as a
-// file, never merged into references.md (the cp glob would find nothing).
-const verbatimInstructions = /^skills\/bootstrap\/templates\/agents\/[^/]+\.md$/;
+// Both the bootstrap copy glob and the persona catalog reader need files
+// on disk. A merged Markdown section cannot be read as a preset (#2491).
+const verbatimInstructions = /^skills\/(?:(?:bootstrap\/templates\/agents|persona-panel\/presets)\/[^/]+|eval\/rubric-v\d+)\.md$/;
 const RULE_ENTRY = /^-\s+`([^`<>]+\.md)`/gm;
 /** Rule files listed in rules/_index.md, as repo paths. */
 function ruleFiles(index) {
@@ -127,7 +129,8 @@ const define = { 'process.env.CLANK_EVENT_SECRET': 'undefined', 'process.env.CLA
 // Shippable files the edition leaves out. The remote baseline fetcher reads
 // GITLAB_TOKEN and serves only the private baseline (docs/baseline.md); its
 // instructions are rewritten in OUTPUT_REWRITES (#2299).
-const editionExcluded = new Set(['scripts/lib/fetch-baseline.mjs']);
+// The nested ignore file covers only node_modules and pnpm-lock.yaml, neither of which ships.
+const editionExcluded = new Set(['scripts/lib/fetch-baseline.mjs', 'skills/vault-sync/.gitignore']);
 // `network.hosts` in plugin.json is display-only (`claude plugin validate`
 // lists it; it allows and limits nothing). Hosts the shipped code fetches by
 // default or after consent, measured 2026-12-02 on the output: npm update
@@ -145,7 +148,7 @@ function measure(files) {
   for (const [file, { kind, data }] of files) {
     breakdown[kind]++;
     if (!largest_file || data.length > largest_file.bytes) largest_file = { file, bytes: data.length };
-    if (data.length > LIMIT) over_256_kib.push({ file, bytes: data.length, text: isUtf8(data) && !data.includes(0) });
+    if (data.length >= TEXT_BYTE_LIMIT) over_256_kib.push({ file, bytes: data.length, text: isUtf8(data) && !data.includes(0) });
   }
   return { total_files: files.size, breakdown, over_256_kib, largest_file };
 }
@@ -179,10 +182,27 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
   // copied verbatim and surface in bare_imports. Revisit when one is added.
   const skillScripts = new Set([...allowed].filter((f) => f.startsWith('skills/') && /\.m?js$/.test(f) && !TEST_PATH.test(f)));
   const census = censusClaudeFull(repoRoot, { bundledSkills: skillScripts });
-  const { classes, targets, sources, relocations, dynamic, edges } = analyzeAssets(repoRoot, census, tracked);
-  for (const file of skillScripts) targets.add(file);
-  const additional = { a: [], b: [], c: [] };
+  const files = new Map();
+  const put = (file, data, kind) => files.set(file, { data: Buffer.from(data), kind });
+  const copy = (file, kind) => put(file, readFileSync(join(repoRoot, file)), kind);
+  const verbatim = [...allowed].filter((f) => verbatimInstructions.test(f));
+  const { split_violations: reference_split_violations, backticks, runner: { libraries, rubric } } =
+    copyInstructions(repoRoot, allowed, (file, data) => put(file, data, file.split('/')[0]),
+      new Set([...skillScripts, ...verbatim]));
+  for (const file of verbatim) copy(file, 'skills');
   const analyzed = new Set(census.closure.files);
+  const helpers = [...libraries].sort().map((id) => 'scripts/lib/' + id + '.mjs');
+  for (const file of helpers) {
+    if (!allowed.has(file)) throw new ExportRefusedError('Missing runner module: ' + file);
+  }
+  for (const file of measureClosures(helpers, allowed, (f) => readFileSync(join(repoRoot, f))).files) analyzed.add(file);
+  const { classes, targets, sources, relocations, dynamic, edges } = analyzeAssets(repoRoot, { closure: { files: [...analyzed] } }, tracked);
+  for (const file of skillScripts) targets.add(file);
+  // Keep the sidecar validator in the split graph with its existing Ajv
+  // dependencies, and only while the panel guide imports it directly.
+  const validator = 'scripts/lib/agent-output-schema.mjs';
+  if (files.get('skills/persona-panel/SKILL.md')?.data.toString().includes('`' + validator + '`')) targets.add(validator);
+  const additional = { a: [], b: [], c: [] };
   // A statically named subprocess can itself read plugin data. Follow its
   // import closure too, keeping the original census denominator in the report.
   for (const file of targets) {
@@ -197,14 +217,6 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
     for (const [path, text] of extra.sources) sources.set(path, text);
     for (const key of Object.keys(additional)) additional[key].push(...extra.classes[key]);
   }
-  const files = new Map();
-  const put = (file, data, kind) => files.set(file, { data: Buffer.from(data), kind });
-  const copy = (file, kind) => put(file, readFileSync(join(repoRoot, file)), kind);
-  const verbatim = [...allowed].filter((f) => verbatimInstructions.test(f));
-  const { split_violations: reference_split_violations, backticks } =
-    copyInstructions(repoRoot, allowed, (file, data) => put(file, data, file.split('/')[0]),
-      new Set([...skillScripts, ...verbatim]));
-  for (const file of verbatim) copy(file, 'skills');
   const editionAssets = new Set(bootstrapTemplates);
   if (allowed.has('rules/_index.md')) {
     editionAssets.add('rules/_index.md');
@@ -297,7 +309,7 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
     recordOutputs();
     baseline = measure(files);
     if (baseline.total_files > MAX_FILES || baseline.over_256_kib.length) {
-      await foldPrivateChunks(repoRoot, outDir, result, outputs, LIMIT);
+      await foldPrivateChunks(repoRoot, outDir, result, outputs, TEXT_BYTE_LIMIT - 1);
       recordOutputs();
       private_chunks = measure(files);
       await groupSharedChunks(repoRoot, outDir, result, outputs);
@@ -310,7 +322,7 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
         });
         lastBuild = result;
         outputs = new Map(result.outputFiles.map((file) => [file.path, file.contents]));
-        await foldPrivateChunks(repoRoot, outDir, result, outputs, LIMIT);
+        await foldPrivateChunks(repoRoot, outDir, result, outputs, TEXT_BYTE_LIMIT - 1);
         await groupSharedChunks(repoRoot, outDir, result, outputs);
         // The auxiliary entry points request esbuild split boundaries. Only
         // their imported chunks belong in the plugin when the entry is unused.
@@ -330,14 +342,31 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
       { splitting: false, plugins: [sourcePlugin], define });
     for (const { path, contents } of mcpBuild.outputFiles) put(relative(outDir, path), finish(relative(outDir, path), contents), 'scripts');
   }
+  // One additional ESM file. Literal lazy imports keep opt-in modules
+  // dormant and prevent additional chunks or changes to hook/CLI closures.
+  let runnerBuild;
+  if (libraries.size || rubric) {
+    if (rubric && !files.has('scripts/lib/profiles/registry.mjs')) throw new ExportRefusedError('Missing bundled profile registry');
+    if (tracked.has(RUNNER_API) || files.has(RUNNER_API)) throw new ExportRefusedError('Reserved path: ' + RUNNER_API);
+    const cases = [...libraries].sort().map(id =>
+      'case "' + id + '": return import("./scripts/lib/' + id + '.mjs");');
+    const contents = 'export function load(id) { switch (id) {' + cases.join('\n') +
+      'default: throw new Error("Unknown runner module"); }}' + rubric;
+    runnerBuild = await compileEntries(repoRoot, outDir, [], {
+      stdin: { contents, resolveDir: repoRoot }, charset: 'utf8', splitting: false, plugins: [sourcePlugin], define,
+    });
+    put(RUNNER_API, finish(RUNNER_API, runnerBuild.outputFiles[0].contents), 'scripts');
+  }
+  const builds = [lastBuild, mcpBuild, runnerBuild];
   // The repository NOTICE (attributions of shipped skill text) plus the
   // license texts of every package esbuild bundled into the scripts.
-  const packages = bundledPackages(repoRoot, [lastBuild, mcpBuild]);
+  const packages = bundledPackages(repoRoot, builds);
   const ownNotice = allowed.has('NOTICE') ? readFileSync(join(repoRoot, 'NOTICE'), 'utf8') : null;
   const notice = noticeText(repoRoot, packages, ownNotice);
   if (packages.length || ownNotice !== null) put('NOTICE', notice.text, 'assets');
   const output_rewrites = applyOutputRewrites(files, (file, text) => put(file, text, files.get(file).kind));
   let readme_rewritten_links = [];
+  const document_violations = [];
   // Why the public-export policy could not be read: every unshipped README
   // link then stays relative and fails the build (review note 413775).
   let readme_policy_error = null;
@@ -345,8 +374,22 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
     const { loadPublicExportPolicy, isPublicExportExcluded } = await import('../validate/check-owner-leakage.mjs');
     const policy = loadPublicExportPolicy(repoRoot);
     if (!policy.ok) readme_policy_error = policy.reason;
-    const readme = rewriteReadmeLinks(files.get('README.md').data.toString(), (target) => files.has(target),
-      (target) => tracked.has(target) && policy.ok && !isPublicExportExcluded(target, policy.excludes, policy.includes));
+    const inPublic = target => tracked.has(target) && policy.ok && !isPublicExportExcluded(target, policy.excludes, policy.includes);
+    const readme = rewriteReadmeLinks(files.get('README.md').data.toString(), target => files.has(target), inPublic);
+    // Keep local destinations and frozen files intact. Only point to source
+    // and documentation that the public snapshot actually contains.
+    for (const [file, { kind, data }] of files) {
+      if (!/^(?:docs|skills)\/.*\.md$/.test(file) || verbatimInstructions.test(file)) continue;
+      const body = data.toString();
+      if (!body.includes(']')) continue;
+      const updated = rewriteDocumentLinks(body, file, file, files, target => {
+        if (files.has(target) || !/^(?:docs|scripts)\/.*\.(?:md|mjs)$/.test(target)) return null;
+        if (inPublic(target)) return PUBLIC_BLOB + target.split('/').map(encodeURIComponent).join('/');
+        document_violations.push({ file, target });
+        return null;
+      });
+      if (updated !== body) put(file, updated, kind);
+    }
     readme_rewritten_links = readme.rewritten;
     put('README.md', repo ? rewriteInstallLines(readme.text, pluginName, repo) : readme.text, files.get('README.md').kind);
   } else if (repo) throw new ExportRefusedError('--repo needs a README.md with the install lines');
@@ -357,7 +400,7 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
     if (entries.has(file)) chmodSync(path, statSync(join(repoRoot, file)).mode & 0o777);
   }
   const measured = measure(files);
-  const reference_violations = [];
+  const reference_violations = [...document_violations];
   for (const [file, { kind, data }] of files) {
     const body = data.toString();
     if (kind === 'manifests') {
@@ -381,7 +424,7 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
     if (!/\.[cm]?js$/.test(file)) continue;
     for (const found of bareImports(data.toString(), file)) bare_imports.push({ file, ...found });
   }
-  for (const [input, { imports }] of [lastBuild, mcpBuild].flatMap((b) => Object.entries(b?.metafile.inputs ?? {}))) {
+  for (const [input, { imports }] of builds.flatMap((b) => Object.entries(b?.metafile.inputs ?? {}))) {
     for (const { path, kind, external } of imports) {
       if (external && kind === 'require-call' && !/^\.\.?\//.test(path) && !isBuiltin(path)) {
         bare_imports.push({ file: input, specifier: path, kind: 'require (esbuild shim)' });
@@ -457,6 +500,7 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
     readme_unshipped_links, readme_rewritten_links, readme_policy_error,
     bare_imports, backtick_rewrites: { relative: backticks.relative, rooted: backticks.rooted, skill_root: backticks.skill_root },
     backtick_merged_mentions: backticks.remaining, fenced_merged_mentions: backticks.fenced,
+    max_files: MAX_FILES, files_over_limit: Math.max(0, measured.total_files - MAX_FILES),
     ...measured, reference_violations, asset_classes: classes, additional_asset_sites: additional,
     excluded_assets: [...targets].filter((f) => forbidden.test(f)), edition_excluded: [...editionExcluded],
     relocated_source_urls: [...relocations.values()], baseline: baseline ?? measured, private_chunks, shared_chunks,

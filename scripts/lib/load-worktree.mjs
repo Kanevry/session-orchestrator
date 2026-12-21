@@ -412,6 +412,8 @@ function advanceTagWorktree({ path, pointer, tree, wanted, tagCommit, commonDir,
   if (!treeExists) {
     const added = git(['worktree', 'add', '--detach', tree, `refs/tags/${wanted}`]);
     if (added.status !== 0) return failed(`git worktree add failed: ${added.stderr.trim().slice(0, 300)}`);
+    // A fresh tag bypassed the existing-tree check above. Inspect it before npm and publication.
+    if (envCopyRisk(tree)) return refuse('New tag failed the environment file check. The pointer is unchanged.');
   }
   let install = newLock === null ? 'skipped-no-lockfile' : 'not-needed';
   if (needsInstall) {

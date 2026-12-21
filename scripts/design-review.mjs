@@ -439,7 +439,7 @@ async function runCheck(repoRoot, values, config) {
       (uncoveredMeasured.length > 0 ? `, and renderable UI paths still need review (${shown(uncoveredMeasured.map((path) => JSON.stringify(path)))})` : '')
     : `this session changed ${gate.uncovered.length} UI file(s) that the repo can render and no design review covers ` +
       `(${shown(gate.uncovered)}; configs: ${target.configs.join(', ')})`;
-  const remedy = gate.reason === 'unhashable-path' ? '' : 'Run the design review (wave-loop-review.md step 5b). ';
+  const remedy = gate.reason === 'unhashable-path' ? '' : 'Run the design review (wave-loop-review-gates.md step 5b). ';
   let passMessage = `Design review: covered (${coveringBy.join('; ')}).`;
   if (gate.reason === 'no-ui-touch') passMessage = 'Design review: not needed, no UI files changed.';
   if (gate.reason === 'owner-override') passMessage = 'Design review: owner approved the unmeasured UI paths.';

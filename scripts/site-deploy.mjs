@@ -14,7 +14,7 @@ import { parseArgs } from 'node:util';
 import { createGitRunner } from './lib/github-export.mjs';
 import { writeJsonAtomicSync } from './lib/io.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { commandOnPath, spawnSync } from './lib/native-command.mjs';
+import { commandMissingReason, commandOnPath, spawnSync } from './lib/native-command.mjs';
 import {
   CONFIG_FILE,
   MODES,
@@ -177,7 +177,7 @@ export function main(argv = process.argv.slice(2)) {
     staged = check.receipt;
   }
 
-  if (mode !== 'plan' && !commandOnPath('vercel')) return fail(2, 'vercel is not on PATH');
+  if (mode !== 'plan' && !commandOnPath('vercel')) return fail(2, commandMissingReason('vercel'));
 
   if (mode === 'promote') {
     // A linked temp dir, never the checkout: promote's --yes would otherwise link the
@@ -223,7 +223,7 @@ export function main(argv = process.argv.slice(2)) {
     const res = runVercel(vercelArgs(mode, { scope }), dir);
     if (res.status !== 0) return fail(3, `vercel deploy exited ${res.status}:\n${tail(res.stderr)}`);
     process.stderr.write(res.stderr);
-    const url = deploymentUrlFrom(res.stdout);
+    const url = deploymentUrlFrom(res.stdout, res.stderr);
     if (!url) return fail(3, 'vercel deploy exited 0 but printed no https://….vercel.app URL');
     if (mode === 'stage') {
       const written = writeReceipt(buildStageReceipt({ url, sourceSha: plan.sourceSha, files: plan.files.length, bytes: plan.bytes, config, at: new Date().toISOString() }));

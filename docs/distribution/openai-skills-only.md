@@ -2,11 +2,49 @@
 
 Stand: 2026-11-06, gemessen auf `0a357b2a` mit den Änderungen aus #1966 (vor dem Commit). Issues: #1931, #1966, #1968.
 
-> Stand 2026-11-23: Das Portal nimmt keine reinen Skill-Pakete mehr an („We are not accepting more skills-only submissions at this time“). Der offene Weg ist das Paket mit entferntem MCP-Server: [openai-remote-mcp.md](./openai-remote-mcp.md) (#2260). Dieses Dokument beschreibt weiter die Skill-Auswahl und die Prüfregeln, die beide Varianten teilen.
+> Für das bestehende OpenAI-Listing das [Paket mit entferntem MCP-Server](./openai-remote-mcp.md) verwenden. Der reine Skill-Export bleibt für lokale Tests verfügbar. Dieses Dokument beschreibt die Skill-Auswahl und die gemeinsamen Prüfregeln.
+
+## Welche Ausgabe eignet sich für den lokalen Test?
+
+| Ziel | Export | Erwarteter Umfang |
+| --- | --- | --- |
+| Codex ohne Dokumentationsserver | `--target openai` | Vier Skills |
+| Codex mit Dokumentationsserver | `--target agent-plugin` | Vier Skills und fünf Werkzeuge bei bestehender Verbindung |
+| OpenAI-Verzeichnis für ChatGPT und Codex | `--target openai --with-mcp` | Vier Skills und ein entfernter Dokumentationsserver mit `"auth": { "type": "none" }` in der OpenAI-Erweiterung |
+| Claude Lite | `--target claude --name session-orchestrator-lite` | Vier Skills und ein entfernter Dokumentationsserver |
+
+Am 19.12.2026 lehnte Codex CLI 0.177.3 beim lokalen Marketplace-Test das OpenAI-Verzeichnis-Paket mit `missing or invalid plugin.json` ab. Selbst nach Umstellen beider Schemaangaben auf 1.0.0 fehlten die MCP-Werkzeuge mit der OpenAI-Erweiterung. Deshalb beim lokalen Test die neutrale Ausgabe verwenden und die Verzeichnis-Ausgabe unverändert lassen. Prüfe mit [Codex App Server](https://learn.chatgpt.com/docs/app-server) sowohl `skills/list` als auch `mcpServerStatus/list`. Ein gelistetes Plugin allein belegt keine Verbindung. Die [Paketbeschreibung von OpenAI](https://developers.openai.com/plugins/build/plugins) erläutert den Unterschied zwischen portablem Manifest und Codex-Kompatibilitätsformat. Der lokale Test sagt nichts über eine Freigabe bei OpenAI oder die Ausführung in ChatGPT aus.
+
+In Claude Code 2.1.353 lädt `/session-orchestrator-lite:debug` die Methode. Der [eingebaute Befehl](https://code.claude.com/docs/en/commands) `/debug` untersucht das Sitzungsprotokoll. Die lokale Variante des Dokumentationsservers lieferte fünf Werkzeuge. `list_skills` beschreibt das vollständige Plugin unabhängig von der installierten Ausgabe.
+
+### Was bei einem Codex-Aufruf ankommt
+
+Codex CLI 0.177.3 übergab im lokalen Test höchstens 8.000 UTF-8-Byte der gewählten `SKILL.md` samt Frontmatter. Die Installation gelang auch mit längeren Dateien. Selbst bei Exitcode 0 meldete der [Codex-Client](https://github.com/openai/codex/blob/main/codex-rs/ext/skills/src/extension.rs) dann eine Kürzung im Ereignisstrom. Der Test mit 7.999 und 8.000 Byte kam vollständig an, der mit 8.001 Byte verlor das Ende. Bei einem mehrbyteigen Zeichen an der Grenze blieb das letzte vollständige Zeichen vor der Grenze erhalten.
+
+Der Paketcheck prüft diese Grenze für die Hauptdatei jedes Skills in den Zielen `openai` und `agent-plugin`. Sie ist eine Kompatibilitätsprüfung für diesen Client. Für Claude und separat gelesene Dateien wie `soul.md` gilt sie hier nicht. Ein Link lädt eine Datei in Codex nicht automatisch. Deshalb stehen Abbruchbedingungen und Übergaben direkt in `SKILL.md`. Zum Nachprüfen in einem Projekt außerhalb des Quellrepos den installierten Skill aufrufen und den tatsächlich übertragenen Text mit der Datei im ZIP vergleichen.
+
+## Das bestehende OpenAI-Paket aktualisieren
+
+Am 18.12.2026 verlangt [OpenAI für neue öffentliche Einreichungen](https://developers.openai.com/plugins/deploy/submission) eine explizite Angabe zur Anmeldung je entferntem Server. Unser öffentlicher Dokumentationsserver braucht keine Anmeldung. Deshalb schreibt der Export mit `--with-mcp` am Server in `mcp.json` den Eintrag `extensions["com.openai"].auth.type` mit dem Wert `none`. Ob ein Update eines älteren Pakets ohne diesen Eintrag abgelehnt würde, ist offen.
+
+Die [MCP-Konfiguration 1.0.0](https://agent-plugins.org/schemas/1.0.0/mcp.schema.json) erlaubt an dieser Stelle keine Erweiterungen. Nur die OpenAI-Ausgabe mit MCP verwendet deshalb [plugin.json 1.1.0](https://agent-plugins.org/schemas/1.1.0/plugin.schema.json) und [mcp.json 1.1.0](https://agent-plugins.org/schemas/1.1.0/mcp.schema.json). Der Prüfer nutzt die lokalen Kopien `plugin-1.1.0.schema.json` und `mcp-1.1.0.schema.json` unter `scripts/lib/openai-skills/` und akzeptiert nur die exakten Bytes der vorgesehenen Serverkonfiguration. Ein älterer OpenAI-Export mit Schema 1.0.0 lässt sich am gleichen Ort neu bauen.
+
+Im freigegebenen Release-Stand lokal bauen und prüfen. Für die Verzeichnis-Ausgabe einen eigenen Ausgabeordner wählen, da beide OpenAI-Varianten denselben Paketnamen haben.
+
+```sh
+node scripts/export-openai-skills.mjs --with-mcp --zip --out .orchestrator/tmp/openai-mcp
+node scripts/export-openai-skills.mjs --with-mcp --check --match-source .orchestrator/tmp/openai-mcp/session-orchestrator.zip
+```
+
+Die Versionsnummer allein reicht nicht aus. Zwei Pakete derselben Version können unterschiedliche Skill-Texte enthalten. `--check` prüft die Paketregeln. Mit `--match-source` vergleicht der Prüfer anschließend Paketname, Dateipfade und Inhalte mit einem frischen Export aus dem aktuellen Quellstand. Bei einer Abweichung meldet er `source-mismatch` und endet mit Exit 1. ZIP-Kompression, Zeitstempel und bei einer Ordnerprüfung der oberste Eintrag `.git` bleiben unberücksichtigt.
+
+Für die Freigabe den Pfad zum tatsächlichen ZIP angeben. Ohne Pfad prüft der Befehl den Standardordner. Eine explizit leere Pfadangabe wie `--check "$ZIP" --match-source` bei leerer Variable bricht mit Exit 1 ab.
+
+Diese Schritte enden vor dem Upload. Der Owner prüft die Versionsnummer, die Release Notes und die Testfälle. Für eine Paketänderung lädt er das vollständige ZIP beim bestehenden Plugin hoch, reicht den Entwurf zur Prüfung ein und veröffentlicht die genehmigte Version gesondert. Änderungen am gehosteten Server prüft OpenAI per MCP-Scan unabhängig vom ZIP.
 
 ## Warum nur Skills
 
-Das Plugin-Verzeichnis von OpenAI, das ChatGPT und Codex gemeinsam nutzen, nimmt session-orchestrator nur als reines Skill-Paket an. Die Regeln wurden am 2026-11-03 auf developers.openai.com/plugins gelesen:
+Der erste Export enthielt nur Skills. Für diese Variante galten am 03.11.2026 laut developers.openai.com/plugins die folgenden Regeln.
 
 - Plugins mit Lifecycle-Hooks sind nicht zulässig. Also darf es keinen `hooks`-Eintrag und keine Hook-Dateien geben.
 - Ein ZIP, das nur Skills enthält, darf keine MCP-Konfiguration enthalten (`mcp_configuration_excluded`). Also gibt es keine `.mcp.json` und keine `mcpServers`.
@@ -23,6 +61,8 @@ Gelesen am 2026-11-22 auf developers.openai.com/plugins/deploy/submission: Vor d
 Hochladen kann nur ein Konto mit bestätigter Entwickler-Identität (Organisations-Einstellungen, „Verifications“); das verlangt das Portal von jedem Einreicher.
 
 ## Zählung (PSA-006)
+
+Die folgende Bestandsaufnahme dokumentiert die damalige Auswahl vor der Kürzung von `debug` und `grill`. Die Zahlen und Zeilenangaben beziehen sich auf die damaligen Anleitungen.
 
 Erstmals gemessen am 2026-11-06T10:35:08Z auf `1a42e326` im Worktree `so-e7`. Neu gemessen am 2026-11-06T16:39:12Z auf `0a357b2a` plus den noch nicht committeten Änderungen aus #1966 im Worktree `so-66`; die Tabelle unten zeigt diesen Stand. Seit `1a42e326` haben sich nur session-end, test-runner und wave-executor verschoben, durch fremde Commits (etwa `9954b83a`, `db82140f`). Es gibt 53 Verzeichnisse unter `skills/` und 52 `SKILL.md`, denn `_shared` ist kein Skill. Jede Spalte zählt die Treffer von `rg -c -i -e '<muster>' skills/<skill>/`, summiert über alle Dateien des Skill-Verzeichnisses:
 
@@ -167,7 +207,7 @@ node scripts/export-openai-skills.mjs --check <dir|zip> --json
 - `--check` braucht dieselben `--target`, `--name`, `--repo` und `--display-name` wie der Build. Es meldet fehlende Skills (keine `SKILL.md`) und beim Claude-Ziel Abweichungen im Manifest (`manifest-unexpected` nennt die abweichenden Schlüsselpfade, nie die Werte).
 - Seit dem Review vom 2026-11-06 meldet `--check` zusätzlich: Hooks und MCP-Dateien in jeder Groß- und Kleinschreibung, `hooks`/`mcpServers` auch tief im Manifest (`extensions`) und im Skill-Frontmatter, Nicht-`.md`-Dateien in Skill-Ordnern, mehrzeilige `description`, Frontmatter, die kein gültiges YAML ist oder doppelte Schlüssel, Anker oder Aliase enthält (`frontmatter-invalid`; die Frontmatter wird mit `yaml` geparst, nicht zeilenweise gelesen), Steuerzeichen und doppelte Namen im ZIP, abweichende Namen zwischen lokalem Header und Zentralverzeichnis, falsche CRC. Ein kaputtes ZIP ist ein Verstoß (Exit 1), kein Systemfehler.
 - Seit #1968 müssen die lokalen Einträge den Bereich vor dem Zentralverzeichnis lückenlos und ohne Überlappung füllen. Sonst könnte dort ein lokaler Eintrag liegen, den das Zentralverzeichnis nicht nennt (etwa `session-orchestrator/hooks/hooks.json`): `--check` sähe ihn nicht, ein Entpacker, der lokale Header der Reihe nach liest, würde ihn auspacken. Einträge mit Datendeskriptor (Bit 3, etwa aus `ditto` oder dem macOS-Archivprogramm) werden mitgezählt. Das Zentralverzeichnis muss direkt vor dem Endsatz enden; Bytes dazwischen sind ein Verstoß. ZIP64 wird ausdrücklich abgelehnt („ZIP64 is not supported“).
-- `--out` gilt relativ zum aktuellen Verzeichnis. Ein vorhandenes `<out>/session-orchestrator` oder `<out>/session-orchestrator.zip` wird nur ersetzt, wenn es ein früherer Export ist; sonst bricht der Build mit Exit 1 ab. Ein `--out`, das das Repo oder das Home-Verzeichnis selbst ist oder enthält, wird abgelehnt. Ein erkannter früherer Export gehört ganz dem Exporter: alles darin, auch eigene Dateien unter `skills/`, wird beim nächsten Build ersetzt. Scheitert das Einsetzen des neuen Exports, nachdem der alte schon beiseitegelegt wurde, stellt der Exporter den alten zurück (#1968).
+- `--out` gilt relativ zum aktuellen Verzeichnis. Ein vorhandenes `<out>/session-orchestrator` oder `<out>/session-orchestrator.zip` wird nur ersetzt, wenn es ein früherer Export ist; sonst bricht der Build mit Exit 1 ab. Ein `--out`, das das Repo oder das Home-Verzeichnis selbst ist oder enthält, wird abgelehnt. Ein erkannter früherer Export gehört ganz dem Exporter: alles darin, auch eigene Dateien unter `skills/`, wird beim nächsten Build ersetzt. Scheitert das Einsetzen des neuen Ordners, stellt der Exporter den alten zurück, solange der Zielpfad frei ist. Belegt ihn inzwischen ein anderer Prozess, bleibt die Sicherung unter dem gemeldeten Pfad erhalten (#1968, #2426).
 - Exit-Codes: 0 in Ordnung, 1 Verstöße, Ablehnung oder falsche Argumente, 2 Systemfehler.
 
 ## Herstellerneutrales Paket: `--target agent-plugin` (#2421)
@@ -177,7 +217,7 @@ node scripts/export-openai-skills.mjs --target agent-plugin           # baut .or
 node scripts/export-openai-skills.mjs --target agent-plugin --check   # prüft den letzten Build
 ```
 
-- Eine Plugin-Wurzel nach Agent Plugins 1.0.0 (agent-plugins.org): `plugin.json` ohne Hersteller-`extensions`, `mcp.json` mit dem entfernten Doku-Server (`streamable-http`, dieselben Bytes wie bei `--with-mcp`) und dieselben freigegebenen Skills. Kein Icon (1.0.0 hat kein Feld dafür), keine Hooks, keine Skripte.
+- Die Plugin-Wurzel folgt Agent Plugins 1.0.0. `plugin.json` und `mcp.json` enthalten keine Hersteller-`extensions`. Das Paket verwendet denselben entfernten Doku-Server (`streamable-http`) und dieselben freigegebenen Skills wie die OpenAI-Ausgabe. Es enthält weder Icon noch Hooks oder Skripte.
 - Eine `mcp_config.json` an der Wurzel nennt denselben Server noch einmal in Antigravitys eigener Form (`serverUrl`). agy 1.5.22 liest `mcp.json` nur, solange sein Schalter `enable-agent-plugins-spec` an ist, sonst `mcp_config.json` (gemessen 2026-12-08). Die Datei entfällt, sobald der Schalter standardmäßig an ist.
 - Das ist eine bewusste Abweichung von Agent Plugins 1.0.0 § 8: Herstellerdateien gehören dort in ein Verzeichnis, das nach dem Namensraum des Herstellers benannt ist. agy liest `mcp_config.json` aber nur an der Wurzel. Das Paket ist also Agent Plugins 1.0.0 plus eine Antigravity-Datei an der Wurzel. Clients, die streng nach der Spezifikation prüfen, können sie melden.
 - MCP ist immer an: `--with-mcp` und `--repo` werden abgelehnt. `--zip` und `--check <dir|zip>` arbeiten wie beim openai-Ziel; eine Prüfung braucht dasselbe `--target`.
@@ -185,22 +225,29 @@ node scripts/export-openai-skills.mjs --target agent-plugin --check   # prüft d
 - Das Standard-Ausgabeverzeichnis ist ein anderes als beim openai-Ziel; ein vorhandener openai-Export am selben Pfad wird nicht ersetzt (Exit 1).
 - Gemessen 2026-12-08 mit agy 1.5.22, isoliert (eigener HOME-Ordner, keine Installation): `agy plugin validate --strict` auf dieses Paket endet mit rc 0, erkennt die Agent-Plugins-Spezifikation, 4 Skills und 1 MCP-Server. In einem Client installiert und benutzt wurde es noch nicht.
 
+Mit agy 1.5.30 warnt `agy plugin validate --strict --json` beim neutralen Paket vor zu langen Toolnamen und endet mit Exit 1. Der SO-Check prüft den Paketinhalt. Für Antigravity gibt es einen eigenen Export.
+
 ## Workflow-Paket für Antigravity: `--target agy-workflow` (#2425)
 
 ```bash
 node scripts/export-openai-skills.mjs --target agy-workflow   # baut .orchestrator/tmp/agy-workflow/session-orchestrator/
 ```
 
+Verwende für parallele Builds je ein eigenes `--out`. Der Exporter erkennt ein ausgewechseltes Ziel und Änderungen an Dateinamen oder Metadaten während des Builds. Zwischen Prüfung und Umbenennen bleibt ein kurzes Zeitfenster. Falls die Rückgabe des alten Exports scheitert, sichere zuerst den Inhalt des gemeldeten Sicherungsordners und prüfe das neue Ziel.
+
 Das Paket bringt den ganzen Ablauf von `/session` bis `/close` nach Antigravity (`agy`), nicht nur die vier eigenständigen Skills von `agent-plugin`. Der Exporter baut dafür zuerst die volle Claude-Ausgabe (`claude-full`, Laufzeit gebündelt) und formt sie dann um:
 
-- An der Wurzel liegen `plugin.json`, `mcp.json` und `mcp_config.json`, erzeugt von denselben Funktionen wie bei `agent-plugin`.
+- An der Wurzel liegen `plugin.json`, `mcp.json` und `mcp_config.json`. Beide MCP-Dateien verwenden für den Doku-Server die kurze Kennung `docs`. Die URL bleibt gleich.
+- Beim Update wechselt der Präfix der fünf Toolnamen von `mcp_session-orchestrator_session-orchestrator_` zu `mcp_session-orchestrator_docs_`. Prüfe gespeicherte Namen und Freigabelisten. Bestätige nur benötigte Tools für die erwartete Server-URL.
 - Agents: `tools` wird eine YAML-Liste. `model` wird auf agys Stufen abgebildet (`opus` → `pro`, `sonnet` → `flash`, `haiku` → `flash_lite`). Andere Werte fallen weg; der Agent lädt dann mit agys Standardmodell, und das Build-Ergebnis nennt ihn unter `agy.agent_models_dropped`.
 - Skills mit mehr als 24 000 Byte Körper kürzt agy beim Laden. Der Exporter teilt sie darum an `## `-Überschriften außerhalb von Codeblöcken. Der Rest liegt in `continued-1.md`, `continued-2.md` … im selben Skill-Ordner, damit relative Links gültig bleiben. Ein Abschnitt am Ende des gekürzten Körpers verweist auf diese Dateien. Ist ein einzelner Abschnitt zu groß, teilt der Exporter an `### `; reicht auch das nicht, bricht der Build mit Meldung ab. Die Teile ergeben zusammen den Originalkörper. Die Quell-SKILL.md und die Claude-Ausgabe bleiben unverändert.
 - Regeln: agy liest nur Dateien direkt unter `rules/`, und jede braucht einen `trigger`. `rules/_index.md` bekommt `trigger: manual`. Die Vorlagen in den Unterordnern werden in Fremd-Repos synchronisiert (siehe `rules/README.md`); sie bleiben unverändert und werden nicht geladen.
 - Commands werden Skills (`skills/session/`, `skills/templates-ack/`), denn agy-Plugins haben keine Commands. `go` und `close` sind schon Skills.
-- Keine Hook-Registrierung: `hooks/hooks.json` fehlt im Paket, die Hook-Skripte liegen nur als Laufzeitdateien bei. Damit fehlen in agy auch die Guards, etwa der Destructive-Command-Guard. Payload, Arbeitsverzeichnis und Plugin-Wurzel beim Hook-Lauf in agy sind ungemessen. Ein PreToolUse-Hook, der daran scheitert, könnte jeden Tool-Aufruf blockieren. Der Adapter gehört zu #2423.
+- Keine Hook-Registrierung: `hooks/hooks.json` fehlt im Paket, die Hook-Skripte liegen nur als Laufzeitdateien bei. Damit fehlen in agy auch die Guards, etwa der Destructive-Command-Guard. Vor einer Registrierung müssen wir Eingabedaten, Arbeitsverzeichnis, Plugin-Wurzel und die Wirkung von Ablehnung und Laufzeitfehler getrennt prüfen. Die separate Abnahme für agy steht in #2425. #2423 betrifft andere Clients.
 - Kein lokaler MCP-Server `session-orchestrator`: Er liest das Projekt aus dem Arbeitsverzeichnis, und mit welchem Arbeitsverzeichnis agy ihn startet, ist ungemessen. Nur der entfernte Doku-Server ist eingetragen.
 - `--check`, `--zip`, `--with-mcp`, `--name` und `--display-name` werden abgelehnt; `--repo` geht an den `claude-full`-Bau weiter.
+
+Am 18. Dezember 2026 bestand dieser Export die strenge Paketprüfung mit agy 1.5.30. Die CLI erkannte 59 Skills, 14 Agenten, eine Regel, einen MCP-Server und keine Hooks. Der Aufruf von `check_session_config` und eine vollständige Sitzung in Antigravity sind noch offen.
 
 Gemessen am 2026-12-08 mit agy 1.5.22, isoliert über einen eigenen HOME-Ordner und `sandbox-exec` mit Schreibsperre auf den Konfigurationsordnern von agy und Claude Code. Das Paket hat 523 Dateien: 13 Skills sind geteilt (16 Fortsetzungsdateien), 14 Agents umgeformt, 0 Modellzeilen entfernt.
 

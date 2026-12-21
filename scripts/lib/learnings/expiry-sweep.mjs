@@ -78,6 +78,7 @@ import {
   withLearningsLock,
 } from './io.mjs';
 import { redactHomeDir } from '../common.mjs';
+import { hasSufficientSessionEvidence } from './schema.mjs';
 import { assertStoreRoleUsable, isCanonicalStore, resolveStoreRole } from './store-role.mjs';
 
 /**
@@ -153,6 +154,23 @@ export class MalformedLineRefusedError extends Error {
  * bytes and grep-based audits). The separator byte is unchanged at runtime.
  */
 const KEY_SEP = String.fromCharCode(0);
+
+function consolidationKey(entry) {
+  const subject = typeof entry?.subject === 'string' ? entry.subject.trim() : '';
+  if (!subject) return null; // #284: never collapse null/empty subjects
+  return `${entry.type}${KEY_SEP}${subject}`;
+}
+
+function keepStrongest(winners, key, entry) {
+  const incumbent = winners.get(key);
+  const score = typeof entry?.confidence === 'number' ? entry.confidence : -Infinity;
+  const incumbentScore = typeof incumbent?.confidence === 'number' ? incumbent.confidence : -Infinity;
+  if (!incumbent || score > incumbentScore) {
+    // Preserve the encounter order of the winning versions for ties in the next pass.
+    if (incumbent) winners.delete(key);
+    winners.set(key, entry);
+  }
+}
 
 const MS_PER_DAY = 86_400_000;
 const DEFAULT_GRACE_DAYS = 14;
@@ -592,8 +610,8 @@ async function sweepExpiredLearningsUnlocked({
  *   1. **prune predicate** — `expires_at` elapsed (`expired`) or
  *      `confidence <= 0` (`pruned`). This is `/evolve` SKILL.md Step 3.5(6) /
  *      Step 4.4(3) verbatim, minus the deletion.
- *   2. **consolidation** — duplicate `(type, subject)` with a NON-EMPTY
- *      subject: the highest-confidence record wins, the losers are archived
+ *   2. **consolidation** — duplicate `(type, non-empty subject)` within each
+ *      evidence group: the highest-confidence record wins, the losers are archived
  *      `superseded` with `_superseded_by: <winner id>`. Null/empty-subject
  *      records are NEVER collapsed (issue #284) — each is keyed by its `id`.
  *   3. **caller drop** — a record present on disk but absent from `entries`
@@ -737,26 +755,31 @@ async function pruneLearningsUnlocked({
     survivors.push(entry);
   }
 
-  // (2) consolidation — highest confidence wins per (type, non-empty subject).
-  const winners = new Map();
+  // (2) First resolve replays of the same learning within each (type, subject).
+  // Otherwise one confirmation by id would update both evidence states.
+  const groups = new Map();
   for (const entry of survivors) {
-    const subject = typeof entry?.subject === 'string' ? entry.subject.trim() : '';
-    if (subject.length === 0) continue; // #284: never collapse null/empty subjects
-    const key = `${entry?.type}${KEY_SEP}${subject}`;
-    const incumbent = winners.get(key);
-    const score = typeof entry?.confidence === 'number' ? entry.confidence : -Infinity;
-    const incumbentScore =
-      incumbent && typeof incumbent.confidence === 'number' ? incumbent.confidence : -Infinity;
-    if (!incumbent || score > incumbentScore) winners.set(key, entry);
+    const key = consolidationKey(entry);
+    if (key === null) continue;
+    const group = groups.get(key) ?? new Map();
+    keepStrongest(group, reconcileKey(entry), entry);
+    groups.set(key, group);
+  }
+  // An independent pending finding must neither displace a usable note nor lose
+  // its own confirmations. Once supported it competes on confidence as usual.
+  for (const group of groups.values()) {
+    if (group.size === 1) continue;
+    const winners = new Map();
+    for (const entry of group.values()) {
+      keepStrongest(winners, hasSufficientSessionEvidence(entry), entry);
+    }
+    for (const [id, entry] of group) {
+      group.set(id, winners.get(hasSufficientSessionEvidence(entry)));
+    }
   }
   const keep = [];
   for (const entry of survivors) {
-    const subject = typeof entry?.subject === 'string' ? entry.subject.trim() : '';
-    if (subject.length === 0) {
-      keep.push(entry);
-      continue;
-    }
-    const winner = winners.get(`${entry?.type}${KEY_SEP}${subject}`);
+    const winner = groups.get(consolidationKey(entry))?.get(reconcileKey(entry)) ?? entry;
     if (winner === entry) {
       keep.push(entry);
       continue;

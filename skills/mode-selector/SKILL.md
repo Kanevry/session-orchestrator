@@ -76,9 +76,9 @@ from any skill without side-effect risk.
   graceful no-op conditions documented inline. Note: Phase 1.5 `📋` banner is NOT a Mode-Selector
   invocation — it reads Phase A STATE.md frontmatter directly via `parseRecommendations`; the
   Mode-Selector lives at Phase 7.5.
-- **`tests/lib/mode-selector.test.mjs`** — 75 tests (7 describe blocks) exercising SPIRAL,
+- **`tests/lib/mode-selector.test.mjs`** — exercises SPIRAL,
   CARRYOVER, high-confidence path, conflicting-signals, stale-signals, alternatives generation,
-  and defensive parsing. `mode-selector.mjs` coverage 100%/100%/100%/100%. Issue #291.
+  and defensive parsing. Issue #291.
 
 ### Future
 
@@ -163,7 +163,7 @@ VCS backlog priority-weighting, and bootstrap.lock tier — is the Phase B-1 fol
 ## References
 
 - Implementation: `scripts/lib/mode-selector.mjs`
-- Tests: `tests/lib/mode-selector.test.mjs` (selector core, 75 tests), `tests/lib/backlog-scan.test.mjs` (signal source), `tests/lib/mode-selector-accuracy.test.mjs` (feedback loop)
+- Tests: `tests/lib/mode-selector.test.mjs` (selector core), `tests/lib/backlog-scan.test.mjs` (signal source), `tests/lib/mode-selector-accuracy.test.mjs` (feedback loop)
 - Backlog signal source: `scripts/lib/backlog-scan.mjs` (Phase B-3, #293)
 - Accuracy feedback writer: `scripts/lib/mode-selector-accuracy.mjs` (Phase B-4, #294)
 - PRD: "Mode Selector" (#276; archived in the private Meta-Vault)

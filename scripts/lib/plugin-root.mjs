@@ -19,7 +19,7 @@
  * cites this block. What it shares with this function: tier 1, then tiers 2-5
  * with the same SO_PLATFORM reordering (trimmed, allowlisted claude / codex /
  * cursor / pi; anything else keeps the legacy order), env values trimmed, the
- * `CODEX_HOME` trim (see `_pluginCacheBases`), the
+ * absolute `CODEX_HOME` rule (see `_pluginCacheBases`), the
  * `package.json{name === "session-orchestrator"}` test in the cache scan (the
  * shell runs the same `JSON.parse` via `node -e`), and the cache ordering
  * (highest numeric release directory first, then directory mtime).
@@ -42,7 +42,7 @@
  * Throws PluginRootResolutionError when all resolution levels fail.
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,7 +53,6 @@ const COMPATIBILITY_ROOTS = [
   ['cursor', 'CURSOR_RULES_DIR'],
   ['pi', 'PI_PLUGIN_ROOT'],
 ];
-const VALID_PLATFORMS = new Set(COMPATIBILITY_ROOTS.map(([platform]) => platform));
 
 // ---------------------------------------------------------------------------
 // PluginRootResolutionError
@@ -95,7 +94,7 @@ function _isDir(dir) {
  */
 function _validPlatform(value) {
   const platform = (value || '').trim();
-  if (!VALID_PLATFORMS.has(platform)) return null;
+  if (!COMPATIBILITY_ROOTS.some(([name]) => name === platform)) return null;
   return /** @type {"claude"|"codex"|"cursor"|"pi"} */ (platform);
 }
 
@@ -195,19 +194,17 @@ function _walkUp(startDir) {
  * host (`~/.cursor/plugins/cache` did not exist), and a guessed path would
  * resolve nothing while implying coverage. Add it once a real install is seen.
  *
- * `CODEX_HOME` is TRIMMED before the emptiness test, not merely defaulted.
- * `||` and shell `${X:-…}` both fire on unset/empty only, so a whitespace-only
- * value passes straight through and the scan globs a nonsense base
- * (`.claude/rules/development.md` § Env-var fallback whitespace trap).
- * `mcp/servers.json`'s bash bootstrap carries the same trim for the same reason —
- * before 2026-08-28 it used `${CODEX_HOME:-$HOME/.codex}` and diverged from here on
- * exactly that input.
+ * Use an absolute Codex profile literally. Trimming a trailing space can
+ * select a different profile. Blank or relative settings use the default
+ * so the cache is never taken from the launch directory. Keep this in
+ * sync with the bash bootstrap in `mcp/servers.json`.
  *
  * @returns {string[]} Absolute base directories, most-specific client first
  */
 function _pluginCacheBases() {
   const home = os.homedir();
-  const codexHome = (process.env.CODEX_HOME || '').trim() || path.join(home, '.codex');
+  const profile = process.env.CODEX_HOME;
+  const codexHome = profile && path.isAbsolute(profile) ? profile : path.join(home, '.codex');
   return [codexHome, path.join(home, '.claude')];
 }
 
@@ -238,7 +235,11 @@ function _scanPluginCaches(tried) {
   let bestVersion = '';
   let bestMtimeMs = -Infinity;
 
-  for (const base of bases) {
+  for (let base of bases) {
+    // Match the MCP launcher and doctor. A lexical join of link/.. can select a sibling profile.
+    if (base.split(path.sep).includes('..')) {
+      try { base = realpathSync.native(base); } catch { continue; }
+    }
     const cacheDir = path.join(base, 'plugins', 'cache');
     if (!_isDir(cacheDir)) continue;
 

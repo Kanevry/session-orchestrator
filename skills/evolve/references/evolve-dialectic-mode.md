@@ -39,15 +39,13 @@ Graceful degradation: any null/empty source is acceptable. If ALL inputs empty โ
 
 ### Step 6.3: Dispatch the Deriver Agent
 
-Construct a `dispatchAgent` function that uses the harness Agent tool to invoke the `dialectic-deriver` agent (see `agents/dialectic-deriver.md`):
+Invoke `dialectic-deriver` (`agents/dialectic-deriver.md`). On Claude Code resolve `pluginManifest` and check the role per `skills/_shared/platform-tools.md` ยง Agent Dispatch Pattern. If unavailable, report the reason and stop before applying changes.
 
 ```javascript
 const dispatchAgent = async ({ model, prompt, maxTokens }) => {
-  // Coordinator uses Agent tool with subagent_type: "session-orchestrator:dialectic-deriver"
-  // and the model parameter to invoke the right tier
   const result = await Agent({
     description: "Dialectic-deriver LLM pass",
-    subagent_type: "session-orchestrator:dialectic-deriver",
+    subagent_type: `${pluginManifest.name}:dialectic-deriver`,
     model,
     prompt,
   });

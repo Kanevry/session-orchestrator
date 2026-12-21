@@ -173,6 +173,9 @@ export function normalizeCursorHookPayload(cursorEventName, event = {}, ctx = {}
     cursor_event_name: cursorEventName,
     session_id: eventObject.session_id ?? eventObject.sessionId ?? ctxObject.sessionId,
     cwd,
+    // A background agent is explicit. Absence of the flag says nothing about CLI -p.
+    ...(cursorEventName === 'sessionStart' && eventObject.is_background_agent === true
+      ? { headless_start: true } : {}),
     reason: eventObject.reason,
     tool_name: toolName,
     tool_input: toolInput,
@@ -458,10 +461,11 @@ const POST_HOC_CONTEXT_EVENTS = Object.freeze(['afterFileEdit', 'afterShellExecu
  * `hooks/post-bash-write-verify.mjs`). De-duplicated in first-seen order,
  * joined with a newline, bounded by `MAX_CURSOR_HINT_CHARS`.
  *
- * @param {Array<{ stdout?: unknown }>|undefined} results
+ * @param {Array<{ status?: number|null, stdout?: unknown }>|undefined} results
+ * @param {{ modelOnly?: boolean }} [options] Keep the operator banner out of the model's startup context.
  * @returns {string}
  */
-function collectCursorHints(results) {
+function collectCursorHints(results, { modelOnly = false } = {}) {
   /** @type {string[]} */
   const hints = [];
   const add = (value) => {
@@ -470,6 +474,7 @@ function collectCursorHints(results) {
     if (text && !hints.includes(text)) hints.push(text);
   };
   for (const result of Array.isArray(results) ? results : []) {
+    if (modelOnly && result?.status !== undefined && result.status !== 0) continue;
     const stdout = typeof result?.stdout === 'string' ? result.stdout : '';
     for (const line of stdout.split('\n')) {
       if (!line.trim().startsWith('{')) continue;
@@ -480,7 +485,7 @@ function collectCursorHints(results) {
         continue;
       }
       const out = objectOrEmpty(parsed);
-      add(out.systemMessage);
+      if (!modelOnly) add(out.systemMessage);
       add(objectOrEmpty(out.hookSpecificOutput).additionalContext);
     }
   }
@@ -491,19 +496,13 @@ function collectCursorHints(results) {
 /**
  * Map a bridge result onto Cursor's hook stdout contract.
  *
- * Non-blocking `afterFileEdit` / `afterShellExecution` / `postToolUse` results
- * forward their hooks' hints as `additional_context` (#1799 point 2; the
- * `afterShellExecution` gap is #2075 N1) — before, they returned `{}` and every
- * write-verify and SEC-008 hint was dropped on Cursor. The field name is the one
- * this bridge already emits on the post-hoc BLOCK branch below; adding
- * `afterShellExecution` is the same evidence class as #1799, not a newly guessed
- * field. For NONE of the three events does the repo hold a measurement that
- * Cursor reads `additional_context` (no doc, test or probe beyond this file —
- * grep `additional_context` in docs/, scripts/, tests/, 2026-10-25). Revisit
- * when a live Cursor probe confirms or refutes it.
+ * sessionStart forwards only the hook's model-facing additionalContext
+ * (#2075). Cursor documents additional_context for sessionStart and postToolUse.
+ * Observing a bridge response does not prove delivery in every Cursor client.
+ * Keep post-hoc warnings on their existing paths (#1799, #2075 N1).
  *
  * @param {string} cursorEventName
- * @param {{ block: boolean, reason: string|null, results?: Array<{ stdout?: unknown }> }} result
+ * @param {{ block: boolean, reason: string|null, results?: Array<{ status?: number|null, stdout?: unknown }> }} result
  * @returns {Record<string, unknown>}
  */
 export function toCursorHookOutput(cursorEventName, result) {
@@ -531,8 +530,10 @@ export function toCursorHookOutput(cursorEventName, result) {
     const hints = collectCursorHints(result.results);
     return hints ? { permission: 'allow', user_message: hints } : { permission: 'allow' };
   }
-  if (POST_HOC_CONTEXT_EVENTS.includes(cursorEventName)) {
-    const hints = collectCursorHints(result.results);
+  const startup = cursorEventName === 'sessionStart';
+  if (startup && result.block) return {};
+  if (startup || POST_HOC_CONTEXT_EVENTS.includes(cursorEventName)) {
+    const hints = collectCursorHints(result.results, { modelOnly: startup });
     if (hints) return { additional_context: hints };
   }
   return {};

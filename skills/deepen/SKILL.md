@@ -12,7 +12,7 @@ Same scope, better work: rawer inputs, sharper methods, a judge that is not the 
 
 ## Invocation
 
-Invoked as `/deepen [task]` with arguments: **$ARGUMENTS**, or by the model when the description matches. The task is `$ARGUMENTS`; if that is empty, the task is the operator's last request in this conversation. If there is none, say so and stop.
+Use the full name your client shows for `deepen` in your chosen Session Orchestrator edition. The model can also invoke it when the description matches. Use **$ARGUMENTS** as the task. If `$ARGUMENTS` is empty, use the operator's last request in this conversation. If there is none, say so and stop.
 
 ## Stage 1 — Intake
 

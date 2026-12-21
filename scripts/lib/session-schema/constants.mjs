@@ -96,11 +96,8 @@ export const WAVE_KEY_ALIASES = Object.freeze({
  * three modes, and `scripts/lib/wave-sizing.mjs` (which THROWS on a fourth value)
  * is only ever fed the live type, never a ledger record.
  *
- * Known mis-bucket, out of this change's scope: `normalizeSessionType()` in
- * `scripts/lib/telemetry/schema.mjs:382` maps any non-empty unlisted value to
- * `'other'` ("something WAS measured and is not one of the three modes"), which
- * is the opposite of what `unknown` means — even though that module already
- * defines `SESSION_TYPE_UNKNOWN = 'unknown'` for its absent-branch.
+ * Telemetry preserves this sentinel. A measured type outside the known
+ * vocabulary goes to `other` instead (scripts/lib/telemetry/schema.mjs).
  */
 export const VALID_SESSION_TYPES = Object.freeze(['feature', 'deep', 'housekeeping', 'unknown']);
 

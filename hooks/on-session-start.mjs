@@ -31,7 +31,7 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { existsSync, writeSync } from 'node:fs';
 import { promisify } from 'node:util';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -44,6 +44,8 @@ import { emitEvent, eventsFilePath } from '../scripts/lib/events.mjs';
 import { readNavigatorLease, fleetIntegrationEnabled } from '../scripts/lib/fleet-protocol.mjs';
 import { abandonedRotateLock, maybeRotate } from '../scripts/lib/events-rotation.mjs';
 import { readConfigFile, parseSessionConfig } from '../scripts/lib/config.mjs';
+import { _coerceBoolean } from '../scripts/lib/config/coercers.mjs';
+import { _extractConfigSection, _parseKV } from '../scripts/lib/config/section-extractor.mjs';
 import { getPlatform, resolveProjectDir, resolveSessionRoot } from '../scripts/lib/platform.mjs';
 import {
   registerSelf,
@@ -55,8 +57,9 @@ import {
 } from '../scripts/lib/session-registry.mjs';
 import { detectColdStart, consumeMarker } from '../scripts/lib/cold-start-detector.mjs';
 import { parseSessionId } from '../scripts/lib/session-id.mjs';
-import { readTelemetryState, resolveConsent, isInteractiveSession, telemetrySendBlockReason } from '../scripts/lib/telemetry/consent.mjs';
+import { readTelemetryState, resolveConsent, isCiEnv, isInteractiveSession, telemetrySendBlockReason } from '../scripts/lib/telemetry/consent.mjs';
 import { loadOwnerConfig } from '../scripts/lib/owner-yaml.mjs';
+import { sessionStartQuotaLine } from '../scripts/lib/wave-executor/quota-routing.mjs';
 import { isMainModule } from '../scripts/lib/is-main-module.mjs';
 // SSOT for the "is this a re-entry into the same logical session?" question
 // (#1091). Defined in the lock-bootstrap leaf module, which this hook already
@@ -145,6 +148,33 @@ export function navigatorBannerLine(verdict) {
 function pushBanner(line) {
   if (typeof line !== 'string' || line.length === 0) return;
   bannerLines.push(line);
+}
+
+/** Oldest Bun release the plugin hooks support as their runtime (#2516). */
+const BUN_MIN_VERSION = '1.5.0';
+
+/**
+ * Warn once per session when the hooks run under a Bun that is too old or was
+ * started without the options run-node.sh sets for it (#2516). This hook runs
+ * under the same runtime as every other hook, so `process.versions.bun` answers
+ * without starting a process. Under Node the result is null.
+ *
+ * @param {string|undefined} version  `process.versions.bun`
+ * @param {string|undefined} options  `process.env.BUN_OPTIONS`
+ * @returns {string|null}
+ */
+export function bunRuntimeWarning(version, options) {
+  if (!version) return null;
+  const parts = (v) => v.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const [have, min] = [parts(version), parts(BUN_MIN_VERSION)];
+  const diff = min.map((n, i) => (have[i] ?? 0) - n).find((d) => d !== 0) ?? 0;
+  if (diff < 0) {
+    return `⚠ Plugin hooks run on Bun ${version}, the oldest supported version is ${BUN_MIN_VERSION}. Update Bun or unset SO_NODE_BIN.`;
+  }
+  if (!(options ?? '').split(/\s+/).includes('--no-env-file')) {
+    return `⚠ Plugin hooks run on Bun ${version} without the launcher options, so files of the project can change them. Start them through hooks/run-node.sh or unset SO_NODE_BIN.`;
+  }
+  return null;
 }
 
 /**
@@ -301,20 +331,15 @@ async function gitOutput(args, cwd, timeoutMs = 0, onTimeout = null) {
   }
 }
 
-/**
- * Read `enable-host-banner` from CLAUDE.md / AGENTS.md Session Config. Returns
- * true as the default — missing config or parse errors fall back to enabled,
- * matching the documented behaviour for issue #166.
- */
+// Read the display preference from the selected file alone. An unrelated
+// invalid option must not turn a user's explicit opt-out back on.
 async function isHostBannerEnabled(projectRoot) {
-  for (const name of ['CLAUDE.md', 'AGENTS.md']) {
-    try {
-      const raw = await readFile(path.join(projectRoot, name), 'utf8');
-      const m = raw.match(/^\s*enable-host-banner:\s*(true|false)\b/im);
-      if (m) return m[1].toLowerCase() === 'true';
-    } catch { /* file missing is fine */ }
+  try {
+    const md = await readConfigFile(projectRoot);
+    return _coerceBoolean(_parseKV(_extractConfigSection(md)), 'enable-host-banner', true);
+  } catch {
+    return true;
   }
-  return true;
 }
 
 /**
@@ -1087,9 +1112,10 @@ async function main() {
     // blocked, read available answers from config / STATE.md / git, and ask
     // only when blocked — then with the question tool, never as a prose list.
     // Before bootstrap, the setup step replaces it as the first action.
+    const prefix = platform === 'codex' ? '$session-orchestrator:' : '/';
     pushBanner(needsBootstrap
-      ? 'ℹ New here? Start with /bootstrap — it sets up this repo for session-orchestrator.'
-      : '🎯 Next step: name the command (/go, /close) when nothing is blocked; read answers from config, STATE.md or git; when blocked, ask with the question tool, never as a prose list.');
+      ? `ℹ New here? Start with ${prefix}bootstrap — it sets up this repo for session-orchestrator.`
+      : `🎯 Next step: name the command (${prefix}go, ${prefix}close) when nothing is blocked; read answers from config, STATE.md or git; when blocked, ask with the question tool, never as a prose list.`);
   }
 
   // F1.3 cold-start abandonment fix (PRD 2026-05-21). Emit a one-shot
@@ -1359,6 +1385,27 @@ async function main() {
     } catch { /* swallow — hook must remain non-blocking */ }
   }
 
+  // LSO#2020 — one quota line, from the decision function the wave uses. The
+  // line is built only when a quota file is configured (hence the check here
+  // and not through its own resolver). The module is imported statically: a
+  // dynamic import made esbuild split a new chunk in the claude-full edition
+  // (506 files against MAX_FILES 505, !807); its top level has no side
+  // effects. The whole step is gated on `bannerData`,
+  // not just the display: reporting an unusable file uses up the session's one
+  // line, which must not happen where nobody sees it.
+  if (bannerData) {
+    try {
+      const ownerConfig = loadOwnerConfig().config;
+      if ((process.env.SO_QUOTA_FILE ?? '').trim() || ownerConfig?.paths?.['quota-file']) {
+        let agentMapping = null;
+        try {
+          agentMapping = parseSessionConfig(await readConfigFile(projectRoot))['agent-mapping'] ?? null;
+        } catch { /* no readable config = no agy opt-in, as in scripts/quota-route.mjs */ }
+        pushBanner(await sessionStartQuotaLine({ agentMapping, ownerConfig, repoRoot: projectRoot, sessionId }));
+      }
+    } catch { /* swallow — hook must remain non-blocking */ }
+  }
+
   // Epic #583 W3-P3 — Mechanical peer-detection banner (independent of the
   // v3.1.0 registry-driven detectPeers() output). discoverActiveSessions()
   // reads every worktree's session.lock and the host registry; this is the
@@ -1499,9 +1546,21 @@ async function main() {
       if (!overBudget('probes', PROBE_BUDGET_MS + PROBE_MARGIN_MS)) {
         // #2196: the repeat gate records a line as reported only when it is
         // shown — banner on (`bannerData`) and an operator present.
+        // #2256: only the native bridges know these unattended starts. Keep
+        // measuring and emitting warnings. This flag never authorizes a send.
+        const headlessStart = input?.headless_start === true && (
+          (platform === 'pi' && input.pi_event_name === 'session_start') ||
+          (platform === 'cursor' && input.cursor_event_name === 'sessionStart')
+        );
+        // A Pi terminal can inherit CLAUDE_CODE_ENTRYPOINT=sdk-cli. Its native
+        // UI signal applies only to this local repeat counter, never to consent.
+        const piTui = platform === 'pi' && input?.pi_event_name === 'session_start' && input.pi_tui === true;
+        const interactive = piTui ? !isCiEnv(process.env) : isInteractiveSession(process.env);
         const probeRun = await runSessionStartProbes({
           repoRoot: projectRoot,
-          display: Boolean(bannerData) && isInteractiveSession(process.env),
+          sessionId,
+          semanticSessionId,
+          display: Boolean(bannerData) && interactive && !headlessStart,
         });
         if (bannerData) {
           for (const line of probeRun.bannerLines) pushBanner(line);
@@ -1560,6 +1619,20 @@ async function main() {
     }
     if (pluginUpdate && bannerData) pushBanner(pluginUpdate.message);
   } catch { /* hook must remain non-blocking */ }
+  // LSO#1921 — the version check above cannot see a plugin read straight from a
+  // git checkout that is behind its upstream (same version label, 158 commits
+  // behind for days). Local refs only, three bounded git calls; counted in the
+  // update_check phase, skipped as its own step when the bound no longer fits.
+  try {
+    if (bannerData) {
+      const { checkPluginSourceDrift, isSourceDriftDisabled, SOURCE_DRIFT_BUDGET_MS } = await import('../scripts/lib/plugin-update-banner.mjs');
+      // A switched-off check is not a skipped one (#1920): ask before reserving time.
+      if (!isSourceDriftDisabled() && !overBudget('plugin_source', SOURCE_DRIFT_BUDGET_MS)) {
+        const sourceDrift = checkPluginSourceDrift();
+        if (sourceDrift) pushBanner(sourceDrift.message);
+      }
+    }
+  } catch { /* hook must remain non-blocking */ }
   markPhase('update_check');
 
   // #2082 — Check the lock age even below the rotation threshold. Budget
@@ -1576,6 +1649,9 @@ async function main() {
       }
     }
   } catch { /* hook must remain non-blocking */ }
+
+  // Not gated on the host banner: it names a runtime the guards run on.
+  pushBanner(bunRuntimeWarning(process.versions.bun, process.env.BUN_OPTIONS));
 
   // #1920 — one line naming what the deadline skipped, gated like every other
   // section (the measurement in the event is not).
@@ -1697,7 +1773,16 @@ async function main() {
   if (skipped.length > 0) payload.hook_skipped = [...skipped];
   if (gitTimeouts.length > 0) payload.hook_git_timeouts = [...gitTimeouts];
   try {
-    await emitEvent('orchestrator.session.started', payload);
+    // Pi restarts with an existing transcript can still say "startup".
+    // Correlation stays in the local event. Never use it to claim a lock,
+    // reuse a label, suppress a backfill or identify a webhook delivery.
+    const thread = platform === 'pi' && input?.pi_event_name === 'session_start'
+      && parseSessionId(input.pi_thread_id)?.format === 'uuid'
+      ? createHash('sha256').update('pi:' + input.pi_thread_id.toLowerCase()).digest('hex')
+      : null;
+    await emitEvent('orchestrator.session.started',
+      thread ? { ...payload, pi_thread_sha256: thread } : payload,
+      { webhookPayload: payload });
   } catch { /* telemetry never blocks the hook (#1183) */ }
 
   // #1138 — one-time telemetry-consent nudge. Queued (never written) here so it

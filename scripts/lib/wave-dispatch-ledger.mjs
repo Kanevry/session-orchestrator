@@ -53,13 +53,6 @@ export const NO_SESSION_TOKEN = 'no-session';
 export const LEDGER_SWEEP_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
- * Per-session file names: `<stem>.<token>.json` and `<stem>.<token>.lock`.
- * The legacy shared `<stem>.json` (pre-#1493, read once for migration) has no
- * token segment and never matches — the sweep leaves it alone.
- */
-const SESSION_FILE_RE = new RegExp(`^${LEDGER_STEM}\\.(.+)\\.(json|lock)$`);
-
-/**
  * The path-safe token a session id is filed under (`[A-Za-z0-9._-]`, capped at
  * `MAX_SESSION_TOKEN_CHARS`); `no-session` when the id has no usable character.
  *
@@ -135,9 +128,11 @@ export function sweepStaleDispatchLedgers(root, { nowMs = Date.now(), maxAgeMs =
   } catch {
     return [];
   }
+  // Only sweeps need the matcher. Require a token to spare the legacy shared ledger.
+  const sessionFile = new RegExp(`^${LEDGER_STEM}\\.(.+)\\.(json|lock)$`);
   const removed = [];
   for (const name of names) {
-    const match = SESSION_FILE_RE.exec(name);
+    const match = sessionFile.exec(name);
     if (!match || keep.has(match[1])) continue;
     const file = path.join(dir, name);
     try {

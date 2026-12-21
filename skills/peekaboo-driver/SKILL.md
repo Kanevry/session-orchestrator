@@ -87,7 +87,7 @@ Required: **Screen Recording** (hard), **Accessibility** (hard). Optional: **Eve
 
 Surface missing required permissions via AskUserQuestion (per `ask-via-tool.md` AUQ-003). Do not auto-grant — macOS requires manual user action in System Settings.
 
-The wave-executor's design review (step 5b in `skills/wave-executor/references/wave-loop-review.md`) never dispatches this driver, so this question never interrupts a wave (#2065 point 5).
+The wave-executor's design review (step 5b in `skills/wave-executor/references/wave-loop-review-gates.md`) never dispatches this driver, so this question never interrupts a wave (#2065 point 5).
 
 If `$MISSING` from Phase 2 contains more than one permission, present **one AUQ per missing permission** in the order they appear. The user can grant or skip each independently; the driver re-checks after each grant (one full Phase 2 sweep per round).
 
@@ -196,10 +196,10 @@ The ux-evaluator Check 4 reads this file. `glassEffect_frames` = compliant (uses
 ### Invocation Shape
 
 ```bash
-RUN_DIR="${RUN_DIR}" TARGET="${APP_NAME}" PROFILE="${PROFILE}" bash skills/peekaboo-driver/SKILL.md
+export RUN_DIR="${RUN_DIR}" TARGET="${APP_NAME}" PROFILE="${PROFILE}"
 ```
 
-All inputs via environment variables. No positional arguments accepted.
+All inputs via environment variables. No positional arguments accepted. This file is a skill, not a script: the caller reads it and runs the Bash blocks of its phases with these variables set. `bash skills/peekaboo-driver/SKILL.md` would feed the YAML frontmatter to the shell.
 
 ### Exit Codes
 

@@ -324,9 +324,8 @@ async function main() {
   // `session_id` in the hook payload, both tiers are empty, so G3b is
   // permanently `'unknown'` = enforce = pre-#1123 behaviour there. Codex CLI
   // does send `session_id` (measured 2026-10-20, codex-cli 0.160.1, #1691). The
-  // Cursor and Pi bridges (`normalizeCursorHookPayload` / `normalizePiHookPayload`)
-  // forward `session_id` only when the host event or ctx carries one; whether
-  // Cursor/Pi supply it is unmeasured, and without it G3b stays `'unknown'` there.
+  // Pi bridge also reads the session manager (Pi 1.10.0, #2075). Cursor
+  // forwards session aliases only. Without a local ID, G3b stays `'unknown'`.
   //
   // ACCEPTED RESIDUAL, named rather than hidden: `session` is a plain field in a
   // file any process in this working copy can write, so writing a foreign id

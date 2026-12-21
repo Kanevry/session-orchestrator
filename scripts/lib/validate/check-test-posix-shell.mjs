@@ -55,11 +55,6 @@ import { maskSource } from '../js-mask.mjs';
 import { listRepoFiles } from './repo-files.mjs';
 import { isMainModule } from '../is-main-module.mjs';
 
-const SCAN_DIR = 'tests';
-
-/** The helper that resolves the shell; it may name the shells itself. */
-const EXEMPT_FILES = new Set(['tests/_helpers/posix-shell.mjs']);
-
 /**
  * Baseline — Map<repo-relative file, reason>. Keyed per file, not per line:
  * the open MRs reshape these files, and a line key would silently stop matching.
@@ -79,11 +74,18 @@ const BASELINE_FILES = new Map([
   ],
 ]);
 
-const SHELL_NAMES = new Set(['sh', 'bash', '/bin/sh', '/bin/bash']);
 const SHELL_COMMAND_PREFIX_RE = /^(?:\/bin\/)?(?:sh|bash) /;
 
+const TEST_RULES = {
+  files: (root) => listRepoFiles(root, { dirs: ['tests'], exts: ['mjs'] }),
+  exempt: new Set(['tests/_helpers/posix-shell.mjs']),
+  prefilter: /\b(?:spawn|exec)/,
+  programs: new Set(['sh', 'bash', '/bin/sh', '/bin/bash']),
+  calls: new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync']),
+};
+
 /** Call name plus open paren plus a quote, on the masked source. */
-const CALL_RE = /\b(spawn|spawnSync|execFile|execFileSync|exec|execSync)\s*\(\s*(['"`])/g;
+const CALL_RE = /\b(\w+)\s*\(\s*(['"`])/g;
 
 /**
  * Read the string literal that opens at `start` (a quote char) in `text`.
@@ -103,28 +105,56 @@ function literalAt(text, start) {
 }
 
 /**
- * Find bare-shell spawn call sites in one source text.
- *
+ * Match literal first arguments. Keep both masks for callers checking platform guards.
  * @param {string} source
- * @returns {{line: number, call: string, shell: string}[]}
+ * @param {{calls: Set<string>, programs: Set<string>}} rules
  */
-export function findBareShellCalls(source) {
+export function findPosixCalls(source, rules) {
   const masked = maskSource(source);
   const literals = maskSource(source, { keepLiterals: true });
-  /** @type {{line: number, call: string, shell: string}[]} */
+  /** @type {{line: number, call: string, program: string}[]} */
   const calls = [];
   for (const m of masked.matchAll(CALL_RE)) {
     const call = m[1];
+    if (!rules.calls.has(call)) continue;
     const quoteAt = m.index + m[0].length - 1;
     const value = literalAt(literals, quoteAt);
     if (value === null) continue;
     const isExecFamily = call === 'exec' || call === 'execSync';
-    const hit = isExecFamily ? SHELL_COMMAND_PREFIX_RE.test(value) : SHELL_NAMES.has(value);
+    const hit = isExecFamily ? SHELL_COMMAND_PREFIX_RE.test(value) : rules.programs.has(value);
     if (!hit) continue;
     const line = source.slice(0, m.index).split('\n').length;
-    calls.push({ line, call, shell: isExecFamily ? value.split(' ')[0] : value });
+    calls.push({ line, call, program: isExecFamily ? value.split(' ')[0] : value });
   }
-  return calls;
+  return { calls, masked, literals };
+}
+
+/** @param {string} source */
+export function findBareShellCalls(source) {
+  return findPosixCalls(source, TEST_RULES).calls.map(asShellCall);
+}
+
+function asShellCall({ line, call, program }) {
+  return { line, call, shell: program };
+}
+
+/** Each gate supplies its file selection. Only the validator collects read errors for exit 2. */
+export function* scanPosixCalls(repoRoot, rules, readErrors) {
+  for (const absFile of rules.files(repoRoot)) {
+    const rel = path.relative(repoRoot, absFile).split(path.sep).join('/');
+    if (rules.exempt?.has(rel)) continue;
+    let source;
+    try {
+      source = readFileSync(absFile, 'utf8');
+    } catch (err) {
+      if (!readErrors) throw err;
+      readErrors.push({ file: rel, message: `unreadable: ${err?.message ?? String(err)}` });
+      continue;
+    }
+    if (rules.prefilter && !rules.prefilter.test(source)) continue;
+    const result = findPosixCalls(source, rules);
+    if (result.calls.length) yield { rel, ...result };
+  }
 }
 
 /**
@@ -142,7 +172,6 @@ export function findBareShellCalls(source) {
  * @returns {{findings: (ShellFinding | BaselineFinding)[], readErrors: {file: string, message: string}[]}}
  */
 export function scanTestPosixShell(repoRoot, { baseline = BASELINE_FILES } = {}) {
-  const files = listRepoFiles(repoRoot, { dirs: [SCAN_DIR], exts: ['mjs'] });
   /** @type {(ShellFinding | BaselineFinding)[]} */
   const findings = [];
   /** @type {{file: string, message: string}[]} */
@@ -150,20 +179,7 @@ export function scanTestPosixShell(repoRoot, { baseline = BASELINE_FILES } = {})
   /** @type {Set<string>} */
   const matchedBaseline = new Set();
 
-  for (const absFile of files) {
-    const rel = path.relative(repoRoot, absFile).split(path.sep).join('/');
-    if (EXEMPT_FILES.has(rel)) continue;
-    let source;
-    try {
-      source = readFileSync(absFile, 'utf8');
-    } catch (err) {
-      readErrors.push({ file: rel, message: `unreadable: ${err?.message ?? String(err)}` });
-      continue;
-    }
-    if (!/\b(?:spawn|exec)/.test(source)) continue; // cheap textual pre-filter
-
-    const calls = findBareShellCalls(source);
-    if (calls.length === 0) continue;
+  for (const { rel, calls } of scanPosixCalls(repoRoot, TEST_RULES, readErrors)) {
     const baselined = baseline.has(rel);
     if (baselined) {
       matchedBaseline.add(rel);
@@ -175,7 +191,7 @@ export function scanTestPosixShell(repoRoot, { baseline = BASELINE_FILES } = {})
         });
       }
     }
-    for (const c of calls) findings.push({ kind: 'bare-shell', file: rel, ...c, baselined });
+    for (const c of calls) findings.push({ kind: 'bare-shell', file: rel, ...asShellCall(c), baselined });
   }
 
   for (const file of baseline.keys()) {

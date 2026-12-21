@@ -21,6 +21,9 @@
  * exists to be.
  */
 
+import { StringDecoder } from 'node:string_decoder';
+import { DEFAULT_MAX_OUTPUT_BYTES, registerExitCleanup } from '../process-group.mjs';
+
 /**
  * Re-exported, not re-declared: the value lives in `process-group.mjs` since
  * 773a994b, but this module exported it in 5.3.x and the package ships
@@ -30,11 +33,24 @@
 export { DEFAULT_KILL_GRACE_MS } from '../process-group.mjs';
 
 /**
- * Roles that may NEVER run on a foreign model. Copied verbatim from
- * the operator's routing policy `tools/routing/routing.yaml` § never_foreign (read 2026-08-25).
- * BV-004 (#1154 P7): parity is checked only when an explicit routing YAML is
- * supplied (SO_ROUTING_POLICY_PATH in dispatch-common.test.mjs). Revisit at
- * #1150 release or consumer adoption and run that check with the real policy.
+ * Roles that may NEVER run on a foreign model. The first seven are the
+ * operator's routing policy `tools/routing/routing.yaml` § never_foreign,
+ * copied verbatim (read 2026-08-25).
+ * The last three are Session Config `agent-mapping` keys
+ * (`AGENT_MAPPING_ROLES` in scripts/lib/config.mjs) that name locked work
+ * under another spelling: `security` is the security review, `db` the
+ * migration work, `compliance` the compliance review. A coordinator may pass
+ * the mapping key as the role, and isNeverForeignRole() compares names only,
+ * so without them `security: agy:<model>` would pass the lock on every
+ * foreign channel (#2485, note 472941; lead decision 2026-12-19).
+ * tests/lib/wave-executor/dispatch-common.test.mjs classifies every
+ * agent-mapping key against the lock.
+ * One literal on purpose: a second frozen constant spread into this one
+ * grew the claude-full edition from 505 to 506 files (MAX_FILES 505).
+ * BV-004 (#1154 P7): parity of the policy part is checked only when an
+ * explicit routing YAML is supplied (SO_ROUTING_POLICY_PATH in
+ * dispatch-common.test.mjs). Revisit at #1150 release or consumer adoption and
+ * run that check with the real policy.
  * @type {readonly string[]}
  */
 export const NEVER_FOREIGN_ROLES = Object.freeze([
@@ -45,7 +61,27 @@ export const NEVER_FOREIGN_ROLES = Object.freeze([
   'secrets',
   'incident',
   'refactor-crosscut',
+  'security',
+  'db',
+  'compliance',
 ]);
+
+/**
+ * Roles the `agy:` channel refuses (`agy-test-role-unsupported`). Lives here,
+ * not in foreign-dispatch.mjs, because the quota router
+ * (`quota-routing.mjs`, #2485) must not send what the adapter refuses.
+ * docs/session-config-template.md:710 maps test to test-writer.
+ * skills/wave-executor/references/wave-loop-dispatch.md (§ Third branch,
+ * paragraph Model selection; the Resolution chain below § Structured
+ * Reasoning) names Quality (test-writing) separately from Quality review.
+ * Match the full label too, without excluding the rest of the Quality wave.
+ * BV-004 (#2483): Without shared directories the agy sandbox cannot find
+ * node_modules or the repo's globalSetup. --add-dir would grant write access.
+ * Revisit after a real run proves that read-only paths or a private
+ * runtime can supply the dependencies without exposing the parent checkout.
+ * @type {readonly string[]}
+ */
+export const AGY_TEST_ROLES = Object.freeze(['test', 'test-writer', 'test-writing', 'quality (test-writing)']);
 
 /** Default wall-clock budget for one foreign dispatch, in seconds.
  * This is a FLOOR, not a suggestion: measured 2026-08-23, `cursor-grok-4.6-high`
@@ -68,12 +104,54 @@ export function isSafeRunId(runId) {
   return SAFE_RUN_ID.test(s);
 }
 
+/** session-plan writes `Impl-Core`, the role lists are lowercase. */
+export function normalizeRole(role) {
+  return String(role ?? '').trim().toLowerCase();
+}
+
 /**
  * @param {string} role
  * @returns {boolean} true when the role is locked to Claude.
  */
 export function isNeverForeignRole(role) {
-  return NEVER_FOREIGN_ROLES.includes(String(role || '').trim());
+  return NEVER_FOREIGN_ROLES.includes(normalizeRole(role));
+}
+
+// Grow on demand, then overwrite the oldest bytes in place. A stream of
+// tiny writes must not retain a Buffer object per chunk or copy the entire
+// tail on each append. Decode the rotated bytes only once, at settlement.
+function createCaptureTail(limit) {
+  let buffer = Buffer.alloc(0);
+  let cursor = 0;
+  let captureTruncated = false;
+  function append(text) {
+    if (!text) return;
+    const chunk = Buffer.from(text);
+    const end = cursor + chunk.length;
+    if (end > limit) captureTruncated = true;
+    if (end > buffer.length && buffer.length < limit) {
+      const grown = Buffer.alloc(Math.min(limit, Math.max(end, 2 * buffer.length)));
+      buffer.copy(grown);
+      buffer = grown;
+    }
+    if (chunk.length >= limit) {
+      chunk.copy(buffer, 0, chunk.length - limit);
+      cursor = limit;
+    } else {
+      const written = chunk.copy(buffer, cursor);
+      cursor = written === chunk.length ? end : chunk.copy(buffer, 0, written);
+    }
+  }
+  function read() {
+    const tail = captureTruncated
+      ? Buffer.concat([buffer.subarray(cursor), buffer.subarray(0, cursor)])
+      : buffer.subarray(0, cursor);
+    // The byte cut may land inside a code point. Skip continuation bytes.
+    let start = 0;
+    while (start < tail.length && (tail[start] & 0xc0) === 0x80) start++;
+    return { capture: tail.toString('utf8', start), captureTruncated };
+  }
+  return { append, read };
 }
 
 /**
@@ -86,19 +164,32 @@ export function isNeverForeignRole(role) {
  * events, so a child that ignores SIGTERM never lets the promise settle. The
  * callers pass `DEFAULT_KILL_GRACE_MS` from `process-group.mjs`.
  *
- * @returns {Promise<{capture: string, exitCode: number|null, signal: string|null,
+ * `input`, when a string, is written to the child's stdin, which is then
+ * closed (the `codex` channel takes its prompt there, #2485). Without it stdin
+ * is left exactly as the spawn options set it up.
+ *
+ * @returns {Promise<{capture: string, captureTruncated: boolean, started: boolean,
+ *   exitCode: number|null, signal: string|null,
  *   timerFired: boolean, killSignals: string[], errorCode: string|null}>}
  */
-export function runChild(cmd, args, options, { spawnFn, timeoutMs, killGraceMs }) {
+export function runChild(cmd, args, options, {
+  spawnFn, timeoutMs, killGraceMs, maxCaptureBytes = DEFAULT_MAX_OUTPUT_BYTES, killFn = process.kill,
+  registerCleanup = registerExitCleanup, input,
+}) {
   return new Promise((resolve) => {
+    const limit = Number.isSafeInteger(maxCaptureBytes) && maxCaptureBytes >= 0
+      ? maxCaptureBytes : DEFAULT_MAX_OUTPUT_BYTES;
+    const tail = createCaptureTail(limit);
     /** @type {string[]} */
     const killSignals = [];
     let child;
     try {
       child = spawnFn(cmd, args, options);
     } catch (err) {
+      tail.append(`spawn failed: ${err && err.message}`);
       resolve({
-        capture: `spawn failed: ${err && err.message}`,
+        ...tail.read(),
+        started: false,
         exitCode: null,
         signal: null,
         timerFired: false,
@@ -108,21 +199,39 @@ export function runChild(cmd, args, options, { spawnFn, timeoutMs, killGraceMs }
       return;
     }
 
-    let capture = '';
     let timerFired = false;
     let settled = false;
+    // A failed spawn can also return a ChildProcess without a PID and emit error later.
+    const groupTarget = options?.detached === true && process.platform !== 'win32' &&
+      Number.isInteger(child.pid) && child.pid > 1 ? -child.pid : null;
+    const unregister = groupTarget === null ? null : registerCleanup(() => {
+      if (!settled) killFn(groupTarget, 'SIGKILL');
+    });
     let errorCode = null;
     /** @type {ReturnType<typeof setTimeout>|null} */
     let graceTimer = null;
 
-    const onChunk = (chunk) => {
-      capture += chunk.toString();
-    };
-    child.stdout?.on('data', onChunk);
-    child.stderr?.on('data', onChunk);
+    const stdout = new StringDecoder('utf8');
+    const stderr = new StringDecoder('utf8');
+    child.stdout?.on('data', (chunk) => {
+      if (!settled) tail.append(stdout.write(chunk));
+    });
+    child.stderr?.on('data', (chunk) => {
+      if (!settled) tail.append(stderr.write(chunk));
+    });
 
     const send = (signal) => {
+      if (settled) return; // the process group ID may already have been reused
       killSignals.push(signal);
+      if (groupTarget !== null) {
+        try {
+          killFn(groupTarget, signal);
+          return;
+        } catch {
+          if (settled) return;
+          // Fall back to the direct child if the group is unavailable.
+        }
+      }
       try {
         child.kill(signal);
       } catch {
@@ -133,25 +242,38 @@ export function runChild(cmd, args, options, { spawnFn, timeoutMs, killGraceMs }
     const timer = setTimeout(() => {
       timerFired = true;
       send('SIGTERM');
+      if (settled) return;
       // SIGTERM is a request; SIGKILL is not. A child that installs a handler
       // and declines to exit would otherwise hang this promise forever.
       graceTimer = setTimeout(() => send('SIGKILL'), killGraceMs);
       graceTimer.unref?.();
     }, timeoutMs);
 
-    const finish = (exitCode, signal) => {
+    const finish = (exitCode, signal, started) => {
       if (settled) return;
       settled = true;
+      unregister?.();
       clearTimeout(timer);
       if (graceTimer) clearTimeout(graceTimer);
-      resolve({ capture, exitCode, signal, timerFired, killSignals, errorCode });
+      tail.append(stdout.end());
+      tail.append(stderr.end());
+      resolve({ ...tail.read(), started, exitCode, signal, timerFired, killSignals, errorCode });
     };
 
     child.on('error', (err) => {
       errorCode = (err && err.code) || null;
-      capture += `\nchild error: ${err && err.message}`;
-      finish(null, null);
+      if (settled) return;
+      tail.append(`\nchild error: ${err && err.message}`);
+      finish(null, null, Number.isInteger(child.pid));
     });
-    child.on('close', (code, signal) => finish(code, signal ?? null));
+    child.on('close', (code, signal) => finish(code, signal ?? null, true));
+
+    if (typeof input === 'string') {
+      // A child that exits before reading everything breaks the pipe (EPIPE).
+      // Unhandled, that error would end the coordinator; the child's own exit
+      // code already reports the failure.
+      child.stdin?.on('error', () => {});
+      child.stdin?.end(input);
+    }
   });
 }

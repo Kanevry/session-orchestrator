@@ -11,130 +11,68 @@ argument-hint: "[bug-description-or-issue-ref]"
 
 # Debug Skill
 
-> 4-phase root-cause investigation. Iron Law: no fix without root cause.
-
 ## Invocation
 
-The user invokes `/debug` with arguments: **$ARGUMENTS**.
+Use the full name your client shows for `debug` in your chosen Session Orchestrator edition. Pass a bug description or issue reference as **$ARGUMENTS**. Without an argument, inspect recent errors and Git history if accessible. Confirm the likely failure with the user before Phase 1.
 
-The optional argument is a short bug description or issue reference (e.g. `"test timeout in CI"` or `#408`). If absent, inspect recent errors and `git log` to surface the most likely candidate, then confirm it with the user before starting Phase 1.
-
-The four phases (Root Cause → Pattern → Impact → Solution) run in order, and the Phase-1 artifact at `.orchestrator/debug/<session-id>-<sequence>.md` is written before any fix code exists — it is a prerequisite for Phase 4, not optional documentation.
-
-## When to use
-
-- Any test failure (unit, integration, E2E)
-- Build break or compile error
-- Runtime exception in production code
-- Performance regression
-- Integration issue between modules
-- "It worked yesterday" bugs
-
-## When NOT to use
-
-- Feature implementation (in Session Orchestrator: `/plan` or wave-executor)
-- Pure refactoring with no broken behavior
-- Style/lint fixes with no behavioral impact
+Investigate failing tests, broken builds, runtime errors, regressions and integration failures. Route new features to planning. Leave unrelated refactors and style changes out of a fix.
 
 ## Phase 0: Bootstrap Gate (Session Orchestrator only)
 
-The gate belongs to the Session Orchestrator plugin. First look for its gate file at `../_shared/bootstrap-gate.md`, resolved against this skill's base directory (the directory that contains this SKILL.md), never against the project working directory. The project you work on is usually a different repo, so a lookup relative to the working directory proves nothing. Inside the plugin the same file is named `skills/_shared/bootstrap-gate.md` from the plugin root.
+Look for `../_shared/bootstrap-gate.md` relative to the directory containing **this SKILL.md**. This is `skills/_shared/bootstrap-gate.md` in the plugin. Looking in the project's working directory cannot establish whether the plugin supplies the gate.
 
-- **The file exists** (this skill runs as part of Session Orchestrator): read it and execute the gate check. If the gate is CLOSED, invoke `skills/bootstrap/SKILL.md` and wait for completion before proceeding. If the gate is OPEN, continue to Phase 1.
-- **The file does not exist** (this skill was installed on its own, without the plugin): there is nothing to bootstrap. Skip Phase 0 and continue to Phase 1.
+- **Present.** Read it and execute the check. Continue to Phase 1 only when OPEN.
+- **Confirmed absent.** A standalone installation can skip Phase 0.
+- **Cannot check.** Permission denied or missing filesystem tools leave the gate unknown. Explain what you cannot verify. Limit the response to a diagnosis based on evidence the user supplied and stop before any fix.
 
 <HARD-GATE>
-When the gate file exists, do NOT proceed past Phase 0 if GATE_CLOSED. There is no bypass. Refer to `skills/_shared/bootstrap-gate.md` for the full HARD-GATE constraints. A gate file missing from this skill's base directory (checked as above) is the only reason to skip Phase 0; urgency, a small bug or a request to skip are not.
+On GATE_CLOSED, invoke `skills/bootstrap/SKILL.md`, wait for completion and recheck. Stay in Phase 0 until the gate opens. Urgency, a small change or a request to skip cannot bypass it.
 </HARD-GATE>
 
 ## The Iron Law
 
-> **NO FIXES WITHOUT ROOT CAUSE INVESTIGATION FIRST.**
-
-No matter how obvious the fix looks, complete Phase 1 (Root Cause Investigation) and produce the artifact BEFORE writing any fix code. This is non-negotiable.
-
-The "2-hour obviously a typo" case has been the root cause of every multi-day debugging session in every project's history. Treat the obvious fix as a hypothesis to verify, not a conclusion to act on.
+**NO FIXES WITHOUT ROOT CAUSE INVESTIGATION FIRST.** Treat even an obvious typo as a hypothesis. Run Root Cause, Pattern, Impact and Solution in order. Write the Phase 1 artifact before Phase 2 and complete Phases 1–3 before writing fix code.
 
 ## Phase 1: Root Cause Investigation
 
-### 1.1 Read the error carefully
+If project access, tests or artifact writes are unavailable, label unverified hypotheses, list outstanding checks and stop before any fix. Report a saved file or a test run only with evidence.
 
-Quote the exact error message, full stack trace, and exit code in the artifact. Do not paraphrase. Paraphrasing introduces your assumptions before investigation begins.
+1. Copy the exact error, stack trace and exit code to the artifact. Redact secrets and mark redactions.
+2. Reproduce with the smallest reliable command. Record runtime versions, platform, relevant settings without secret values and failures per attempt for intermittent cases.
+3. Identify the smallest set of suspect commits. Check the actual diff before attributing the failure to the latest change. When Git history is available, start with
 
-### 1.2 Reproduce reliably
+   ```bash
+   git log --oneline -20
+   git diff HEAD~5..HEAD -- <affected paths>
+   ```
 
-Document the exact command and environment that triggers it. If reproduction is flaky, that itself is a data point — write down the failure rate.
+4. Trace the failure upstream. Inspect actual values at every component boundary on the failing path. Where authorized, add temporary diagnostics, run the reproduction and record input and output observations. Remove your diagnostic changes afterward.
+5. Verify each step against code or a command result. Name one evidence-backed cause in one sentence, with confidence. If the evidence is insufficient, record the uncertainty and the next discriminating check. Continue investigating before any fix.
 
-```bash
-# minimum reproduction attempt
-<exact command>
-# env: Node version, OS, env vars relevant to the failure
-```
-
-### 1.3 Check recent changes
-
-```bash
-git log --oneline -20
-git diff HEAD~5..HEAD -- <affected paths>
-```
-
-Identify the smallest set of commits that could have introduced this. Do not assume the most recent commit is the culprit without checking.
-
-### 1.4 Instrument every component boundary
-
-Add temporary logging at each input/output point along the failing path's modules. Capture actual values, not assumptions about what they should be. Run with instrumentation in place and record results.
-
-### 1.5 Trace data flow backward
-
-Start from the failure point and walk upstream. At each step, verify what you think is true with an actual Read or Bash call. "I assume X is Y" is not data.
-
-### Phase 1 artifact
-
-Write to `.orchestrator/debug/<session-id>-<sequence>.md` (sequence = 1, 2, 3 within session). Without a Session Orchestrator session there is no session id: use today's date (`YYYY-MM-DD`) in its place.
-
-**Artifact MUST be written before proceeding to Phase 2.** See "Artifact contract" section below.
+Write `.orchestrator/debug/<session-id>-<sequence>.md` using the contract below. Without a session ID, use today's date (`YYYY-MM-DD`). Start at sequence 1 and use the next unused number. Preserve existing records. Confirm the Phase 1 record exists before proceeding.
 
 ## Phase 2: Pattern Identification
 
-After the Phase 1 artifact is written:
+Record the answers in Phase 2 of the artifact.
 
-- Is this a recurrence of a previously fixed bug? Search `git log --all --grep="<symptom keyword>"`.
-- Is there a class of bug this exemplifies (race condition, off-by-one, null check, encoding, async ordering)?
-- Is there a missing test that would have caught this? Identify what the test would look like.
-- Search the codebase for similar patterns:
-  ```bash
-  grep -rn "<suspect pattern>" --include="*.ts" --include="*.mjs"
-  git grep "<symbol>"
-  ```
+- Search history for recurrence with `git log --all --grep="<symptom keyword>"` and inspect analogous paths with `git grep "<symbol>"`.
+- Identify the defect class, for example a race, boundary error, encoding mismatch or async ordering issue.
+- Describe the missing test that would have caught the failure.
 
-Record findings in the artifact's Phase 2 section.
-
-**Optional operator-side companion (Session Orchestrator only):** `/tmux-layout --layout debug` renders a 4-pane layout (scratch shell + `npm test --watch` + `tail -F .orchestrator/debug/*.md` + `watch -n 2 'git diff --stat'`) so you can observe hypothesis tests, debug artifacts, and diff progression peripherally. Pure observability — the `/debug` skill works identically with or without the layout (ADR-0007).
+The full Session Orchestrator plugin also offers `tmux-layout`. With `--layout debug` it shows the shell, tests, debug notes and diff (ADR-0007).
 
 ## Phase 3: Impact Analysis
 
-- What else does the root-caused code touch?
-  ```bash
-  grep -rn "<function or symbol name>"
-  ```
-- What other code paths could share the same root cause?
-- Will the fix break anything else? Identify callers, dependents, transitive effects.
-- List the affected files explicitly in the artifact.
+List affected files, callers, dependents and transitive effects in the artifact. Identify other paths sharing the cause, behaviors at risk and checks for regressions.
 
 ## Phase 4: Solution
 
-Only after Phases 1-3 are complete and the artifact is written:
-
-1. Propose the minimal fix — the smallest code change that addresses the confirmed root cause
-2. Identify test cases that would have caught this; write them alongside or before the fix if appropriate
-3. Document the fix decision in the artifact under a "Resolution" section
-4. Verify the fix: run the project's test command (in Session Orchestrator: `test-command` from Session Config) and confirm the failure no longer reproduces
-
-Do not gold-plate the fix. Scope creep during a bugfix introduces new bugs.
+1. Confirm the cause, the completed Phase 1–3 record and the user's scope. Propose the smallest change that addresses the cause.
+2. Add a regression test where applicable, reproduce the failure on the old behavior and make the fix.
+3. Run the original reproduction and the project's test command (`test-command` under Session Config when available). Verify the failure is gone and the affected paths still work.
+4. Record the decision, changed files, test results and outstanding checks in Resolution. Add a commit SHA only if a commit actually exists.
 
 ## Artifact contract
-
-`.orchestrator/debug/<session-id>-<sequence>.md`:
 
 ```markdown
 # Debug session: <topic>
@@ -144,59 +82,39 @@ Session: <session-id>
 ## Phase 1 — Root Cause
 
 ### Error
-[exact error message + stack trace + exit code — verbatim]
+[exact error, stack trace, exit code]
 
 ### Reproduction
-[exact command]
-[environment: Node version, platform, relevant env vars]
-[frequency: always | intermittent (~N/10)]
+[command, environment, frequency]
 
 ### Suspect commits
-- <sha> <subject> — reason
+[SHA, subject, evidence]
 
 ### Instrumentation data
-[per-boundary observations with actual values]
+[per-boundary observations]
 
 ### Hypothesized root cause
 [ONE sentence] · Confidence: [low|medium|high]
 
 ## Phase 2 — Pattern
-
-[recurrence? class? missing test? similar code paths?]
+[recurrence, class, missing test, similar paths]
 
 ## Phase 3 — Impact
-
-[affected files, callers, dependents]
+[files, callers, dependents]
 
 ## Phase 4 — Solution
-
-[proposed fix + test cases identified]
+[proposed fix and test cases]
 
 ## Resolution
-
-[commit SHA, files changed, tests added — filled in after fix lands]
+[decision, SHA if applicable, changed files, tests and results]
 ```
-
-**Rules for the artifact:**
-- "Hypothesized root cause" is always ONE sentence. Multiple hypotheses signal you have none — pick the most evidence-backed one and lower confidence if uncertain.
-- Do not write fix code in Phase 1-3 sections. Those sections are investigation only.
-- The artifact is the deliverable — not an optional note.
 
 ## Integration with wave-executor (Session Orchestrator only)
 
-When `wave-executor` classifies a task as `bugfix`, it routes through this skill. `code-implementer` agents handling bugfix-classified tasks must reference an existing Phase-1 artifact path in their task description before editing any production code. Wire-up happens in wave-executor's routing layer (Wave 3 P1 cross-reference).
-
-## Anti-Patterns
-
-- **Skipping Phase 1 because "it's obviously a typo"** — see Iron Law. The obvious hypothesis goes in Phase 1 as a hypothesis to verify, not a fix to apply.
-- **Multiple hypotheses in "Hypothesized root cause"** — pick ONE. Lower confidence rating if uncertain. "Either X or Y" means you don't know yet.
-- **Writing fix code in Phase 1** — fixes belong in Phase 4. Investigation and implementation are separate acts.
-- **Skipping the artifact write** — the artifact IS the work product. No artifact = no investigation.
-- **Fixing the symptom** — the error location is the symptom; the root cause may be several frames upstream. Trace backward.
-- **Assuming the most recent commit is the cause** — check `git log -20` and the diff before assuming recency.
+For `bugfix` tasks, `wave-executor` routes through this skill. A `code-implementer` task must reference the existing Phase 1 artifact path before any production edit. Keep fix code out of the three investigation sections.
 
 ## See Also (Session Orchestrator only)
 
-- `skills/discovery/SKILL.md` — discovery surfaces problems; debug investigates them
-- `.claude/rules/verification-before-completion.md` — once fixed, verify fresh (issue #38)
-- `agents/code-implementer.md` — references this skill for bugfix-classified tasks
+- `skills/discovery/SKILL.md` surfaces problems for investigation.
+- `.claude/rules/verification-before-completion.md` defines fresh verification.
+- `agents/code-implementer.md` describes the implementation hand-off.

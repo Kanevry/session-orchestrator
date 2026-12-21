@@ -37,14 +37,14 @@
  * sending a reason that distinguishes a clean exec exit.
  */
 
-import { promises as fs, readFileSync } from 'node:fs';
+import { promises as fs, lstatSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { shouldRunHook } from './_lib/profile-gate.mjs';
 
 import { emitEvent, emitEventOnce } from '../scripts/lib/events.mjs';
-import { detectPlatform, getProjectDir, resolveSessionRoot } from '../scripts/lib/platform.mjs';
+import { detectPlatform, getProjectDir, resolveSessionRoot, resolveStateDir } from '../scripts/lib/platform.mjs';
 import { execFileSync } from '../scripts/lib/native-command.mjs';
 import { hookProgram } from '../scripts/lib/program-lookup.mjs';
 import {
@@ -63,9 +63,12 @@ import {
   OWNER_PROOF_RELPATH,
   isLockOwnedByProof,
 } from '../scripts/lib/session-lock.mjs';
+import { NO_RUN_ACTION } from '../scripts/lib/session-schema/work-evidence.mjs';
 import { parseSessionId } from '../scripts/lib/session-id.mjs';
 import { parseStateMd } from '../scripts/lib/state-md/yaml-parser.mjs';
-import { resolveStateMdPath } from '../scripts/lib/state-md/frontmatter-mutators.mjs';
+import { DEFAULT_STATE_MD_SIZE_CEILING_BYTES, resolveStateMdPath } from '../scripts/lib/state-md/frontmatter-mutators.mjs';
+import { readProcessLocalSessionIds } from '../scripts/lib/session-identity/own-session.mjs';
+import { readTailWindow } from '../scripts/lib/tail-window.mjs';
 import { isMainModule } from '../scripts/lib/is-main-module.mjs';
 import { deregisterSelf, logSweepEvent } from '../scripts/lib/session-registry.mjs';
 import { readConfigFile, parseSessionConfig } from '../scripts/lib/config.mjs';
@@ -140,6 +143,28 @@ const ABANDON_BACKFILL_SKIP_REASONS = new Set(['clear', 'resume']);
 const LEARNING_LOOP_EVENT = 'orchestrator.learning_loop.reported';
 
 /**
+ * A completed foreign override may have been skipped by writeStateMd (#1640).
+ * Check only the active harness's regular file. Both the native process id and
+ * the file's raw id must match stdin. No label, ledger or other harness fallback.
+ */
+function activePlanBehindOverride(root, selected, rawSessionId) {
+  const override = process.env.SO_STATE_DIR?.trim();
+  if (!override || selected !== path.resolve(root, override, 'STATE.md')) return null;
+  const dir = path.resolve(root, resolveStateDir());
+  const file = path.join(dir, 'STATE.md');
+  if (file === selected || !readProcessLocalSessionIds().includes(rawSessionId)) return null;
+  try {
+    if (!lstatSync(dir).isDirectory() || !lstatSync(file).isFile()) return null;
+    const { text, cut, size } = readTailWindow(file, DEFAULT_STATE_MD_SIZE_CEILING_BYTES, { noFollow: true });
+    if (cut || Buffer.byteLength(text) !== size) return null;
+    const active = parseStateMd(text)?.frontmatter;
+    return active?.status === 'active' && active['session-id'] === rawSessionId ? active : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * #2442 — the ending session's type, read ONLY from a STATE.md that provably
  * belongs to it. STATE.md is repo-global and outlives its session (one from
  * 03.12. was still `status: active` on 12.12.), so its `session-type` speaks
@@ -169,13 +194,14 @@ const LEARNING_LOOP_EVENT = 'orchestrator.learning_loop.reported';
  */
 export function detectOwnSessionType(root, { rawSessionId, semanticSessionId }) {
   if (!rawSessionId && !semanticSessionId) return { state: 'unmeasurable', reason: 'no-own-id' };
-  let raw;
+  let raw, selected;
   try {
-    raw = readFileSync(resolveStateMdPath(root), 'utf8');
+    selected = resolveStateMdPath(root);
+    raw = readFileSync(selected, 'utf8');
   } catch {
     return { state: 'unmeasurable', reason: 'no-state-md' };
   }
-  const fm = parseStateMd(raw)?.frontmatter;
+  let fm = parseStateMd(raw)?.frontmatter;
   if (!fm || typeof fm !== 'object') return { state: 'unmeasurable', reason: 'unparseable-state-md' };
   const fileRaw = typeof fm['session-id'] === 'string' ? fm['session-id'].trim() : '';
   const fileLabel = typeof fm.session === 'string' ? fm.session.trim() : '';
@@ -183,7 +209,13 @@ export function detectOwnSessionType(root, { rawSessionId, semanticSessionId }) 
   if (fileRaw !== '') own = fileRaw === rawSessionId;
   else if (fileLabel !== '') own = fileLabel === semanticSessionId;
   else return { state: 'unmeasurable', reason: 'state-md-without-id' };
-  if (!own) return { state: 'unmeasurable', reason: 'foreign-state-md' };
+  if (!own) {
+    const active = rawSessionId && fileRaw && fm.status === 'completed'
+      ? activePlanBehindOverride(root, selected, rawSessionId)
+      : null;
+    if (!active) return { state: 'unmeasurable', reason: 'foreign-state-md' };
+    fm = active;
+  }
   const type = typeof fm['session-type'] === 'string' ? fm['session-type'].trim() : '';
   if (type === '') return { state: 'unmeasurable', reason: 'no-session-type' };
   return { state: 'measured', session_type: type };
@@ -628,11 +660,12 @@ export function classifyFlush(res) {
  * @param {string} projectRoot
  * @returns {Promise<void>}
  */
-async function flushTelemetry(projectRoot) {
+async function flushTelemetry(projectRoot, rawSessionId) {
   let result;
   try {
     result = (await readPersistence(projectRoot))
       ? classifyFlush(await flush({
+        rawSessionId,
         metricsDir: path.join(projectRoot, '.orchestrator', 'metrics'),
         timeoutMs: resolveTelemetryFlushTimeoutMs(),
       }))
@@ -980,14 +1013,23 @@ async function main() {
   //     Revisit-Trigger: a later measurement shows clear/resume sessions that
   //     never got a /close record -> drop or narrow this skip.
   try {
-    if (!ABANDON_BACKFILL_SKIP_REASONS.has(reason)) {
+    const piOpenOnly = rawStdinId !== null && input?.pi_event_name === 'session_shutdown'
+      && input.pi_open_only === true && detectPlatform() === 'pi';
+    // Even an unused tab switched via /resume needs a durable no-run verdict
+    // for the next startup scan. Never write an abandoned row for a resume.
+    const skip = ABANDON_BACKFILL_SKIP_REASONS.has(reason);
+    if (!skip || piOpenOnly) {
       const res = await backfillAbandonedSession({
+        piOpenOnly,
+        dryRun: skip,
         repoRoot: lockRoot,
         sessionId,
         semanticSessionId,
         ownSessionIsEnding: isRecordedSession,
       });
-      await emitBackfillOutcome('abandoned', res, { sessionId, semanticSessionId });
+      if (!skip || res.action === NO_RUN_ACTION) {
+        await emitBackfillOutcome('abandoned', res, { sessionId, semanticSessionId });
+      }
     }
   } catch { /* best-effort — never block teardown */ }
 
@@ -1198,7 +1240,7 @@ async function main() {
   //     step here that may touch the network, so every local-fs guarantee above
   //     (backfill, lock release, deregistration) is already durable before the
   //     hook spends any of its remaining budget on a POST.
-  await flushTelemetry(projectRoot);
+  await flushTelemetry(projectRoot, rawStdinId);
 }
 
 // Exit 0 always — informational hook must never block session teardown.

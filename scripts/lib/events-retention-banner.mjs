@@ -16,7 +16,11 @@
  * to `readEventsWithRotations(`, `scanEventsBackwards(` or
  * `listEventSourcesNewestFirst(` — a finite number of days, or `null` when no
  * day count bounds its question (it then cannot set a retention floor, and its
- * declaration comment states what a cut history does to its answer). This probe
+ * declaration comment states what a cut history does to its answer). A reader
+ * whose need depends on the repo may ALSO export
+ * `requiredEventsWindowDaysFor({repoRoot})`; the probe then asks it instead of
+ * the static value (#2498: maintenance-due, by the repo's size tier); the
+ * static value stays that reader's strictest window and its fallback. This probe
  * takes the MAX of the finite declarations and compares it against the span
  * the retained ledger covers. No new Session Config key: it reads the existing
  * `events-rotation.max-backups` from the config the runner passes.
@@ -242,16 +246,20 @@ function predecessorPruned(archiveDir, oldest, names) {
  * The largest finite window any reader declares, with the reader naming it.
  *
  * @param {ReadonlyArray<{label: string, spec: string}>} readers
+ * @param {string} repoRoot
  * @returns {Promise<{days: number|null, by: string|null}>}
  * @throws when a reader cannot be imported or declares a non-window value
  */
-async function maxRequiredWindow(readers) {
+async function maxRequiredWindow(readers, repoRoot) {
   const values = await Promise.all(
     readers.map(async (r) => {
       const mod = await import(new URL(r.spec, import.meta.url).href);
-      const v = mod.REQUIRED_EVENTS_WINDOW_DAYS;
+      const perRepo = typeof mod.requiredEventsWindowDaysFor === 'function';
+      const v = perRepo ? mod.requiredEventsWindowDaysFor({ repoRoot }) : mod.REQUIRED_EVENTS_WINDOW_DAYS;
       if (v !== null && !(typeof v === 'number' && Number.isFinite(v) && v > 0)) {
-        throw new Error(`${r.label} declares no REQUIRED_EVENTS_WINDOW_DAYS`);
+        throw new Error(perRepo
+          ? `${r.label} requiredEventsWindowDaysFor returned no window`
+          : `${r.label} declares no REQUIRED_EVENTS_WINDOW_DAYS`);
       }
       return { days: v, by: r.label };
     }),
@@ -307,7 +315,7 @@ export async function checkEventsRetention({ repoRoot, config, now = Date.now() 
 
   let required;
   try {
-    required = await maxRequiredWindow(EVENTS_WINDOW_READERS);
+    required = await maxRequiredWindow(EVENTS_WINDOW_READERS, repoRoot);
   } catch (err) {
     return {
       severity: 'warn',
@@ -399,7 +407,7 @@ export async function checkEventsRetention({ repoRoot, config, now = Date.now() 
     kind: 'retention-short',
     // Names what the rule judged (HR-106): the measured span against the
     // reader's DECLARED window — not a claim about how the reader reads.
-    message: `⚠ events-retention: the rotated events ledger covers ${cov}d (${names.length} archives at events-rotation.max-backups: ${maxBackups}), less than the ${required.days}d window ${required.by} declares as REQUIRED_EVENTS_WINDOW_DAYS — events older than ${cov}d are not retained; raise events-rotation.max-backups or max-size-mb.`,
+    message: `⚠ events-retention: the rotated events ledger covers ${cov}d (${names.length} archives at events-rotation.max-backups: ${maxBackups}), less than the ${required.days}d window ${required.by} needs — events older than ${cov}d are not retained; raise events-rotation.max-backups or max-size-mb.`,
     ...measured,
   };
 }

@@ -948,6 +948,21 @@ export function pruneGateProcessLedger(repoRoot, {
 }
 
 /**
+ * Environment for a command of the PROJECT that a hook starts. `hooks/run-node.sh`
+ * replaces BUN_OPTIONS so that Bun ignores the project's `.env` and `bunfig.toml`
+ * inside a hook; the project's own command must read them again (#2516). Outside
+ * the launcher the marker is unset and the environment stays as it is.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function projectCommandEnv(env = process.env) {
+  if (env.SO_INHERITED_BUN_OPTIONS === undefined) return env;
+  const { SO_INHERITED_BUN_OPTIONS: inherited, BUN_OPTIONS: _launcher, ...rest } = env;
+  return inherited === '' ? rest : { ...rest, BUN_OPTIONS: inherited };
+}
+
+/**
  * Spawn a command as the leader of its OWN process group and guarantee that the
  * whole group is gone when this promise settles.
  *

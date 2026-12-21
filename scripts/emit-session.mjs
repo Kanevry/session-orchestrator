@@ -536,13 +536,20 @@ async function main() {
   //      contract deliberately does not.
   repaired = normalizeWaveKeys(repaired);
 
-  // Own raw UUID (#1436), resolved once for the three derivations further down:
-  // raw_session_id, the session_start_ref events fallback, the token rollup.
-  const ownUuid = resolveOwnSessionUuid({
+  const hasOwn = (key) => Object.prototype.hasOwnProperty.call(repaired, key);
+  // Resolve once for every UUID-based enrichment (#1436).
+  const candidateUuid = resolveOwnSessionUuid({
     override: args.sessionUuid,
     recordSessionId: repaired.session_id,
     eventsFile: siblingEventsFile(args.file),
   });
+
+  // A replay can share the active session's label. Its raw id can veto a
+  // join but never authorize a lookup on its own (#2436).
+  const ownUuid = hasOwn('raw_session_id') && repaired.raw_session_id !== candidateUuid ? null : candidateUuid;
+  if (candidateUuid !== null && ownUuid === null) {
+    process.stderr.write('emit-session: WARN raw_session_id mismatch, skipping UUID-based enrichment\n');
+  }
 
   // #1054: origin belongs to the session, not the later mirror writer.
   // Only the owned new-record path may derive this machine's identity:
@@ -663,7 +670,6 @@ async function main() {
   // is replaced with a WARN. A record whose STATE.md names no outcome carries NO
   // `outcome` key; a partial object that cannot be completed is dropped with a
   // WARN rather than failing the record.
-  const hasOwn = (key) => Object.prototype.hasOwnProperty.call(repaired, key);
   const needsProfile = !hasOwn('session_profile');
   const needsStartRef = !hasOwn('session_start_ref');
   const incomingOutcome = repaired.outcome;
@@ -883,16 +889,15 @@ async function main() {
     : [join(dirname(args.file), 'subagents.jsonl')];
 
   if (!hasOwn('breadth')) {
-    // On replay, the cwd marker can carry the same label as another raw session.
-    const measurementId = repaired.raw_session_id === ownUuid ? ownUuid : null;
     const subagents = measureDelegatedBreadth({
+      platform: repaired.platform,
       subagentPaths,
       eventsFile: siblingEventsFile(args.file),
-      sessionId: measurementId,
+      sessionId: ownUuid,
       startedAt: repaired.started_at,
       completedAt: repaired.completed_at,
     });
-    const transcript = isNativeUuid(measurementId) ? findCoordinatorTranscript(measurementId) : null;
+    const transcript = isNativeUuid(ownUuid) ? findCoordinatorTranscript(ownUuid) : null;
     let peakContextK = null;
     if (transcript) {
       const scan = measurePeakContext(transcript);
@@ -921,10 +926,17 @@ async function main() {
     let rollup = null;
     try {
       for (const subagentsPath of subagentPaths) {
-        rollup = rollupSessionTokens({ parentSessionId: ownUuid, subagentsPath });
+        rollup = rollupSessionTokens({
+          parentSessionId: ownUuid, subagentsPath,
+          close: {
+            file: args.file, sessionId: repaired.session_id,
+            startedAt: repaired.started_at, completedAt: repaired.completed_at,
+          },
+        });
         if (rollup.matched_records > 0) break;
       }
     } catch (err) {
+      rollup = null;
       process.stderr.write(
         `emit-session: WARN token rollup failed (${err?.message ?? err}); omitting token fields\n`
       );
@@ -944,6 +956,13 @@ async function main() {
           continue;
         }
         merged[key] = rollup[key];
+      }
+      // An explicit coverage counter wins. A price calculated for a
+      // different set of candidates would label a partial sum as complete.
+      if ('total_cost_usd' in merged && ['cost_records_total', 'cost_records_priced']
+        .some(key => hasOwn(key) && repaired[key] !== rollup[key])) {
+        delete merged.total_cost_usd;
+        process.stderr.write('emit-session: WARN cost coverage differs from rollup; omitting calculated price\n');
       }
       // #1470 Pkt 4/6 — label the merged cost fields. A dollar figure is the
       // API list-price equivalent, never a payment (`cost_basis`, only beside
@@ -993,6 +1012,9 @@ async function main() {
           break;
         case 'ledger-empty':
           warning += ' (ledger holds no readable records)';
+          break;
+        case 'outside-window':
+          warning = `token rollup found records for ${ownUuid} only outside this session; omitting token fields`;
           break;
         case 'unmatched':
           warning = `token rollup found ${rollup.ledger_records} subagents.jsonl record(s) present, ` +

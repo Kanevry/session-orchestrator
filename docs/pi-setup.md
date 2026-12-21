@@ -70,6 +70,37 @@ typecheck-command: npm run typecheck
 lint-command: npm run lint
 ```
 
+### Smaller skill catalog for a dedicated session
+
+If you use `/session`, `/go` and `/close` in a dedicated Pi profile, you can
+[filter one package](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/packages.md#select-package-resources).
+In the settings where you registered Session Orchestrator, replace only its
+string entry in `packages` with the object below. Keep the original source and
+version pin. For an existing object, change only `skills`.
+
+```json
+{
+  "packages": [{
+    "source": "npm:session-orchestrator",
+    "skills": [
+      "skills/session-start/SKILL.md",
+      "skills/session-plan/SKILL.md",
+      "skills/go/SKILL.md",
+      "skills/wave-executor/SKILL.md",
+      "skills/close/SKILL.md",
+      "skills/session-end/SKILL.md"
+    ]
+  }]
+}
+```
+
+Start a fresh session. Pi 1.10.0 with Session Orchestrator 5.24.0 alone
+advertised 4 skill descriptions instead of 49. Pi kept all six workflow
+skills available, two for explicit invocation only. The prompt templates and
+hook extension stayed registered. Read each required file in full and run the same
+quality checks. Other skills from this package lose automatic discovery and
+their `/skill:name` commands. Restore the original entry to bring them back.
+
 ## What Loads
 
 The package manifest in `package.json` exposes:
@@ -78,28 +109,31 @@ The package manifest in `package.json` exposes:
 - `pi.skills`: `./skills`
 - `pi.prompts`: `./pi/prompts/*.md` generated from `commands/*.md` plus every skill whose `user-invocable` is `true` or absent (Claude Code's picker reading; `check-skills` requires the key to be stated)
 
-The extension adds the absolute Session Orchestrator package root to Pi’s system prompt so the model can resolve paths in commands and skills from any working directory. When they are unset, it also sets `CLAUDE_PLUGIN_ROOT` and `PI_PLUGIN_ROOT` to that root and `SO_PLATFORM=pi`; Pi's bash tool and every other child process of Pi inherit them, so a different coding agent started from that shell should set its own `SO_PLATFORM`. The same system-prompt section tells the model that a Session Orchestrator guard denial is final and must be reported, not retried another way.
+The [Pi extension](../pi/extensions/session-orchestrator.ts) adds the absolute package root to Pi’s system prompt. It tells the model where to find commands and skills and to stop and report any guard denial. When unset, `CLAUDE_PLUGIN_ROOT` and `PI_PLUGIN_ROOT` point to this package and `SO_PLATFORM=pi` selects Pi. A different agent launched from Pi’s shell inherits these values and should set its own `SO_PLATFORM`.
 
-The extension uses `hooks/hooks-pi.json` and `scripts/lib/pi-hook-bridge.mjs` to translate Pi events into the existing hook stdin contract. Two gaps in that translation:
+The [bridge](../scripts/lib/pi-hook-bridge.mjs) translates the events in the [Pi hook manifest](../hooks/hooks-pi.json).
 
-- **Session id:** the bridge reads one only from `event.sessionId`, `event.session_id` or `ctx.sessionId`; whether Pi supplies any of them is not measured. `on-session-start.mjs` adopts the value only when it is a UUID; for any other value, or none, it generates a random UUID, so each start gets a new id.
-- **Transcript path:** `transcript_path` is not passed on, so hooks that read it have no source on Pi.
-
-User-facing notices of non-blocking hooks (their `systemMessage`) are delivered; model-facing context (`additionalContext`) is not, see [Hook Coverage](#hook-coverage).
+- **Session ID.** Each Pi runtime gets a fresh Session Orchestrator UUID at start. The matching shutdown consumes that UUID once. A scope or command manifest bound to another run is foreign. A manifest without a binding still applies.
+- **Pi thread.** Pi 1.10.0 exposes a transcript UUID through `ctx.sessionManager.getSessionId()`. Compare `pi_thread_sha256` on local `orchestrator.session.started` events to find runs that opened the same thread, including restarts reported as `startup`. Two processes can open the same thread. The digest confers no lock ownership and does not merge close records. Missing or invalid UUIDs leave the field absent. The webhook omits the digest.
+- **Transcript path.** The bridge omits `transcript_path`. Hooks that need a transcript cannot use it on Pi.
 
 ## Hook Coverage
 
-| Pi event | Session Orchestrator equivalent | Status |
+The extension observes `agent_start` in memory. An opening that ends before any agent, tool or turn activity receives `skipped-no-run` when its own start is recorded and no work evidence conflicts. The next startup and historical backfill both honor this verdict. A missing shutdown, for example after a crash, cannot attest inactivity. The usual recovery rules still apply.
+
+| Pi event | Session Orchestrator event | What happens |
 |---|---|---|
-| `session_start` | `SessionStart` | hooks run (side effects only) |
-| `session_shutdown` | `SessionEnd` | hooks run (side effects only) |
-| `tool_call` | `PreToolUse` | enabled for `bash`, `edit`, `write`; blocks are shown |
-| `tool_result` | `PostToolUse` | hooks run (side effects only) |
-| `agent_end` | `Stop` | hooks run (side effects only) |
+| `session_start` | `SessionStart` | Records the session and can show a startup notice |
+| `session_shutdown` | `SessionEnd` | Runs the end hook |
+| `tool_call` | `PreToolUse` | Checks `bash`, `edit` and `write`. A block carries the reason |
+| `tool_result` | `PostToolUse` | Checks imports after edits and writes. Bash output checks read text blocks from Pi when no earlier result field is present |
+| `agent_end` | `Stop` | Records a turn stop. [Pi may still retry or process queued work](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md) |
 
-"Side effects only" means the hooks execute and keep their effects (session lock, events, ledger); their output does not reach the model. The extension returns only `{ block, reason }` or nothing to Pi (`pi/extensions/session-orchestrator.ts`), so model-facing context (`additionalContext`) does not arrive, for example the SessionStart context. The user-facing notice of a hook that does not block, its top-level `systemMessage` (`collectPiWarnings` in `scripts/lib/pi-hook-bridge.mjs`), is shown by `deliverPiWarnings` on every one of the five events: through `ctx.ui.notify` with level `warning` when the text starts with a warning or stop marker and `info` otherwise, or to stderr when Pi has no UI. Blocked results are not repeated as a notice; their text is the block `reason`. A notice that cannot be shown is swallowed and never changes a block decision. This is verified by tests (`tests/lib/pi-hook-bridge.test.mjs`), not in a running Pi. See the [EDIH proof run protocol](edih-proof-runs.md) for the planned live checks. Which of the other hooks (`post-edit-validate`, the import probe, `post-bash-write-verify`) print their text as `systemMessage` or as `additionalContext` is not re-measured here; only a `systemMessage` arrives. Wiring: `hooks/hooks-pi.json`.
+On all five events the extension forwards short notices from non-blocking hooks to you. With a UI, Pi uses `ctx.ui.notify`. Lines starting with ⚠, ⛔ or 🚨 make the notice a warning. Other notices use the info level. Without a UI or a notification function, check stderr for the `[session-orchestrator]` prefix. The bridge sends a block reason once, even if a notice fails.
 
-Not yet mapped in v1: `PostToolUseFailure`, `PostToolBatch`, `SubagentStart`, `SubagentStop`, and `CwdChanged`.
+Only the top-level `systemMessage` reaches that channel. The extension leaves `hookSpecificOutput.additionalContext` out of the model’s input. For example, an [import probe](../hooks/post-edit-import-probe.mjs) failure can show you the affected file while the model gets none of the detailed diagnostic. Run the project’s lint and tests before continuing.
+
+On 2026-12-18, five isolated Pi 1.10.0 runs used a local test provider and fixture hooks. RPC `--continue` reopened the same transcript. RPC reported both notifications. Print and JSON modes wrote the notices to stderr. The Bash result reached the test hook. Interactive UI delivery and a live model still need verification. The [Pi proof run protocol](edih-proof-runs.md) describes the separate live acceptance checks. This version has no mappings for `PostToolUseFailure`, `PostToolBatch`, `SubagentStart`, `SubagentStop` or `CwdChanged`.
 
 ## Usage
 
@@ -121,14 +155,14 @@ After reload, use the same commands:
 | State directory | `.claude/` | `.codex/` | `.pi/` |
 | Tool guard event | `PreToolUse` | `PreToolUse` | `tool_call` bridge |
 | Agent dispatch | Native Agent tool | Codex subagents / typed roles | Sequential v1 |
-| Hook hints and banners | Not covered here | Not covered here | Not delivered (only `tool_call` blocks are visible) |
-| Session id | Not covered here | Not covered here | Used only if Pi sends one in UUID form (not measured); any other value, or none, gets a random UUID per start |
+| Hook hints and banners | See [Claude Code hooks](https://code.claude.com/docs/en/hooks) | See [Codex hooks](https://learn.chatgpt.com/docs/hooks) | Short notices via UI or stderr. No model-facing hook context |
+| Session ID | Native | Native | [One UUID per Pi runtime, separate from the transcript UUID](#what-loads) |
 
 ## Troubleshooting
 
 - **Prompts or skills not visible**: verify the project is trusted in Pi, then restart or reload.
 - **Package not loaded**: confirm `.pi/settings.json` or `~/.pi/agent/settings.json` contains the local checkout path under `packages`.
 - **Hooks not firing**: confirm `package.json` still has the `pi.extensions` entry and `hooks/hooks-pi.json` exists.
-- **No import-probe warning after an edit**: expected on Pi. The probe is wired through `tool_result` and runs, but its warning is never shown, because the extension does not forward hook output (see [Hook Coverage](#hook-coverage)). A missing warning therefore says nothing about the edit; use the project's lint and tests. File eligibility, ESLint resolution, and `no-undef` configuration still apply to whether the probe finds anything. See [import-probe coverage and ESLint troubleshooting](USER-GUIDE.md#import-probe-warnings-and-missing-eslint).
+- **No import-probe warning after an edit** — Check Pi’s notifications or stderr. The [probe](../hooks/post-edit-import-probe.mjs) only checks eligible files. Its ESLint check needs a working installation and the project’s `no-undef` rule. Silence alone cannot confirm a clean edit. See [Hook Coverage](#hook-coverage).
 - **Config ignored**: ensure the file has a `## Session Config` header in `AGENTS.md` or `CLAUDE.md`.
 - **Runtime error from hooks**: run `npm install` in the Session Orchestrator checkout so hook dependencies are present.

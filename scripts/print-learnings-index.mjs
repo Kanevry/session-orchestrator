@@ -96,24 +96,23 @@
 
 import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
-import { join, dirname, relative, isAbsolute, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join, relative, isAbsolute, resolve, sep } from 'node:path';
 
 import { findProjectRoot } from './lib/common.mjs';
 import { resolveLedgerPath } from './lib/ledger-path.mjs';
-import { eventsFilePath } from './lib/events.mjs';
+import { emitEvent } from './lib/events.mjs';
+import { UUID_RE } from './lib/session-id.mjs';
 import { resolveStateArtifactPath } from './lib/state-md.mjs';
 import {
   CANDIDATE_POOL_SIZE,
   DEFAULT_MAX_GLOBAL,
   DEFAULT_MAX_SCOPED,
   LEARNINGS_INDEX_MAX_CHARS,
+  projectIntelligence,
   selectLearningsFromFile,
 } from './lib/learnings/select.mjs';
+import { readLearningSurface } from './lib/learnings/io.mjs';
 import { deriveFenceToken } from './lib/reconcile/sanitize.mjs';
-import { spawnSync } from './lib/native-command.mjs';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // ---------------------------------------------------------------------------
 // EPIPE hardening (inherited from print-applicable-rules.mjs; regression #876)
@@ -138,6 +137,11 @@ const HELP = `Usage: node scripts/print-learnings-index.mjs [options]
 Prints a compact, relevance-ranked INDEX of learnings applicable to ONE
 dispatched agent's declared file scope, as an injectable Markdown block for the
 wave-executor to prepend to that agent's prompt (#1014).
+
+Standalone mode: --project-intelligence [N]
+  Read the current project's canonical learnings once for start and planning.
+  Emit compact JSON (health + up to N untrusted notes, default 15, 0 = counts only).
+  Missing store prints nothing. No scope, rule, event or provider lookup.
 
 Options:
   --file-scope <path>   Path to a JSON array of repo-relative paths = THIS
@@ -199,6 +203,27 @@ const rawArgv = process.argv.slice(2);
 if (rawArgv.includes('--help') || rawArgv.includes('-h')) {
   process.stdout.write(HELP);
   process.exit(0);
+}
+
+// Standalone read-only mode. Resolve from the project cwd even when a parent
+// harness sets its own project directory. Never accept alternate stores here.
+if (rawArgv[0] === '--project-intelligence') {
+  const cap = rawArgv[1] ?? '15';
+  if (rawArgv.length > 2 || !/^\d+$/.test(cap) || !Number.isSafeInteger(Number(cap))) {
+    fail('--project-intelligence accepts only a non-negative integer cap', 1);
+  }
+  try {
+    const file = resolveLedgerPath('.orchestrator/metrics/learnings.jsonl', process.cwd());
+    // Derive the checkout from this canonical path before following any links.
+    const snapshot = await readLearningSurface(file, resolve(dirname(file), '../..'));
+    if (snapshot) {
+      const json = JSON.stringify(projectIntelligence(snapshot, Number(cap)));
+      await new Promise((resolve) => process.stdout.write(json + '\n', resolve));
+    }
+  } catch {
+    fail('Project intelligence unavailable', 2);
+  }
+  process.exit(0); // stdout has drained before leaving the standalone mode (#876)
 }
 
 let parsed;
@@ -266,7 +291,6 @@ const repoRoot = findProjectRoot(process.cwd());
 const learningsPath = opts.learnings
   ? opts.learnings
   : resolveLedgerPath('.orchestrator/metrics/learnings.jsonl', repoRoot); // #1722
-const eventsPath = eventsFilePath(repoRoot); // #1514 point 1: the repo's one ledger
 // #1019 — the natively-delivered rule corpus. Every `.claude/rules/*.md` reaches
 // a dispatched agent in FULL through Claude Code's own project-instruction
 // loading (`docs/instruction-delivery.md` §1: the `globs:`/`tier:` frontmatter is
@@ -450,16 +474,15 @@ function renderBlock() {
 // question of prose compliance. Best-effort in every direction: any failure to
 // emit is swallowed, because an unwritten metric must never cost a dispatch.
 //
-// Routed through scripts/emit-event.mjs (the canonical emitEvent() path) exactly
-// as scripts/compute-grounding-injection.sh does for
-// orchestrator.grounding.injected — never a hand-rolled `>> events.jsonl`.
+// Call emitEvent directly so the optional webhook keeps the original counters
+// while the learning IDs stay in this repo's local ledger (#2437).
 /**
  * @param {number} bytes — size of the rendered block actually handed to stdout
  */
-function emitInjectedEvent(bytes) {
+async function emitInjectedEvent(bytes) {
   if (opts['no-event']) return;
   try {
-    const payload = JSON.stringify({
+    const counters = {
       count: selected.length,
       scope_matched: scopeMatched,
       global_count: selection.globalCount,
@@ -475,19 +498,16 @@ function emitInjectedEvent(bytes) {
       delivered_filtered: selection.deliveredFiltered,
       bytes,
       scope_source: scopeSource,
-    });
-    spawnSync(
-      process.execPath,
-      [
-        join(__dirname, 'emit-event.mjs'),
-        '--type',
-        'orchestrator.learnings.index.injected',
-        '--file',
-        eventsPath,
-        '--payload',
-        payload,
-      ],
-      { stdio: ['ignore', 'ignore', 'ignore'] },
+    };
+    // The selector pairs entries with lines AFTER applying the character cap.
+    // Legacy IDs may contain arbitrary text. Preserve their positions only.
+    const learningIds = selected.map(({ id }) =>
+      typeof id === 'string' && UUID_RE.test(id) ? id : null,
+    );
+    await emitEvent(
+      'orchestrator.learnings.index.injected',
+      { ...counters, learning_ids: learningIds },
+      { repoRoot, webhookPayload: counters },
     );
   } catch {
     // Silent no-op — see the note above.
@@ -518,10 +538,8 @@ if (opts.json) {
 } else {
   const block = renderBlock();
   if (block !== '') {
-    // Emitted before the write, not after: the event records the injection
-    // decision, and spawnSync touches only the child's fds — it can neither
-    // reorder nor truncate the pending stdout write.
-    emitInjectedEvent(Buffer.byteLength(block, 'utf8'));
+    // Record the injection decision. A downstream reader can still close early.
+    await emitInjectedEvent(Buffer.byteLength(block, 'utf8'));
     process.stdout.write(block);
   }
   // Empty selection → print NOTHING (not a header, not a newline): the caller

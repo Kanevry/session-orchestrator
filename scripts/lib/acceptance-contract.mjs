@@ -35,6 +35,11 @@
  * deterministic `verify` exit 0 that the session runs itself after the goal
  * ends. This module prints the `/goal` line; it never starts a goal.
  *
+ * A passing argv check counts only when it was seen red on the broken state its
+ * criterion names (`check.broken`, #2519): `verify` creates that state in a
+ * disposable copy (`acceptance-oracle.mjs`). Otherwise the criterion is
+ * UNPROVEN and the verdict is never MET.
+ *
  * No I/O here except through injected functions; the CLI is
  * `scripts/acceptance-contract.mjs`.
  */
@@ -42,7 +47,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 
-export const SCHEMA_VERSION = 1;
+/**
+ * Version 2 (#2519) adds `check.broken`. A plugin from before it knows only
+ * version 1 and refuses a version 2 contract, instead of running its checks
+ * without the probe. Version 1 stays readable; its checks name no broken state.
+ */
+export const SCHEMA_VERSION = 2;
+const READABLE_SCHEMAS = Object.freeze([1, SCHEMA_VERSION]);
 export const CONTRACT_DIR = '.orchestrator/acceptance';
 export const LEVELS = Object.freeze(['unset', 'required', 'optional']);
 export const DEFAULT_BOUND = Object.freeze({ turns: 20, minutes: 60 });
@@ -77,6 +88,7 @@ export const EXIT = Object.freeze({
   NOT_MET: 3,
   EXTERNAL_PENDING: 4,
   NOT_APPROVED: 5,
+  UNPROVEN: 6,
 });
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -118,6 +130,26 @@ export function isCommitSha(value) {
 export function parseVersionFileName(name) {
   const m = /^v(\d{3,})\.json$/.exec(name);
   return m ? Number(m[1]) : null;
+}
+
+/**
+ * A source document as the contract stores it: relative to the repository, with
+ * forward slashes, spelled as on disk. `draft` and the `/close` lookup both use
+ * it, so `docs/PRD/a.md` on a case-insensitive disk, another Unicode form or a
+ * linked directory still name the same source (#2519). Null when the document
+ * lies outside the repository. A file that does not exist keeps its spelling.
+ * @param {(path: string) => string} realpath `realpathSync.native`, which also corrects the spelling
+ */
+export function sourceRelPath(repoRoot, path, realpath) {
+  const typed = resolve(repoRoot, path);
+  let rel;
+  try {
+    rel = relative(realpath(repoRoot), realpath(typed));
+  } catch {
+    rel = relative(resolve(repoRoot), typed);
+  }
+  rel = rel.split('\\').join('/');
+  return rel === '' || rel === '..' || rel.startsWith('../') || isAbsolute(rel) ? null : rel;
 }
 
 /** JSON with object keys sorted at every depth — the input of every hash here. */
@@ -229,12 +261,13 @@ export function criteriaFromMvp(markdown) {
  * criterion. Ids are `<area-slug>-<n>` per `###` heading, so a scenario added
  * to one area does not renumber another. The `Oracle:` line under a block is
  * kept as text — it is not a command. `### External Acceptance` and anything
- * after it are not criteria for a goal run.
+ * after it are not criteria for a goal run. A PRD without that section (the full
+ * template, `prd-full-template.md`) is read from its § 5.A EARS statements instead.
  * @returns {{id: string, text: string, area: string|null, oracle?: string}[]}
  */
 export function criteriaFromPrd(markdown) {
   let section = sectionBody(markdown, /^##\s+3\.\s+Acceptance Criteria\s*$/im, /^##\s+(?!#)/m);
-  if (section === null) return [];
+  if (section === null) return criteriaFromEars(markdown);
   const ext = /^###\s+External Acceptance\b/im.exec(section);
   if (ext) section = section.slice(0, ext.index);
   const out = [];
@@ -270,6 +303,53 @@ export function criteriaFromPrd(markdown) {
   return out;
 }
 
+// A template placeholder such as `{{system}}`; a real `{{ t('x') }}` (quotes, parens) is not one.
+const EARS_PLACEHOLDER_RE = /\{\{[A-Za-z][\w -]*\}\}/;
+
+/**
+ * Criteria from `## 5.A Acceptance Criteria (EARS)` of a full PRD
+ * (`skills/plan/prd-full-template.md`, #2468): every bullet is one criterion,
+ * a continuation line indented under it is part of its text. Ids are
+ * `<area-slug>-<n>` per `###` heading, as for § 3 gherkin blocks. The bold
+ * pattern labels (`**Event-driven** …`) are not criteria, and a bullet that still
+ * holds a template placeholder is the template's own line, not a criterion.
+ * Only read when the PRD has no `## 3. Acceptance Criteria` (the full template's
+ * § 3 is its personas), so one source never yields two criterion sets.
+ * @returns {{id: string, text: string, area: string|null}[]}
+ */
+function criteriaFromEars(markdown) {
+  const section = sectionBody(markdown, /^##\s+5\.A\s+Acceptance Criteria\b.*$/im, /^##\s+(?!#)/m);
+  if (section === null) return [];
+  const items = [];
+  let area = null;
+  let current = null;
+  for (const line of section.split(/\r?\n/)) {
+    const heading = /^###\s+(.+?)\s*$/.exec(line);
+    if (heading) {
+      area = heading[1];
+      current = null;
+      continue;
+    }
+    const bullet = /^[-*]\s+(.+)$/.exec(line);
+    if (bullet) {
+      current = { area, parts: [bullet[1].trim()] };
+      items.push(current);
+    } else if (current && /^\s+\S/.test(line)) current.parts.push(line.trim());
+    else current = null;
+  }
+  const out = [];
+  const perArea = new Map();
+  for (const { area: a, parts } of items) {
+    const text = parts.join(' ');
+    if (EARS_PLACEHOLDER_RE.test(text)) continue;
+    const slug = slugify(a ?? 'ac');
+    const n = (perArea.get(slug) ?? 0) + 1;
+    perArea.set(slug, n);
+    out.push({ id: `${slug}-${n}`, text, area: a });
+  }
+  return out;
+}
+
 /**
  * Criteria from the `### Wiring` table of a PRD (#2467; `skills/plan/prd-feature-template.md`
  * under § 2, `prd-full-template.md` under § 4): one criterion per row whose check is `grep -nF -e <anchor> -- <file>`, so `verify` proves without a
@@ -289,15 +369,18 @@ export function criteriaFromPrd(markdown) {
  * Ceiling (BV-004): such a command is not turned into argv, because that would
  * need a shell parser; the approver writes its argv by hand. Revisit when a
  * real PRD carries such rows often enough to make that toil.
- * @returns {{id: string, text: string, wiring: true, check?: {argv: string[], timeout_s: number}}[]}
+ * Only a reader of the current PRD asks for its Issue hints. A draft must
+ * never sign them because /plan fills the column after review (#2468).
+ * @returns {{id: string, text: string, wiring: true, wiringIssue?: string, check?: {argv: string[], timeout_s: number}}[]}
  */
-export function wiringFromPrd(markdown) {
+export function wiringFromPrd(markdown, { reservedIds = [], includeIssue = false } = {}) {
   const section = sectionBody(markdown, /^###\s+Wiring\s*$/im, /^#{1,3}\s/m);
   if (section === null) return [];
   const out = [];
-  const ids = new Set();
+  const ids = new Set(reservedIds);
   // Everything up to the separator row is the header, so a piece named "Piece" is a row like any other.
   let body = false;
+  let issueWidth = 0;
   for (const line of section.split(/\r?\n/)) {
     if (!/^\s*\|/.test(line)) continue;
     const raw = line.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, '|').trim());
@@ -305,7 +388,12 @@ export function wiringFromPrd(markdown) {
       body = true;
       continue;
     }
-    if (!body || raw.length < 3) continue;
+    if (!body) {
+      issueWidth = raw[4] === 'Issue' ? raw.length : 0;
+      continue;
+    }
+    if (raw.length < 3) continue;
+    const issue = includeIssue && raw.length === issueWidth ? unticked(raw[4]) : '';
     const piece = unticked(raw[0]);
     const file = codeSpan(raw[1]);
     const anchor = codeSpan(raw[2]);
@@ -327,6 +415,7 @@ export function wiringFromPrd(markdown) {
       id,
       text,
       wiring: true,
+      ...(ISSUE_REF_RE.test(issue) ? { wiringIssue: issue } : {}),
       ...(greppable ? { check: { argv: ['grep', '-nF', '-e', anchor, '--', file], timeout_s: WIRING_CHECK_TIMEOUT_S } } : {}),
     });
   }
@@ -343,6 +432,25 @@ export function isDraftedWiringCheck(criterion) {
   const argv = criterion?.check?.argv;
   return Boolean(criterion?.wiring) && Array.isArray(argv) && argv.length === 6
     && argv[0] === 'grep' && argv[1] === '-nF' && argv[2] === '-e' && argv[4] === '--';
+}
+
+/**
+ * The broken state `verify` holds against a passing check, or null when the
+ * criterion names none. A drafted § Wiring grep needs no hand-written one: its
+ * broken state is the file without the anchor.
+ * @returns {{state: string, edits: object[]}|null}
+ */
+export function brokenStateOf(criterion) {
+  if (criterion?.check?.broken) return criterion.check.broken;
+  if (!isDraftedWiringCheck(criterion)) return null;
+  const [, , , anchor, , path] = criterion.check.argv;
+  return { state: `${path} without the anchor`, edits: [{ path, find: anchor, replace: '' }] };
+}
+
+/** Ids of the required argv checks that name no broken state: `verify` cannot count them as met. */
+export function criteriaWithoutBrokenState(contract) {
+  const criteria = Array.isArray(contract?.criteria) ? contract.criteria : [];
+  return criteria.filter((c) => c?.level === 'required' && c.check?.argv && !brokenStateOf(c)).map((c) => c.id);
 }
 
 // A GFM code span: a run of backticks, content, the same run (`` a`b `` keeps its inner backtick).
@@ -370,16 +478,20 @@ function codeSpan(cell) {
 
 /**
  * Today's criteria of a source document: MVP items when it has any, else the
- * PRD's § 3 scenarios plus its § Wiring rows. `kind` pins the reading of a
+ * PRD's § 3 scenarios (or, without § 3, its § 5.A EARS statements) plus its § Wiring rows. `kind` pins the reading of a
  * source whose acceptance contract already exists. Shared by `draft` and the
  * drift check, so a wiring criterion is never reported as "no longer in the source".
  * @param {string} markdown
  * @param {'mvp'|'prd'} [kind]
+ * @param {{includeIssue?: boolean}} [options] Current PRD hints for verification only.
  */
-export function sourceCriteriaOf(markdown, kind) {
+export function sourceCriteriaOf(markdown, kind, { includeIssue = false } = {}) {
   const mvp = kind === 'prd' ? [] : criteriaFromMvp(markdown);
   if (mvp.length || kind === 'mvp') return { kind: 'mvp', criteria: mvp };
-  return { kind: 'prd', criteria: [...criteriaFromPrd(markdown), ...wiringFromPrd(markdown)] };
+  const features = criteriaFromPrd(markdown);
+  // A feature area named "Wiring X" already owns wiring-x-1 (#2468).
+  const wiring = wiringFromPrd(markdown, { reservedIds: features.map((c) => c.id), includeIssue });
+  return { kind: 'prd', criteria: [...features, ...wiring] };
 }
 
 function slugify(text) {
@@ -439,7 +551,10 @@ export function draftContract({ id, sourcePath, sourceKind, criteria }) {
 export function approvalProblems(contract) {
   const problems = [];
   if (!contract || typeof contract !== 'object') return ['acceptance contract is not an object'];
-  if (contract.schema !== SCHEMA_VERSION) problems.push(`schema must be ${SCHEMA_VERSION}`);
+  if (!READABLE_SCHEMAS.includes(contract.schema)) problems.push(`schema must be ${READABLE_SCHEMAS.join(' or ')}`);
+  else if (contract.schema === 1 && Array.isArray(contract.criteria) && contract.criteria.some((c) => c?.check?.broken !== undefined)) {
+    problems.push(`check.broken needs schema ${SCHEMA_VERSION}: an older plugin would skip it without a word`);
+  }
   if (!isValidContractId(contract.id)) problems.push('id must be lower-case letters, digits and hyphens');
   if (!Number.isInteger(contract.version) || contract.version < 1) problems.push('version must be an integer ≥ 1');
   if (contract.approval) problems.push(`version ${contract.version} is already approved; use revise for a change`);
@@ -484,7 +599,7 @@ export function approvalProblems(contract) {
 function checkProblems(label, check) {
   if (!check || typeof check !== 'object' || Array.isArray(check)) return [`${label}: check must be an object`];
   const out = [];
-  const { argv, gate, timeout_s: timeout } = check;
+  const { argv, gate, timeout_s: timeout, broken } = check;
   if (gate !== undefined && argv !== undefined) out.push(`${label}: check takes either argv or gate`);
   else if (gate !== undefined) {
     if (gate !== GATE_CHECK) out.push(`${label}: check.gate must be "${GATE_CHECK}"`);
@@ -496,6 +611,30 @@ function checkProblems(label, check) {
   if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < 1)) {
     out.push(`${label}: check.timeout_s must be an integer ≥ 1`);
   }
+  if (broken !== undefined) {
+    if (gate !== undefined) out.push(`${label}: check.broken goes with argv; the gate check takes none`);
+    else out.push(...brokenProblems(label, broken));
+  }
+  return out;
+}
+
+/** A repo-relative file path: the edit is applied inside a copy and must not be able to leave it. */
+function isInnerPath(path) {
+  return typeof path === 'string' && path.trim() !== '' && !isAbsolute(path) && !/^[A-Za-z]:/.test(path)
+    && !/^[\\/]/.test(path) && !path.split(/[\\/]/).includes('..');
+}
+
+function brokenProblems(label, broken) {
+  const out = [];
+  if (typeof broken?.state !== 'string' || !broken.state.trim()) out.push(`${label}: check.broken.state must say in words what is broken`);
+  if (!Array.isArray(broken?.edits) || broken.edits.length === 0) return [...out, `${label}: check.broken.edits must be a non-empty array`];
+  broken.edits.forEach((e, i) => {
+    const at = `${label}: check.broken.edits[${i}]`;
+    if (!isInnerPath(e?.path)) out.push(`${at}.path must be a file path inside the repository`);
+    const replaces = typeof e?.find === 'string' && e.find !== '' && typeof e.replace === 'string' && e.replace !== e.find;
+    const removes = e?.remove === true && e.find === undefined && e.replace === undefined;
+    if (!removes && !(replaces && e.remove === undefined)) out.push(`${at} needs either find and a different replace, or "remove": true`);
+  });
   return out;
 }
 
@@ -504,11 +643,14 @@ export function checkTimeoutSeconds(check) {
   return check.timeout_s ?? (check.gate === undefined ? DEFAULT_CHECK_TIMEOUT_S : DEFAULT_GATE_TIMEOUT_S);
 }
 
-/** Sum of the timeouts of every check `verify` runs, in seconds. */
+/**
+ * Sum of the timeouts of every check run of `verify`, in seconds. A check with a
+ * broken state runs three times: in the checkout, broken, and unbroken in a copy.
+ */
 export function checkBudgetSeconds(contract) {
   return contract.criteria
     .filter((c) => c.level === 'required' && c.check)
-    .reduce((sum, c) => sum + checkTimeoutSeconds(c.check), 0);
+    .reduce((sum, c) => sum + checkTimeoutSeconds(c.check) * (brokenStateOf(c) ? 3 : 1), 0);
 }
 
 /**
@@ -550,7 +692,7 @@ export function approvalState(contract) {
 
 /** The next version, unapproved, as the starting point for a change. */
 export function reviseContract(contract) {
-  return { ...JSON.parse(JSON.stringify(contract)), version: contract.version + 1, approval: null };
+  return { ...JSON.parse(JSON.stringify(contract)), schema: SCHEMA_VERSION, version: contract.version + 1, approval: null };
 }
 
 /**
@@ -565,20 +707,30 @@ export function gateArgv({ execPath, pluginRoot, config }) {
 
 // ---------------------------------------------------------------- verify
 
+/** Why a check run gave no answer of its own, or null when its exit code is one. */
+export function runReason(r) {
+  const survived = (r.survivors?.length ?? 0) + (r.leftoverGroup?.survivors?.length ?? 0);
+  return r.timedOut ? 'timeout' : r.error ? 'spawn' : survived ? 'survivors' : null;
+}
+
 /**
  * Run every required check and judge the acceptance contract. Spawn errors,
  * timeouts and processes that survive the kill ladder are FAIL with a reason,
- * never a crash of `verify`.
+ * never a crash of `verify`. A passing argv check is PASS only when `probe` saw it
+ * fail on its broken state, else UNPROVEN (#2519).
  * @param {object} contract an approved acceptance contract (the caller checked `approvalState`)
  * @param {{
  *   run: (check: {argv?: string[], gate?: string}, timeoutMs: number) => Promise<{exitCode: number, durationMs: number, timedOut?: boolean, error?: string|null, survivors?: number[]|null, leftoverGroup?: {survivors: number[]}|null, output?: string}>,
+ *   probe?: (criterion: object) => Promise<{proven: boolean, reason: null|string, detail?: string}>,
  *   now?: () => Date,
  *   runId?: () => string,
  *   pathDrift?: (criterion: object) => 'unchanged'|'changed-since-approval'|'added-since-approval'|'not-measurable'|'none',
  * }} deps `pathDrift` tells whether the paths a check names changed since the
  *   approval (#2315); the caller measures it before the first check runs.
  */
-export async function verifyContract(contract, { run, now = () => new Date(), runId = newRunId, pathDrift = () => 'none' }) {
+export async function verifyContract(contract, {
+  run, probe = async () => ({ proven: false, reason: 'no-probe' }), now = () => new Date(), runId = newRunId, pathDrift = () => 'none',
+}) {
   const startedAt = now();
   const id = runId();
   const results = [];
@@ -599,33 +751,38 @@ export async function verifyContract(contract, { run, now = () => new Date(), ru
     } catch (error) {
       r = { exitCode: -1, durationMs: 0, error: error.message };
     }
-    const survived = (r.survivors?.length ?? 0) + (r.leftoverGroup?.survivors?.length ?? 0);
-    const reason = r.timedOut ? 'timeout' : r.error ? 'spawn' : survived ? 'survivors' : null;
+    const reason = runReason(r);
     const pass = r.exitCode === 0 && reason === null;
+    // The gate has no broken state: it runs the project's own commands, not a check of this contract.
+    const oracle = pass && c.check.gate === undefined ? await probe(c) : null;
     results.push({
       id: c.id,
       level: c.level,
-      status: pass ? 'PASS' : 'FAIL',
+      status: !pass ? 'FAIL' : oracle && !oracle.proven ? 'UNPROVEN' : 'PASS',
       exitCode: r.exitCode,
       durationMs: r.durationMs,
       ...(reason ? { reason } : {}),
       ...(r.error ? { error: r.error } : {}),
       ...(!pass && r.output ? { outputTail: String(r.output).split(/\r?\n/).slice(-20).join('\n') } : {}),
       drift,
+      ...(oracle ? { oracle: oracle.proven ? 'proven' : oracle.reason } : {}),
+      ...(oracle?.detail ? { oracleDetail: oracle.detail } : {}),
     });
   }
-  const checked = results.filter((r) => r.status === 'PASS' || r.status === 'FAIL');
+  const checked = results.filter((r) => ['PASS', 'FAIL', 'UNPROVEN'].includes(r.status));
   const passed = checked.filter((r) => r.status === 'PASS').length;
+  const unproven = checked.filter((r) => r.status === 'UNPROVEN').length;
   const external = results.filter((r) => r.status === 'EXTERNAL').length;
   let verdict;
-  if (passed < checked.length) verdict = 'NOT-MET';
+  if (passed + unproven < checked.length) verdict = 'NOT-MET';
+  else if (unproven > 0) verdict = 'UNPROVEN';
   else if (external > 0) verdict = 'EXTERNAL-PENDING';
   else verdict = 'MET';
   const sha8 = contractHash(contract).slice(0, 8);
   const finishedAt = now();
-  const summary = summaryLine({ contract, sha8, passed, checked: checked.length, external, verdict, run: id, at: finishedAt });
-  const exitCode = verdict === 'MET' ? EXIT.MET : verdict === 'NOT-MET' ? EXIT.NOT_MET : EXIT.EXTERNAL_PENDING;
-  return { results, passed, checked: checked.length, external, verdict, summary, exitCode, runId: id, sha8, startedAt, finishedAt };
+  const summary = summaryLine({ contract, sha8, passed, checked: checked.length, unproven, external, verdict, run: id, at: finishedAt });
+  const exitCode = EXIT[verdict.replace('-', '_')];
+  return { results, passed, checked: checked.length, unproven, external, verdict, summary, exitCode, runId: id, sha8, startedAt, finishedAt };
 }
 
 function newRunId() {
@@ -640,6 +797,7 @@ function criterionResult(r) {
   if (r.status === 'OPTIONAL') return 'not-run';
   if (r.status === 'EXTERNAL') return 'external-pending';
   if (r.status === 'PASS') return 'met';
+  if (r.status === 'UNPROVEN') return 'oracle-unproven';
   if (r.reason === 'timeout') return 'timeout';
   if (r.reason === 'spawn') return 'not-started';
   return 'not-met';
@@ -675,6 +833,7 @@ export function verifyRecord({ contract, outcome, notes = [], checkout = MAIN_CH
       duration_ms: r.durationMs ?? null,
       issue: r.issue ?? null,
       paths: r.drift ?? null,
+      oracle: r.oracle ?? null,
     })),
   };
 }
@@ -710,6 +869,7 @@ export function refusedRecord({ contract, refused, at = new Date(), runId = newR
       duration_ms: null,
       issue: null,
       paths: null,
+      oracle: null,
     })),
   };
 }
@@ -738,9 +898,9 @@ export function checkPaths(argv, repoRoot) {
 }
 
 /** The one line a `/goal` condition points at. */
-export function summaryLine({ contract, sha8, passed, checked, external, verdict, run, at }) {
+export function summaryLine({ contract, sha8, passed, checked, unproven = 0, external, verdict, run, at }) {
   return `ACCEPTANCE ${contract.id} ${versionLabel(contract.version)} ${sha8}: `
-    + `required ${passed}/${checked} pass, ${external} external, verdict ${verdict} run=${run} at=${at.toISOString()}`;
+    + `required ${passed}/${checked} pass, ${unproven ? `${unproven} oracle unproven, ` : ''}${external} external, verdict ${verdict} run=${run} at=${at.toISOString()}`;
 }
 
 /** Per-criterion lines printed before the summary. */
@@ -751,7 +911,8 @@ export function resultLines(results) {
     const drift = r.drift === 'changed-since-approval' || r.drift === 'added-since-approval'
       ? ` ${r.drift}`
       : r.drift === 'not-measurable' ? ' paths-not-measurable' : '';
-    const extra = `${r.reason ? ` reason=${r.reason}` : ''}${drift}`;
+    const oracle = r.status === 'UNPROVEN' ? ` oracle=${r.oracle}${r.oracleDetail ? ` (${r.oracleDetail})` : ''}` : '';
+    const extra = `${r.reason ? ` reason=${r.reason}` : ''}${oracle}${drift}`;
     const head = `${r.status} ${r.id} exit=${r.exitCode} ${r.durationMs}ms${extra}`;
     return r.outputTail ? `${head}\n${r.outputTail.split('\n').map((l) => `    ${l}`).join('\n')}` : head;
   });

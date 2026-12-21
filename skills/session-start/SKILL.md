@@ -79,23 +79,30 @@ Read and parse Session Config per `skills/_shared/config-reading.md`. Store resu
 
 > Emit an L1 skill-invocation record for `session-start` itself. The PreToolUse `Skill`-matcher hook only captures skills dispatched via the `Skill` tool — a **prose-invoked** skill like this one is invisible to it (verified gap: external users show 0/20 sessions with a `session-start` row in `skill-invocations.jsonl`, vs. 93/93 for the operator). This self-report closes that gap so L2/L3 skill-health has a `session-start` selection signal. Best-effort, try/catch-silent — it never blocks Phase 1.1.
 
-```javascript
+Run from the project root. Keep the here-document quoted so the plugin path is data, even when it contains an apostrophe or a dollar sign.
+
+```bash
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import { pathToFileURL } from "node:url";
 try {
-  const { pathToFileURL } = await import('node:url');
-  const { appendSkillInvocation, DEFAULT_SKILL_INVOCATIONS_PATH } =
-    await import(pathToFileURL('${CLAUDE_PLUGIN_ROOT}/scripts/lib/skill-invocations-schema.mjs').href);
-  const { resolveLedgerPath } =
-    await import(pathToFileURL('${CLAUDE_PLUGIN_ROOT}/scripts/lib/ledger-path.mjs').href);
-  // In a linked worktree the main checkout's ledger when it is gitignored there,
-  // so the record survives the worktree (#1722).
-  await appendSkillInvocation(resolveLedgerPath(DEFAULT_SKILL_INVOCATIONS_PATH, process.cwd()), {
+  const root = readFileSync(0, "utf8").replace(/\r?\n$/, "");
+  if (!isAbsolute(root)) process.exit(0);
+  const lib = pathToFileURL(root + "/scripts/lib/");
+  const { appendSkillInvocation, defaultSkillInvocationsPath } =
+    await import(new URL("skill-invocations-schema.mjs", lib));
+  await appendSkillInvocation(defaultSkillInvocationsPath(process.cwd()), {
     timestamp: new Date().toISOString(),
-    event: 'selected',
-    skill: 'session-orchestrator:session-start',
-    session_id: null,   // no session.lock is bound yet at Phase 1 — the raw id is acquired at Phase 1.2 (#1199)
-    phase: 'session-start',
+    event: "selected",
+    skill: "session-orchestrator:session-start",
+    session_id: null, // Phase 1.2 has not confirmed the lock yet (#1199).
+    phase: "session-start",
   });
-} catch { /* self-report is advisory — never blocks Phase 1.1 */ }
+} catch { /* advisory only */ }
+' <<'SO_PLUGIN_ROOT'
+${CLAUDE_PLUGIN_ROOT}
+SO_PLUGIN_ROOT
 ```
 
 ## Phase 1.1: Dispatcher-Autonomy Migration Capture (one-time, per-repo)
@@ -247,6 +254,8 @@ Group issues by:
 
 Reads `.orchestrator/host.json` and runs a live resource snapshot via `resource-probe.mjs`. Computes a `green`/`warn`/`critical` verdict against configurable thresholds (RAM, CPU, concurrent Claude processes, SSH). On `warn`/`critical`, presents an AskUserQuestion prompt to apply the recommended `agents-per-wave` cap or proceed at the user's own risk. The cap is forwarded to session-plan as an in-session override.
 
+If the SessionStart banner carries a `📊 Quota free:` line, carry it into the plan as it stands. It is a snapshot: `scripts/quota-route.mjs` reads the quota again before each wave, and only that answer routes a role.
+
 **See `phase-4-5-resource-health.md` for full details.**
 
 ## Phase 5: Cross-Repo Status (if configured)
@@ -295,7 +304,7 @@ Surface context from previous sessions:
 
 ## Phase 6.6: Project Intelligence
 
-> Skip when `persistence: false` or `.orchestrator/metrics/learnings.jsonl` is absent (never read a legacy `<state-dir>/metrics/learnings.jsonl` — migrate it once instead). Surfaces active learnings (confidence > 0.3, not expired), ranked by confidence then recency and capped at `learnings-surface-top-n` (default 15), grouped into fragile files / effective sizing / recurring issues / scope guidance, plus the Surface health block. Full procedure: [`references/phase-6-6-project-intelligence.md`](references/phase-6-6-project-intelligence.md).
+> Skip when `persistence: false`. Let the Phase 6.6 CLI locate the canonical store, including in linked worktrees. Never read a legacy ledger. Surface active learnings after confidence, expiry and session evidence checks, ranked by confidence then recency and capped at `learnings-surface-top-n` (default 15), grouped into fragile files / effective sizing / recurring issues / scope guidance, plus the Surface health block. Full procedure: [`references/phase-6-6-project-intelligence.md`](references/phase-6-6-project-intelligence.md).
 
 ## Phase 6.6.1: Vault Pointers (#2169)
 

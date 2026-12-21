@@ -33,7 +33,7 @@ OR document this exception in /close --reason.
 - `enforcement: warn` (default) — continue, but write `quality-gate-stubbed: true` to STATE.md Deviations so the metrics writer captures it.
 - `enforcement: off` — silent. Emit a single-line `stderr` log only (`echo-stub detected: <check-name>`).
 
-**Recipe:** for container-based test runners (e.g. EspoCRM PHPUnit) where an echo-stub was the historical workaround, see [`docs/recipes/quality-gate-container-pattern.md`](../../../docs/recipes/quality-gate-container-pattern.md).
+**Recipe:** for container-based test runners (e.g. EspoCRM PHPUnit) where an echo-stub was the historical workaround, see [`docs/recipes/quality-gate-container-pattern.md`](https://github.com/Kanevry/session-orchestrator/blob/main/docs/recipes/quality-gate-container-pattern.md).
 
 **Source issue:** GH #42 (root cause: a consumer-project #251 V0.15.7-close incident — silent false-positive close-verdicts from echo-stub test commands).
 
@@ -146,7 +146,7 @@ DR_EXIT=$?
 
 - **Exit `0`** — the close continues. Put the first line into the Session Summary. Copy every further line (owner overrides, `Marked not reviewable by hand`, `Not judged`, `note:`) as well. A line starting with `WARNING` (`would refuse`, `not reviewable`, `unmeasured`) also goes under „Nicht geprüft“. `check` has already recorded it; never call it reviewed.
 - **Exit `3`** — only with `close-gate: refuse`. Refuse the close and show the message. Offer AskUserQuestion (header `Design`):
-  1. "Review now (Recommended)" — wave-loop-review.md step 5b, then rerun 2.7.
+  1. "Review now (Recommended)" — [wave-loop-review-gates.md](../../wave-executor/references/wave-loop-review-gates.md) step 5b, then rerun 2.7.
   2. "Owner override and close" — with the owner's own words only: `record --status owner-override --reason "<words>"`, plus a Deviation line and `orchestrator.finding.overridden` (`phase 2.7`).
   3. "Abort close".
   - Codex/Cursor: the same options as a numbered list.

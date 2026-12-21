@@ -70,6 +70,7 @@ Maßstab für jeden öffentlichen Text (Entscheid vom 2026-12-14, Umbrella-Issue
 - Tagline EN: „Your AI coding agent, with a plan, a check and a memory.“ DE: „Dein Coding-Agent, mit Plan, Prüfung und Gedächtnis.“
 - Subline EN: „It agrees on a plan with you, runs your tests after each round of changes, and writes notes in your repo so the next session can continue.“ DE: „Er stimmt den Plan mit dir ab, lässt nach jeder Runde deine Tests laufen und schreibt Notizen ins Repo, damit die nächste Session weitermachen kann.“
 - Ablauf EN: „Three commands: /session plans, /go runs, /close checks and hands over.“ DE: „Drei Befehle: /session plant, /go arbeitet, /close prüft und übergibt.“
+- Im Codex-Katalog gilt die englische Variante aus `codexFlow.en`. Sie nennt die drei Skills genau wie die Startvorschläge im Plugin. Die allgemeine Befehlsfolge gilt für Oberflächen mit Slash-Befehlen.
 
 Regeln:
 - Einfaches, internationales Englisch, kurze Sätze, keine Redewendungen („best effort“, „pick up where“). Englisch mit „you“, Deutsch mit „du“.

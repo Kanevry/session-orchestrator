@@ -264,7 +264,7 @@ function sanitizeReportText(text) {
  * THE key/value predicate for a Session Config line — the one place that knows
  * which of the two accepted spellings a line is in.
  *
- * Exported-by-use rather than by name: `_parseKV` builds the map from it and
+ * `_parseKV` builds the map from it, the Stop parser reads block-local pairs, and
  * `collectUnparsableLines` decides "this line carries a key" from it, so the
  * accept-set of the two can never drift. A classifier with its own regex would
  * eventually report a line the map DID parse (noise) or stay silent on one it
@@ -278,7 +278,7 @@ function sanitizeReportText(text) {
  * @returns {{ key: string, value: string } | null} null when the line carries
  *   no key/value pair in either format.
  */
-function _matchKVLine(line) {
+export function _matchKVLine(line) {
   let key;
   let value;
 
@@ -310,11 +310,14 @@ function _matchKVLine(line) {
   return { key, value };
 }
 
+/** Executable Session Config keys shared by quality gates, Stop and the drift banner. */
+export const GATE_COMMAND_KEYS = Object.freeze(['test-command', 'lint-command', 'typecheck-command']);
+
 /**
  * Parse the key-value pairs from extracted Session Config lines.
  * Supports Format 1: `- **key:** value`
  * Supports Format 2: plain `key: value`
- * Last occurrence of a key wins.
+ * Last occurrence wins. Gate commands must start in column zero (#2515).
  * @param {string[]} lines
  * @returns {Map<string, string>}
  */
@@ -326,6 +329,9 @@ export function _parseKV(lines) {
     if (!line.trim()) continue;
     const match = _matchKVLine(line);
     if (!match) continue;
+    // Child pairs belong to their block. They cannot define a global gate
+    // command, even when no column-zero definition precedes them (#2515).
+    if (/^\s/.test(line) && GATE_COMMAND_KEYS.includes(match.key)) continue;
     allPairs.push([match.key, match.value]);
   }
 

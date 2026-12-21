@@ -9,8 +9,8 @@ import { findOwnScopeFile } from './scope-gate.mjs';
  * same `.{pi,cursor,codex,claude}/wave-scope.json` precedence via
  * {@link findOwnScopeFile}, skipping a PEER session's manifest in the same
  * working copy (#1504: a peer-only result is no wave of ours, never the peer's
- * number) — with ONE deliberate difference: the hook returns `0` for "no
- * wave-scope file", this returns `null`.
+ * number). Both return `null` for "no wave-scope file" and for a non-positive
+ * or non-integer `wave` (the hook since #2493).
  *
  * Absent is not zero. A human running `npm run quality-gate` from a `git push`
  * has no wave at all, and that is the common case; publishing `wave_number: 0`

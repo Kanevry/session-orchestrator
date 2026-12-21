@@ -68,9 +68,10 @@
  */
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { resolveInstructionFile } from './lib/common.mjs';
+import { resolveCliConfigPath } from './lib/common.mjs';
+import { detectPlatform, resolveConfigFile as platformConfigFile } from './lib/platform.mjs';
 import { parseSessionConfig } from './lib/config.mjs';
 import { evaluateExpressPath } from './lib/express-path.mjs';
 
@@ -117,28 +118,8 @@ function fail(message, code) {
 }
 
 /**
- * Resolve the config file to read, anchored at `--repo-root`.
- *
- * The CLAUDE.md → AGENTS.md half is NOT re-implemented here: that walk is
- * `resolveInstructionFile()` in `scripts/lib/common.mjs`, the SSOT for the
- * instruction-file alias rule (`skills/_shared/instruction-file-resolution.md`)
- * that 8 other modules already share. Reusing it also inherits its size > 0
- * guard, which this function lacked: a zero-byte CLAUDE.md used to be accepted
- * and parsed, publishing `enabled` from an empty document as if it had been
- * measured. Only the candidate the shared walk does not know about is layered
- * on top — the `SO_CONFIG_FILE` override `scripts/parse-config.mjs` honours,
- * plus an explicit `--config-file`, which wins outright.
- *
- * Anchoring at `repoRoot` instead of walking up from cwd is deliberate: the
- * repo is already known here, and a walk-up could reach a DIFFERENT repo's
- * config than the one being recorded.
- *
- * Named `resolveRepoConfigPath`, NOT `resolveConfigFile`: that name is already
- * taken twice with two other meanings — `scripts/lib/platform.mjs` maps a
- * PLATFORM to a bare filename, `scripts/lib/ecosystem-wizard/config-writer.mjs`
- * resolves the wizard's own target. A third meaning under one name is a trap
- * for the next person who greps it.
- *
+ * An explicit path wins. Otherwise share the override and instruction-file
+ * lookup with parse-config, anchored at --repo-root.
  * @param {string} repoRoot — absolute repo root
  * @param {string|undefined} explicit — value of `--config-file`, if given
  * @returns {string|null} absolute path, or null when no config file exists
@@ -150,12 +131,7 @@ function resolveRepoConfigPath(repoRoot, explicit) {
     return abs;
   }
 
-  if (process.env.SO_CONFIG_FILE) {
-    const override = join(repoRoot, process.env.SO_CONFIG_FILE);
-    if (existsSync(override)) return override;
-  }
-
-  return resolveInstructionFile(repoRoot)?.path ?? null;
+  return resolveCliConfigPath(repoRoot, platformConfigFile(detectPlatform(repoRoot)));
 }
 
 /**
@@ -232,8 +208,8 @@ async function main() {
   }
 
   // --repo-root — required, never defaulted from the ambient env (#941).
-  const repoRootArg = typeof values['repo-root'] === 'string' ? values['repo-root'].trim() : '';
-  if (repoRootArg === '') {
+  const repoRootArg = typeof values['repo-root'] === 'string' ? values['repo-root'] : '';
+  if (repoRootArg.trim() === '') {
     fail(`--repo-root is required (never defaulted from SO_PROJECT_DIR)\n\n${USAGE}`, EXIT_INPUT);
   }
   const repoRoot = resolve(repoRootArg);

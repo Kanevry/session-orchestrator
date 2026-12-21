@@ -105,6 +105,24 @@ export const EVIDENCE_DIGEST_RE = /^sha256-v1:[0-9a-f]{64}$/;
  */
 const EVIDENCE_RECORDED_AT_RE = /^\d{4}-\d{2}-\d{2}T[0-9:.]+(?:Z|[+-]\d{2}:\d{2})$/;
 
+/** Vault-relative learning-note path a `- vault-note:` provenance line may carry. */
+export const VAULT_NOTE_PATH_RE = /^40-learnings\/(?:[a-z0-9-]+\/)?[a-z0-9-]+\.md$/;
+
+/**
+ * The `- vault-note:` provenance line, or `null` when `vaultNotePath` is not a
+ * vault-relative learning-note path. ONE builder for both writers: a new rule
+ * ({@link renderRule}) and the one-time migration of existing rules
+ * (`vault-note.mjs`, #2168), so the two can never emit different shapes.
+ *
+ * @param {unknown} vaultNotePath
+ * @returns {string|null}
+ */
+export function renderVaultNoteLine(vaultNotePath) {
+  return typeof vaultNotePath === 'string' && VAULT_NOTE_PATH_RE.test(vaultNotePath)
+    ? `- vault-note: \`${vaultNotePath}\``
+    : null;
+}
+
 /**
  * Compute the `sha256-v1:` evidence digest from its six canonical components.
  *
@@ -451,6 +469,7 @@ export function renderRule(learning, metadata, { vaultNotePath } = {}) {
   // inside is agent-authored data rather than an instruction to the reading
   // agent. Provenance stays OUTSIDE the envelope — it is machine-derived and
   // asserted above.
+  const vaultNoteLine = renderVaultNoteLine(vaultNotePath);
   const body = [
     '',
     UNTRUSTED_BEGIN,
@@ -470,9 +489,7 @@ export function renderRule(learning, metadata, { vaultNotePath } = {}) {
     '## Provenance',
     `- learning-key: \`${metadata.learningKey}\``,
     `- learning-id: \`${learningId}\``,
-    ...(typeof vaultNotePath === 'string' && /^40-learnings\/(?:[a-z0-9-]+\/)?[a-z0-9-]+\.md$/.test(vaultNotePath)
-      ? [`- vault-note: \`${vaultNotePath}\``]
-      : []),
+    ...(vaultNoteLine === null ? [] : [vaultNoteLine]),
     `- source-session: \`${sourceSession}\``,
     // #1101: the seal, its one un-derivable input, and the recipe to re-check
     // both — everything an offline reader needs, in the file itself.

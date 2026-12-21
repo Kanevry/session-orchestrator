@@ -41,6 +41,6 @@ When severity is `critical` or `high`, auto-create without AUQ — these require
 - Not a tester — you orchestrate test execution, you do not write or run tests
 - Not a UX evaluator — that is `agents/ux-evaluator.md`'s role
 - Not a Playwright driver — that is `skills/playwright-driver/SKILL.md`'s role
-- Not a Peekaboo driver — that will be `skills/peekaboo-driver/SKILL.md` once #381 lands
+- Not a Peekaboo driver — that is `skills/peekaboo-driver/SKILL.md`'s role
 - Not an issue tracker — you reconcile findings via `scripts/lib/test-runner/issue-reconcile.mjs`
 - Not a `@playwright/mcp` user — R5 hard-gate, 4× token cost, never bypass

@@ -10,6 +10,7 @@ import { statSync } from 'node:fs';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
+import { sleepSync } from '../io.mjs';
 import { spawnSync } from '../native-command.mjs';
 import { dotGitAncestor } from '../platform.mjs';
 import { createSecretValueMasker } from '../secret-masker.mjs';
@@ -57,11 +58,6 @@ function defaultRun(bin, args, opts) {
     timeout: opts.timeout,
     maxBuffer: MAX_BUFFER,
   });
-}
-
-/** @param {number} ms */
-function sleepSync(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 /** @param {unknown} v */
@@ -234,7 +230,7 @@ function formatStderr(stderr) {
   // glab wraps long lines in its error box. A secret split across lines can
   // escape detection. Revisit if a wrapped secret is observed.
   const { mask } = createSecretValueMasker(process.env);
-  let text = redactUrlCredentials(mask(stripVTControlCharacters(stderr)));
+  let text = redactUrlCredentials(mask(stderr));
   for (const pattern of TOKEN_PATTERNS) text = text.replace(pattern, '[REDACTED]');
   text = text.replace(
     /((?:private|job|deploy|access|refresh)[-_]token|authorization|cookie)(["']?\s*[:=]).*/gi,
@@ -254,15 +250,14 @@ function formatStderr(stderr) {
  * @param {Target} target
  * @param {string} endpoint
  * @param {ReadOptions} options
- * @param {boolean} include request response headers (issue lists only)
  * @returns {ArrayRead}
  */
-function readArray(target, endpoint, { run, timeoutMs }, include) {
+function readArray(target, endpoint, { run, timeoutMs }) {
   let r;
   try {
     r = run(
       'glab',
-      ['api', '--hostname', target.host, ...(include ? ['--include'] : []), endpoint],
+      ['api', '--hostname', target.host, '--include', endpoint],
       { cwd: target.cwd, timeout: timeoutMs },
     );
   } catch (err) {
@@ -273,9 +268,13 @@ function readArray(target, endpoint, { run, timeoutMs }, include) {
     return { ok: false, reason: `glab api timed out after ${timeoutMs} ms` };
   if (r?.error) return { ok: false, reason: `glab api: ${r.error.code ?? 'spawn error'}` };
   if (r?.status !== 0) {
-    const stderr = String(r?.stderr ?? '');
-    // glab prints "<message> (HTTP 429)", or "glab: HTTP 429" without a message.
-    const httpStatus = Number(/(?:\(|^glab: )HTTP (\d{3})\b/m.exec(stderr)?.[1]);
+    const stderr = stripVTControlCharacters(String(r?.stderr ?? ''));
+    // --include emits a status line even for structured errors. The message can quote another status.
+    const httpStatus = Number(
+      /^HTTP\/\S+[ \t]+(\d{3})\b/.exec(String(r?.stdout ?? ''))?.[1] ??
+      /\(HTTP\s+(\d{3})\)\.?\s*$/.exec(stderr)?.[1] ??
+      /(?:\bglab:[ \t]*|^[ \t]*)HTTP\s+(\d{3})\.?[ \t]*$/m.exec(stderr)?.[1],
+    );
     // An auth failure without an HTTP status costs one extra GET and 200 ms.
     // Revisit if glab assigns distinct exit codes to these errors.
     const retryable = Number.isFinite(r?.status) &&
@@ -318,15 +317,14 @@ function readArray(target, endpoint, { run, timeoutMs }, include) {
  * @param {string} endpoint
  * @param {string} location
  * @param {ReadOptions} options
- * @param {boolean} [include]
  * @returns {ArrayRead}
  */
-function getArray(target, endpoint, location, options, include = false) {
-  const first = readArray(target, endpoint, options, include);
+function getArray(target, endpoint, location, options) {
+  const first = readArray(target, endpoint, options);
   if (first.ok || !first.retryable) return first;
 
   options.sleep(RETRY_DELAY_MS);
-  const second = readArray(target, endpoint, options, include);
+  const second = readArray(target, endpoint, options);
   if (!second.ok) return { ok: false, reason: `${first.reason}; retry: ${second.reason}` };
   options.onRecovered?.(`${location}: read succeeded on the second attempt; first attempt: ${first.reason}`);
   return second;
@@ -345,7 +343,7 @@ function fetchAllPages(target, query, location, options) {
   const byIid = new Map();
   let total = null;
   for (let page = 1; page <= PAGE_CAP; page++) {
-    const res = getArray(target, `${base}&page=${page}`, `${location} page ${page}`, options, true);
+    const res = getArray(target, `${base}&page=${page}`, `${location} page ${page}`, options);
     if (!res.ok) return { ok: false, reason: `page ${page}: ${res.reason}` };
     if (page === 1) total = res.total;
     // Dedupe by iid: an issue moving between pages mid-read must not count twice.
@@ -399,7 +397,6 @@ export function fetchBacklog({
     `projects/${encodeURIComponent(target.projectPath)}/issues?order_by=created_at&sort=desc&per_page=1`,
     'newest issue',
     options,
-    true,
   );
   if (!newest.ok) return { ok: false, reason: `newest issue ${newest.reason}` };
   const newestIid = nonNegInt(newest.items[0]?.iid);

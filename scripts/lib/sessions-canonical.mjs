@@ -577,9 +577,11 @@ export function countSessionsInJsonl(raw, { measuredOnly = false } = {}) {
  *   the main checkout's `.orchestrator/metrics/sessions.jsonl`. Defaults to
  *   `process.cwd()` when neither this nor `filePath` is given.
  * @param {string} [args.filePath] explicit ledger path (wins over `repoRoot`).
+ * @param {(row: object) => void} [args.onDiscarded] Optional local join evidence only.
+ *   A discarded row can rule out a duplicate, never count as a session.
  * @returns {Array<object>} canonical records
  */
-export function readCanonicalSessions({ repoRoot, filePath } = {}) {
+export function readCanonicalSessions({ repoRoot, filePath, onDiscarded } = {}) {
   const resolved = isNonEmptyString(filePath)
     ? filePath
     : path.join(resolveEventsLedgerRoot(isNonEmptyString(repoRoot) ? repoRoot : process.cwd()), ...SESSIONS_REL);
@@ -615,5 +617,10 @@ export function readCanonicalSessions({ repoRoot, filePath } = {}) {
       /* skip malformed line */
     }
   }
-  return canonicalizeSessions(parsed);
+  const canonical = canonicalizeSessions(parsed);
+  if (onDiscarded && canonical.length < parsed.length) {
+    const kept = new Set(canonical);
+    for (const row of parsed) if (isRecordObject(row) && !kept.has(row)) onDiscarded(row);
+  }
+  return canonical;
 }

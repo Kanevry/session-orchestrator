@@ -29,6 +29,7 @@
 import { createHash } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { hasSufficientSessionEvidence } from '../learnings/schema.mjs';
 import { execFileSync } from '../native-command.mjs';
 
 /**
@@ -222,7 +223,7 @@ function learningToCandidate(learning, evidenceFloor, nowIso, resolveTarget) {
   // Filter 1: confidence gate.
   const confidence = /** @type {unknown} */ (learning.confidence);
   if (typeof confidence !== 'number' || !Number.isFinite(confidence)) return null;
-  if (confidence < evidenceFloor) return null;
+  if (confidence < evidenceFloor || !hasSufficientSessionEvidence(learning)) return null;
 
   // Filter 4: not expired (missing expires_at ⇒ live).
   const expiresAt = learning.expires_at;

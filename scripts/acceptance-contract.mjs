@@ -10,8 +10,11 @@ import {
   approvalProblems,
   approvalState,
   approveContract,
+  brokenStateOf,
   checkBudgetSeconds,
   checkPaths,
+  checkTimeoutSeconds,
+  criteriaWithoutBrokenState,
   FOREGROUND_BUDGET_S,
   GATE_CHECK,
   draftContract,
@@ -30,11 +33,13 @@ import {
   reviseContract,
   sourceCriteriaOf,
   sourceDrift,
+  sourceRelPath,
   verifyContract,
   verifyRecord,
   versionFileName,
   versionLabel,
 } from './lib/acceptance-contract.mjs';
+import { probeOracle } from './lib/acceptance-oracle.mjs';
 import { writeJsonAtomicSync } from './lib/io.mjs';
 import { resolveLedgerRoot } from './lib/ledger-path.mjs';
 import { resolveNativeCommand, spawnNativeSync } from './lib/native-command.mjs';
@@ -53,7 +58,8 @@ yourself afterwards; only its exit 0 counts.
 Verbs:
   draft   --from <MVP.md|prd.md>   Write v001 from the MVP.md "MVP Scope (IN)" items
                                    (MVP-NNN) or the PRD "3. Acceptance Criteria"
-                                   gherkin blocks (<area>-<n>) plus its "Wiring" rows
+                                   gherkin blocks (<area>-<n>; without that section the
+                                   "5.A Acceptance Criteria (EARS)" bullets) plus its "Wiring" rows
                                    (wiring-<piece>). A wiring row starts as required with
                                    check grep -nF -e <anchor> -- <file> (10 s); one without
                                    anchor, with a path outside the repo or with its own
@@ -62,9 +68,16 @@ Verbs:
                                    level "unset": set required/optional, and give each
                                    required criterion check.argv (run without a shell)
                                    or external.issue (its [Abnahme] issue; "pending" until
-                                   that issue exists), then approve. A built-in required
+                                   that issue exists), then approve. Beside check.argv,
+                                   check.broken names the state the check must catch:
+                                   {"state": "<in words>", "edits": [{"path", "find",
+                                   "replace"} or {"path", "remove": true}]}; find is
+                                   replaced everywhere in the file. A wiring grep has one
+                                   already (the file without its anchor). A built-in required
                                    GATES criterion runs the project's full quality gate
                                    with its Session Config (check.gate "full-gate").
+                                   The source must lie inside the repository: copy a PRD
+                                   from elsewhere in first.
   approve --by <role> --evidence <ref> [--expect <review>]
                                    Record the approval of the latest (or --rev) file.
                                    Refuses an unset level, a required criterion without
@@ -75,18 +88,26 @@ Verbs:
                                    The tool records the approval and the repo HEAD
                                    (approval.commit); it cannot authenticate it. A check path
                                    that is untracked or has uncommitted changes is named in a
-                                   warning on stderr: verify will mark it.
+                                   warning on stderr: verify will mark it. So is a
+                                   required check without check.broken.
   revise                           Copy the latest version to the next one, unapproved.
                                    An approved file is never rewritten.
   verify                           Run every required check without a shell and print one
                                    line per criterion plus the summary line
-                                   "ACCEPTANCE <id> vNNN <sha8>: ... verdict <MET|NOT-MET|EXTERNAL-PENDING>".
+                                   "ACCEPTANCE <id> vNNN <sha8>: ... verdict <MET|NOT-MET|UNPROVEN|EXTERNAL-PENDING>".
+                                   A passing argv check then runs twice more in a temporary
+                                   copy of the work tree, with and without its broken state.
+                                   Only a check that turns red on that state alone is PASS;
+                                   any other is UNPROVEN with oracle=<reason>. Files git
+                                   ignores are missing in the copy, except node_modules.
                                    A check line ends in changed-since-approval when a path in
                                    its argv that was in approval.commit changed since,
                                    added-since-approval when a path that was not in that commit
                                    exists now, or paths-not-measurable when that cannot be told;
                                    the verdict stays the same. A drafted wiring grep is never
-                                   marked: its file is meant to change. Every run, a refused one too,
+                                   marked: its file is meant to change. A "note:" line names each
+                                   criterion that no longer matches the source, or says that the
+                                   source is not readable; the verdict stays the same. Every run, a refused one too,
                                    replaces vNNN.verify.json (per-criterion result, no check
                                    output): beside the contract, or in the main checkout when
                                    verify runs in a linked worktree.
@@ -109,6 +130,7 @@ Exit codes:
   3  verify: NOT-MET (a required check failed, timed out or did not start)
   4  verify: EXTERNAL-PENDING (all checks pass, external criteria open)
   5  verify/goal-line: version not approved, or changed after approval
+  6  verify: UNPROVEN (all checks pass, but at least one was not seen red on a broken state)
 
 Example:
   node scripts/acceptance-contract.mjs draft --id login --from MVP.md
@@ -225,17 +247,20 @@ function checkArgv(check, repoRoot) {
   }
 }
 
-async function runCheck(check, timeoutMs, repoRoot) {
+async function runCheck(check, timeoutMs, repoRoot, env = process.env) {
   const resolved = checkArgv(check, repoRoot);
   if (resolved.error) return { exitCode: 1, durationMs: 0, error: resolved.error };
   // spawnInGroup runs an argv array without a shell, as its own process group,
   // killed as a group on timeout (#1427).
-  const r = await spawnInGroup(resolved.argv, { cwd: repoRoot, timeoutMs });
+  const r = await spawnInGroup(resolved.argv, { cwd: repoRoot, timeoutMs, env });
   return {
     exitCode: r.exitCode,
     durationMs: r.durationMs,
     timedOut: r.timedOut,
-    error: r.error ?? null,
+    exitSignal: r.exitSignal,
+    overflow: r.overflow,
+    // spawnInGroup also uses exit 1 for a launch failure. Only pid -1 proves the check never ran.
+    error: r.error ?? (r.pid === -1 ? 'check could not start' : null),
     survivors: r.survivors,
     leftoverGroup: r.leftoverGroup,
     output: r.output,
@@ -243,7 +268,7 @@ async function runCheck(check, timeoutMs, repoRoot) {
 }
 
 /** Today's criteria of the acceptance contract's source, or null when the source is gone or unreadable. */
-function sourceCriteria(repoRoot, contract) {
+function sourceCriteria(repoRoot, contract, includeIssue) {
   const path = contract.source?.path;
   if (typeof path !== 'string' || !path) return null;
   let text;
@@ -252,7 +277,7 @@ function sourceCriteria(repoRoot, contract) {
   } catch {
     return null;
   }
-  return sourceCriteriaOf(text, contract.source.kind === 'prd' ? 'prd' : 'mvp').criteria;
+  return sourceCriteriaOf(text, contract.source.kind === 'prd' ? 'prd' : 'mvp', { includeIssue }).criteria;
 }
 
 /**
@@ -281,6 +306,11 @@ function gitHead(repoRoot) {
 
 function git(repoRoot, args) {
   return spawnNativeSync('git', args, { cwd: repoRoot, encoding: 'utf8', env: gitEnv() });
+}
+
+/** One sentence per required check whose green result verify will not count (#2519). */
+function oracleWarnings(contract) {
+  return criteriaWithoutBrokenState(contract).map((id) => `${id}: check.broken names no broken state; verify will report it as UNPROVEN`);
 }
 
 /**
@@ -485,6 +515,12 @@ async function main(argv) {
   if (verb === 'draft') {
     if (!values.from) throw new CliError('draft needs --from <MVP.md|prd.md>');
     const sourcePath = resolve(repoRoot, values.from);
+    // /close finds a contract by this path, and verify reads the source again from
+    // any worktree. A path that leaves the repository does neither (#2519).
+    const sourceRel = sourceRelPath(repoRoot, values.from, realpathSync.native);
+    if (sourceRel === null) {
+      throw new CliError(`${values.from} is outside the repository; copy it in (docs/prd/) and draft from the copy`);
+    }
     let text;
     try {
       text = readFileSync(sourcePath, 'utf8');
@@ -492,10 +528,10 @@ async function main(argv) {
       throw new CliError(`cannot read ${values.from}: ${error.message}`, EXIT.SYSTEM);
     }
     const { kind, criteria } = sourceCriteriaOf(text);
-    // Wiring rows alone are no acceptance contract: a full PRD keeps its criteria in § 5.A (EARS), which draft does not read,
-    // and a draft of GATES plus wiring would approve without a single feature criterion (#2467 review).
+    // Wiring rows alone are no acceptance contract: a draft of GATES plus wiring would approve without a single
+    // feature criterion (#2467 review). A full PRD's criteria come from § 5.A (EARS) when it has no § 3 (#2468).
     const wiringRows = criteria.filter((c) => c.wiring).length;
-    if (criteria.length === wiringRows) throw new CliError(`${values.from}: no "MVP Scope (IN)" items and no "3. Acceptance Criteria" gherkin blocks found${wiringRows ? ` (${wiringRows} Wiring rows alone are not drafted; § 5.A EARS criteria are not read)` : ''}`);
+    if (criteria.length === wiringRows) throw new CliError(`${values.from}: no "MVP Scope (IN)" items, no "3. Acceptance Criteria" gherkin blocks and no "5.A Acceptance Criteria (EARS)" statements found${wiringRows ? ` (${wiringRows} Wiring rows alone are not drafted)` : ''}`);
     if (listVersions(contractDir(repoRoot, id)).length) throw new CliError(`acceptance contract "${id}" exists; use revise for a change`);
     const path = join(contractDir(repoRoot, id), versionFileName(1));
     const relPath = relative(repoRoot, path).split('\\').join('/');
@@ -503,7 +539,7 @@ async function main(argv) {
     if (gitIgnores(repoRoot, relPath) === true) throw new CliError(`${relPath} would be ignored by git; an acceptance contract must be tracked`);
     const contract = draftContract({
       id,
-      sourcePath: relative(repoRoot, sourcePath).split('\\').join('/'),
+      sourcePath: sourceRel,
       sourceKind: kind,
       criteria,
     });
@@ -519,7 +555,7 @@ async function main(argv) {
   const { contract, path, versions } = readContract(repoRoot, id, wanted);
   const rel = relative(repoRoot, path);
 
-  const fromSource = sourceCriteria(repoRoot, contract);
+  const fromSource = sourceCriteria(repoRoot, contract, verb === 'verify');
   const drift = fromSource === null ? null : sourceDrift(contract, fromSource);
 
   if (verb === 'status') {
@@ -532,11 +568,11 @@ async function main(argv) {
     return {
       json: {
         verb, id, versions, version: contract.version, path: rel, approved: state.ok, reason: state.reason,
-        sha256: state.sha256, review: review.slice(0, 12), drift, problems,
+        sha256: state.sha256, review: review.slice(0, 12), drift, problems, withoutBrokenState: criteriaWithoutBrokenState(contract),
       },
       text: `${rel}: ${state.ok ? `approved by ${contract.approval.by} at ${contract.approval.at}` : state.reason}`
         + ` · sha ${state.sha256.slice(0, 8)} · review ${review.slice(0, 12)}\n`
-        + [...driftLines, ...problems.map((p) => `to approve: ${p}`)].map((l) => `  ${l}\n`).join(''),
+        + [...driftLines, ...problems.map((p) => `to approve: ${p}`), ...oracleWarnings(contract)].map((l) => `  ${l}\n`).join(''),
       code: 0,
     };
   }
@@ -559,7 +595,7 @@ async function main(argv) {
       throw new CliError(error.message, EXIT.INPUT, { problems: error.problems });
     }
     writeApproved(path, approved);
-    for (const w of approvalPathWarnings(approved, repoRoot, approved.approval.commit)) {
+    for (const w of [...approvalPathWarnings(approved, repoRoot, approved.approval.commit), ...oracleWarnings(approved)]) {
       process.stderr.write(`acceptance-contract: warning: ${w}\n`);
     }
     const budget = checkBudgetSeconds(approved);
@@ -620,6 +656,9 @@ async function main(argv) {
   if (newer.length) {
     notes.push(`${newer.map(versionLabel).join(', ')} approved and newer than ${versionLabel(contract.version)}; this run verifies ${versionLabel(contract.version)}`);
   }
+  // MET speaks about the approved criteria. Say when the source has moved on since (#2519).
+  if (drift === null) notes.push(`source ${contract.source?.path ?? '(none)'} not readable: drift not measured`);
+  else notes.push(...drift.map((d) => `source drift: ${d}`));
   const commit = contract.approval.commit ?? null;
   // Measured before any check runs: a check may itself write the files it names.
   const pathChanges = new Map(
@@ -634,8 +673,22 @@ async function main(argv) {
   }
   const outcome = await verifyContract(contract, {
     run: (check, t) => runCheck(check, t, repoRoot),
+    probe: (c) => probeOracle(c.check, brokenStateOf(c), {
+      // Without GIT_* and the caller's PWD, which would lead the check back to the checkout.
+      repoRoot, env: gitEnv(), run: (cwd) => runCheck(c.check, checkTimeoutSeconds(c.check) * 1000, cwd, { ...gitEnv(), PWD: cwd }),
+    }),
     pathDrift: (c) => pathChanges.get(c.id) ?? 'none',
   });
+  // /close 1.2 needs the current Issue column. A renamed or ambiguous row
+  // is no evidence for a hand-off. These notes never affect the verdict.
+  for (const { id: failed, status } of outcome.results) {
+    if (status !== 'FAIL') continue;
+    const row = contract.criteria.find((c) => c.wiring && c.id === failed);
+    const matches = row && fromSource?.filter((c) => c.wiring && c.text === row.text);
+    if (matches?.length === 1 && matches[0].id === failed && matches[0].wiringIssue) {
+      notes.push(`${failed}: current PRD issue ${matches[0].wiringIssue}`);
+    }
+  }
   const resultFile = writeResult(repoRoot, id, contract.version, verifyRecord({ contract, outcome, notes, ...provenance }));
   const { startedAt, finishedAt, ...rest } = outcome;
   return {

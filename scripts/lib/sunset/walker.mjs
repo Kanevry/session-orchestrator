@@ -554,46 +554,44 @@ function buildMatchers(kind, name) {
  * @returns {{strictRefs:number, proseRefs:number, nonBoilerplateRefs:number, refFiles:string[]}}
  */
 export function staticReferenceScan(repoRoot, { kind, name }) {
-  const { strict, prose } = buildMatchers(kind, name);
-  let strictRefs = 0;
-  let proseRefs = 0;
-  /** @type {Set<string>} */
-  const refFiles = new Set();
+  const target = referenceTarget(kind, name);
+  const refFiles = [];
+  scanReferences(repoRoot, [target], refFiles);
+  return { ...target.refs, refFiles: refFiles.sort() };
+}
 
+function referenceTarget(kind, name) {
+  const refs = { strictRefs: 0, proseRefs: 0, nonBoilerplateRefs: 0 };
+  return { kind, name, ...buildMatchers(kind, name), refs };
+}
+
+// One pass per walk. Keep only the current file's text and per-item counters.
+// Only the single-item API needs the paths of matching files.
+function scanReferences(repoRoot, targets, refFiles) {
+  if (!targets.length) return;
   for (const dir of SCAN_DIRS) {
-    const absDir = path.join(repoRoot, dir);
-    for (const file of collectFiles(absDir)) {
+    for (const file of collectFiles(path.join(repoRoot, dir))) {
       const relPath = path.relative(repoRoot, file).split(path.sep).join('/');
-      if (isBoilerplateSite(relPath, kind, name)) continue;
       let content;
-      try {
-        content = readFileSync(file, 'utf8');
-      } catch {
-        continue;
-      }
-      let hit = false;
-      for (const re of strict) {
-        if (re.test(content)) {
-          strictRefs += 1;
-          hit = true;
+      for (const { kind, name, strict, prose, refs } of targets) {
+        if (isBoilerplateSite(relPath, kind, name)) continue;
+        if (content === undefined) {
+          try {
+            content = readFileSync(file, 'utf8');
+          } catch {
+            break;
+          }
+        }
+        const before = refs.strictRefs + refs.proseRefs;
+        for (const re of strict) if (re.test(content)) refs.strictRefs += 1;
+        for (const re of prose) if (re.test(content)) refs.proseRefs += 1;
+        if (refs.strictRefs + refs.proseRefs > before) {
+          refs.nonBoilerplateRefs += 1;
+          refFiles?.push(relPath);
         }
       }
-      for (const re of prose) {
-        if (re.test(content)) {
-          proseRefs += 1;
-          hit = true;
-        }
-      }
-      if (hit) refFiles.add(relPath);
     }
   }
-
-  return {
-    strictRefs,
-    proseRefs,
-    nonBoilerplateRefs: refFiles.size,
-    refFiles: [...refFiles].sort(),
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -760,7 +758,7 @@ function applyJudgeAdvisory(result, judge) {
  *   kind:'skill'|'agent'|'command',
  *   name:string,
  *   dispatch?:{count:number,lastTs:string|null}|null,
- *   static:{strictRefs:number,proseRefs:number,nonBoilerplateRefs:number,refFiles:string[]},
+ *   static:{strictRefs:number,proseRefs:number,nonBoilerplateRefs:number,refFiles?:string[]},
  *   linkage?:{invokedByCommands?:string[], invokesSkill?:string|null, invokedSkillExists?:boolean},
  *   windowDays:number,
  *   coverageDays:number,
@@ -976,11 +974,15 @@ export function runSunsetWalk(repoRoot, opts = {}) {
   /** @type {Array<object>} */
   const items = [];
 
-  const wantKind = (k) => !kindFilter || kindFilter === k;
+  const targets = (kind, names) => !kindFilter || kindFilter === kind
+    ? names.map((name) => referenceTarget(kind, name)) : [];
+  const skills = targets('skill', surface.skills);
+  const agents = targets('agent', surface.agents);
+  const commands = targets('command', surface.commands);
+  scanReferences(repoRoot, [...skills, ...agents, ...commands]);
 
-  if (wantKind('skill')) {
-    for (const name of surface.skills) {
-      const staticRefs = staticReferenceScan(repoRoot, { kind: 'skill', name });
+  if (skills.length) {
+    for (const { name, refs: staticRefs } of skills) {
       const invokedByCommands = linkage.skillToCommands.get(name) ?? [];
       // Use real L1 selection counts (#645). Fall back to zero-count (NOT null)
       // so the coverage guard treats skills with no invocations as "cold but
@@ -1004,9 +1006,8 @@ export function runSunsetWalk(repoRoot, opts = {}) {
     }
   }
 
-  if (wantKind('agent')) {
-    for (const name of surface.agents) {
-      const staticRefs = staticReferenceScan(repoRoot, { kind: 'agent', name });
+  if (agents.length) {
+    for (const { name, refs: staticRefs } of agents) {
       items.push(
         classifyItem({
           kind: 'agent',
@@ -1020,10 +1021,9 @@ export function runSunsetWalk(repoRoot, opts = {}) {
     }
   }
 
-  if (wantKind('command')) {
+  if (commands.length) {
     const skillSet = new Set(surface.skills);
-    for (const name of surface.commands) {
-      const staticRefs = staticReferenceScan(repoRoot, { kind: 'command', name });
+    for (const { name, refs: staticRefs } of commands) {
       const invokesSkill = linkage.commandToSkill.get(name) ?? null;
       // Cross-check the linkage target against the enumerated skill surface so a
       // command pointing at a deleted skill is flagged Investigate, not Active.

@@ -918,7 +918,10 @@ function unwrapSubshellLayers(command, maxDepth = 3) {
  *   { available: false, reason: string }}
  */
 function loadNodeOptionGrammar() {
-  const result = spawnSync(process.execPath, ['--help'], {
+  // The command under judgement starts `node`. When this hook itself runs on Bun
+  // (SO_NODE_BIN, #2516), process.execPath would print Bun's help instead.
+  const node = process.versions.bun ? hookProgram('node') : process.execPath;
+  const result = spawnSync(node, ['--help'], {
     encoding: 'utf8',
     maxBuffer: 2 * 1024 * 1024,
   });

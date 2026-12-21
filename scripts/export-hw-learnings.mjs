@@ -32,16 +32,16 @@
  *   suffixed names, PLUS value-based for this host's own suffix-stripped
  *   `host_id` spellings (#1072 follow-up; see `redactLocalHostNames`)
  * - Redact email, git author, token patterns
- * - No free-form text from user — only structured fields
+ * - Mask known session labels. Review free text for identifying details before sharing.
  * - Round ram/cpu to 1 GB / 10% buckets
  *
  * ## Invocation
  *
  *   node scripts/export-hw-learnings.mjs                # default paths
- *   node scripts/export-hw-learnings.mjs --dry-run      # emit to stdout, no write
+ *   node scripts/export-hw-learnings.mjs --dry-run      # emit the current public report to stdout
  *   node scripts/export-hw-learnings.mjs --input X --output Y
  *   node scripts/export-hw-learnings.mjs --promote      # promote private→public + render
- *   node scripts/export-hw-learnings.mjs --promote --dry-run  # promote without writing
+ *   node scripts/export-hw-learnings.mjs --promote --dry-run  # count candidates, show current public report
  *
  * npm script: `npm run share:hw-learnings`
  */
@@ -49,17 +49,19 @@
 import { writeFile, mkdir } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import {
   readLearnings,
-  filterByScope,
   filterByType,
   normalizeLearning,
   validateLearning,
+  ValidationError,
   rewriteLearnings,
   CURRENT_ANONYMIZATION_VERSION,
 } from './lib/learnings.mjs';
 import { withLearningsLock } from './lib/learnings/io.mjs';
+import { hasSufficientSessionEvidence, sessionMask } from './lib/learnings/schema.mjs';
 import { assertStoreRoleUsable, isCanonicalStore, resolveStoreRole } from './lib/learnings/store-role.mjs';
 import { findProjectRoot, resolveInstructionFile, expandTilde, redactHomeDir } from './lib/common.mjs';
 import { parseSessionConfig } from './lib/config.mjs';
@@ -68,6 +70,8 @@ import { stableHostname, readHostAliases } from './lib/host-identity.mjs';
 import { emitEvent, sessionAttribution } from './lib/events.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { resolveLedgerPath } from './lib/ledger-path.mjs';
+
+const EXPORT_READ = Object.freeze({ redactDiagnostics: true, strictHardwareMask: true });
 
 // Vault-relative default write target (Epic #774 — docs Public-Split removed
 // the prior in-repo generated telemetry doc in favor of the private Meta-Vault).
@@ -455,40 +459,62 @@ export function bucketCpuPct(pct) {
 
 /**
  * Anonymize a single learning entry's free-form fields.
- * Drops `source_session` entirely (session IDs are host-correlated).
+ * Projects only public hardware fields. Session IDs are host-correlated,
+ * including the detector's serialized OOM samples (#2437).
  * Stamps `anonymized: true` and `anonymization_version` so the result passes
  * the privacy-contract check in `validateLearning` for scope=public entries.
  * @param {object} entry
+ * @param {{sources?: object[]}} [options]
  * @returns {object} anonymized entry (safe for public export)
  */
-export function anonymizeLearning(entry) {
-  const e = normalizeLearning(entry);
+export function anonymizeLearning(entry, { sources = [entry] } = {}) {
+  const mask = sessionMask(sources);
+  const e = normalizeLearning(entry, EXPORT_READ);
+  // A nested object or array would bypass the string masker and be serialized verbatim.
+  if (typeof e.subject !== 'string' || typeof e.insight !== 'string' ||
+      (e.host_class !== null && typeof e.host_class !== 'string')) {
+    throw new TypeError('Hardware export requires text for subject, insight and host class');
+  }
   // #1028 residue 2: counted BEFORE the masking calls below, unconditionally —
   // "records handed to the masker choke-point" must not depend on whether this
   // particular entry's insight/evidence happened to contain a needle. Mirrors
   // `_maskedRecords++` in `scripts/lib/vault-mirror/process.mjs`.
   _maskedRecords++;
+  // candidateToLearning appends raw samples to the aggregate. OOM samples
+  // include the session ID. Keep the aggregate, never the serialized payload.
+  const evidence = typeof e.evidence === 'string' ? e.evidence.split(', samples=', 1)[0] : '';
   const out = {
-    ...e,
+    id: mask(e.id, { identifier: true }),
+    type: e.type,
+    subject: mask(e.subject),
+    confidence: e.confidence,
+    created_at: e.created_at,
+    expires_at: e.expires_at,
+    schema_version: e.schema_version,
+    scope: e.scope,
+    host_class: mask(e.host_class),
     // #1025: value-mask BEFORE form-anonymize — see the ORDER IS LOAD-BEARING
     // note above `maskSecretValues`. This is the choke-point for BOTH write
     // paths (promoteHwLearnings and exportHwLearnings both route through here);
     // wiring at exportHwLearnings alone would leave the promote path unhardened.
-    insight: anonymizeString(maskSecretValues(e.insight)),
-    evidence: anonymizeString(maskSecretValues(e.evidence)),
+    insight: mask(anonymizeString(maskSecretValues(e.insight))),
+    // Keep detector counts intact even when a session is named "3".
+    evidence: anonymizeString(maskSecretValues(evidence)).split(/(occurrences=\d+)/)
+      .map((part, i) => i % 2 ? part : mask(part)).join(''),
     // Stamp after redaction so callers that write back through validateLearning
     // do not hit the scope=public contract check.
     anonymized: true,
     anonymization_version: CURRENT_ANONYMIZATION_VERSION,
   };
-  // Session IDs contain branch names + timestamps → host-correlated, remove
-  delete out.source_session;
+  // Removing the field on a pending entry would bypass the gate for legacy rows.
+  if (!hasSufficientSessionEvidence(e)) out.evidence_sessions = [];
   // Round numeric buckets if present in anonymization samples
-  if (Array.isArray(out.samples)) {
-    out.samples = out.samples.map((s) => ({
-      ...s,
-      ram_free_gb: bucketRamGb(s.ram_free_gb),
-      cpu_load_pct: bucketCpuPct(s.cpu_load_pct),
+  if (Array.isArray(e.samples)) {
+    out.samples = e.samples.map((s) => ({
+      ...(Number.isInteger(s?.exit_code) ? { exit_code: s.exit_code } : {}),
+      ...(Number.isInteger(s?.recent_starts_count) ? { recent_starts_count: s.recent_starts_count } : {}),
+      ram_free_gb: bucketRamGb(s?.ram_free_gb),
+      cpu_load_pct: bucketCpuPct(s?.cpu_load_pct),
     }));
   }
   return out;
@@ -531,8 +557,8 @@ export function renderMarkdown(grouped, generatedAt) {
   const lines = [];
   lines.push('# Hardware Pattern Telemetry');
   lines.push('');
-  lines.push('> Anonymized community-shared hardware patterns. Generated from opt-in learnings.');
-  lines.push('> See CONTRIBUTING.md for how to opt-in / opt-out / inspect before share.');
+  lines.push('> Hardware patterns marked public in the local store.');
+  lines.push('> Review free text for identifying details before sharing this report.');
   lines.push('');
   lines.push(`_Generated: ${generatedAt}_`);
   lines.push('');
@@ -597,10 +623,12 @@ function parseArgs(argv) {
         'Usage: export-hw-learnings.mjs [--dry-run] [--promote] [--input FILE] [--output FILE]\n' +
         '\n' +
         '  (no flags)       Render already-public hardware-pattern entries to markdown.\n' +
-        '  --promote        Anonymize scope=private hardware-pattern entries and promote\n' +
-        '                   them to scope=public, then render. Writes back to learnings.jsonl\n' +
-        '                   (backup created first). Use with --dry-run to preview.\n' +
-        '  --dry-run        Print markdown to stdout; do not write any files.\n' +
+        '  --promote        Review private notes first. Save eligible, redacted copies as\n' +
+        '                   public entries in the local store after a backup, then render.\n' +
+        '  --dry-run        Print already-public entries only. With --promote, also count\n' +
+        '                   eligible copies. The store and report file stay unchanged.\n' +
+        '                   Local telemetry may still record masking statistics.\n' +
+        '  --input FILE     Read this learnings file instead of the default store.\n' +
         '  --output FILE    Override the default write target. Default: resolved from\n' +
         '                   vault-integration.vault-dir (see script header doc).\n' +
         '\n' +
@@ -689,12 +717,17 @@ export async function promoteHwLearnings(opts) {
  */
 async function promoteHwLearningsUnlocked(opts) {
   const repoRoot = opts.repoRoot;
-  const { entries, malformed } = await readLearnings(opts.input);
+  const { entries, malformed } = await readLearnings(opts.input, EXPORT_READ);
 
-  const hwPrivate = filterByScope(filterByType(entries, 'hardware-pattern'), 'private');
-  const hwPublicExisting = filterByScope(filterByType(entries, 'hardware-pattern'), 'public');
+  // readLearnings already normalized these rows with private diagnostics.
+  const hardware = filterByType(entries, 'hardware-pattern');
+  const privateRows = hardware.filter((row) => row.scope === 'private');
+  const hwPrivate = privateRows.filter(hasSufficientSessionEvidence);
+  const hwPublicExisting = hardware.filter((row) => row.scope === 'public');
 
   const flags = [];
+  const pending = privateRows.length - hwPrivate.length;
+  if (pending) flags.push(`${pending} private hardware pattern(s) lack sufficient session evidence`);
   if (malformed.length > 0) {
     // Not promoted, and kept verbatim by the rewrite below (rewriteLearnings
     // re-reads them under the lock — #1489); a WARN, not a loss.
@@ -712,9 +745,27 @@ async function promoteHwLearningsUnlocked(opts) {
   // Build promoted entries: anonymize + flip scope to public.
   // Validate EACH entry through validateLearning before any write — a contract
   // violation is a fatal error; we do not partial-write.
+  // A public twin shares its private original's id. Compare the whole id
+  // group before choosing a candidate, even across scopes and input order.
+  const groups = Map.groupBy(entries, (row) => row.id);
   const promotedEntries = [];
+  let conflicts = 0;
   for (const e of hwPrivate) {
+    const group = groups.get(e.id);
+    if (!group) continue;
+    groups.delete(e.id);
+    if (typeof e.id !== 'string' || !e.id.trim()) {
+      conflicts++;
+      continue;
+    }
+    const others = group.filter((row) => !isDeepStrictEqual(row, e));
     const anon = anonymizeLearning(e);
+    // Re-keying breaks retry detection. Refuse an id that itself quotes
+    // private evidence rather than persisting the label on a public row.
+    if (anon.id !== e.id) {
+      conflicts++;
+      continue;
+    }
     const candidate = {
       ...anon,
       // anonymizeLearning strips source_session (host-correlated), but
@@ -725,9 +776,17 @@ async function promoteHwLearningsUnlocked(opts) {
       anonymized: true,
       anonymization_version: CURRENT_ANONYMIZATION_VERSION,
     };
+    if (others.length) {
+      // Only a single matching public copy is an ordinary retry. Never
+      // overwrite an older version or choose between conflicting originals.
+      // A v2 twin differing only in version needs no migration or warning.
+      const expected = others[0].anonymization_version === 2 ? { ...candidate, anonymization_version: 2 } : candidate;
+      if (others.length !== 1 || !isDeepStrictEqual(others[0], expected)) conflicts++;
+      continue;
+    }
     if (!candidate.host_class) {
       throw new Error(
-        `Cannot promote learning id=${e.id}: host_class is not set (required for scope=public). ` +
+        'Cannot promote learning: host_class is not set (required for scope=public). ' +
         'Set host_class on the private entry before promoting.'
       );
     }
@@ -737,13 +796,14 @@ async function promoteHwLearningsUnlocked(opts) {
     promotedEntries.push(candidate);
   }
 
-  if (!opts.dryRun) {
-    // Rewrite: all original entries + new public twins appended at the end.
-    // Original private entries are preserved (the twin is a new record).
+  if (conflicts) flags.push(`${conflicts} hardware pattern group(s) skipped due to missing or conflicting ids`);
+
+  if (!opts.dryRun && promotedEntries.length) {
+    // Never migrate older public copies as a side effect of adding a new twin.
     // The `.bak-<ISO>` backup (keep 3) is created inside rewriteLearnings (#721);
     // the script-level dryRun gate above is what suppresses it on a dry run.
     const allEntries = [...entries, ...promotedEntries];
-    await rewriteLearnings(opts.input, allEntries);
+    await rewriteLearnings(opts.input, allEntries, { preserveExisting: true, ...EXPORT_READ });
   }
 
   // #1028 residue 2: one masker-telemetry record per promote run.
@@ -759,13 +819,25 @@ async function promoteHwLearningsUnlocked(opts) {
  * @param {boolean} opts.dryRun — if true, do not write any files
  * @param {string} opts.generatedAt — ISO timestamp for the rendered doc
  * @param {string} [opts.repoRoot] — see `promoteHwLearnings` opts.repoRoot doc.
- * @returns {Promise<{markdown: string, count: number}>}
+ * @returns {Promise<{markdown: string, count: number, flags?: string[]}>}
  */
 export async function exportHwLearnings(opts) {
   const repoRoot = opts.repoRoot;
-  const { entries } = await readLearnings(opts.input);
-  const hwPublic = filterByScope(filterByType(entries, 'hardware-pattern'), 'public');
-  const anonymized = hwPublic.map((e) => anonymizeLearning(e));
+  const { entries } = await readLearnings(opts.input, EXPORT_READ);
+  const hardware = filterByType(entries, 'hardware-pattern');
+  const sources = Map.groupBy(hardware, (row) => row.id);
+  // A repeated public id can predate the retry guard. Count identical
+  // copies once, and never pick a winner among conflicting versions.
+  const hwPublic = [];
+  let conflicts = 0;
+  const byId = Map.groupBy(hardware.filter((row) => row.scope === 'public'), (row) => row.id);
+  for (const [first, ...others] of byId.values()) {
+    if (others.some((row) => !isDeepStrictEqual(row, first))) conflicts++;
+    else if (hasSufficientSessionEvidence(first)) hwPublic.push(first);
+  }
+  const anonymized = hwPublic.map((e) => anonymizeLearning(e, {
+    sources: e.id ? sources.get(e.id) : [e],
+  }));
   const grouped = groupByHost(anonymized);
   const md = renderMarkdown(grouped, opts.generatedAt);
   if (!opts.dryRun) {
@@ -777,7 +849,10 @@ export async function exportHwLearnings(opts) {
   // can legitimately be 0 — `getExportMaskerStats()` still force-builds the
   // masker so `needle_count` is a real measured value).
   await emitMaskerTelemetry({ repoRoot, dryRun: !!opts.dryRun });
-  return { markdown: md, count: hwPublic.length };
+  return {
+    markdown: md, count: hwPublic.length,
+    ...(conflicts ? { flags: [`${conflicts} conflicting public hardware group(s) omitted`] } : {}),
+  };
 }
 
 // Run as CLI when invoked directly
@@ -785,23 +860,29 @@ const isMain =isMainModule(import.meta.url);
 if (isMain) {
   const opts = parseArgs(process.argv.slice(2));
 
+  let saved = 0;
   const run = async () => {
-    if (opts.promote) {
-      const { promoted, skipped, flags } = await promoteHwLearnings(opts);
-      const label = opts.dryRun ? '[dry-run] ' : '';
-      process.stdout.write(
-        `${label}Promotion complete: ${promoted} promoted, ${skipped} already public (skipped).\n`
+    const promotion = opts.promote ? await promoteHwLearnings(opts) : null;
+    if (promotion && !opts.dryRun) saved = promotion.promoted;
+    const { markdown, count, flags: reportFlags = [] } = await exportHwLearnings(opts);
+    for (const flag of reportFlags) process.stderr.write(`warning: ${flag}\n`);
+    if (promotion) {
+      const { promoted, skipped, flags } = promotion;
+      process.stdout.write(opts.dryRun
+        ? `[dry-run] ${promoted} eligible for promotion. Report shows already public entries only.\n`
+        : `Promotion complete: ${promoted} promoted, ${skipped} already public (skipped).\n`
       );
       for (const f of flags) process.stdout.write(`  warning: ${f}\n`);
     }
-    const { markdown, count } = await exportHwLearnings(opts);
     if (opts.dryRun) process.stdout.write(markdown);
     else process.stdout.write(`Wrote ${count} hardware-pattern learnings to ${opts.output}\n`);
   };
 
   run().catch((err) => {
     // The message can carry absolute store/output paths — never print the home dir.
-    process.stderr.write(`export failed: ${redactHomeDir(String(err?.message ?? err))}\n`);
+    if (saved) process.stderr.write(`${saved} promotion(s) already saved. Retry the report without --promote.\n`);
+    const message = err instanceof ValidationError ? 'Invalid learning. Check the local store.' : String(err?.message ?? err);
+    process.stderr.write(`export failed: ${redactHomeDir(message)}\n`);
     process.exit(1);
   });
 }

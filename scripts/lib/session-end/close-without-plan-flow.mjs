@@ -264,7 +264,9 @@ export async function resolveForeignPlanOwner(precheck, { repoRoot, env = proces
  *
  * @param {{ name: string, cwd: string, startedAt: number|string }} entry
  * @param {{ repo: string, navigatorCli?: string, env?: object }} opts
- * @returns {{ exit: number|null, file: string|null, unmarked: number|null, error?: string }}
+ * @returns {{ exit: number|null, file: string|null, unmarked: number|null, error?: string,
+ *   missingSections?: string[], infoLines?: number[], failed?: {line: number, error: string}[] }
+ *   | { skipped: 'no-fleet' }}
  */
 export function runQueueCheck(entry, { repo, navigatorCli, env = process.env }) {
   const args = [
@@ -285,6 +287,12 @@ export function runQueueCheck(entry, { repo, navigatorCli, env = process.env }) 
     file: typeof parsed?.file === 'string' ? parsed.file : null,
     unmarked: Number.isInteger(parsed?.unmarked) ? parsed.unmarked : null,
   };
+  // Exit 3 can mean zero unmarked points. Keep repair locations, never the handover text.
+  if (out.exit === 3 && parsed) {
+    out.missingSections = parsed.missingSections;
+    out.infoLines = parsed.info.map(({ line }) => line);
+    out.failed = parsed.failed;
+  }
   if (r.error) out.error = r.error.code ?? r.error.message;
   else if (out.exit !== 0 && out.exit !== 3) out.error = (r.stderr || '').trim().split('\n').pop() || `exit ${out.exit}`;
   // The child decides fleet integration from its own env; agree with it.

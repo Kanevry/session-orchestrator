@@ -11,6 +11,9 @@
 
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { CLINE_GUARDS } from '../cline-hook-bridge.mjs';
+import { OPENCODE_GUARDS } from '../opencode-hook-bridge.mjs';
+import { COPILOT_GUARDS } from '../copilot-hook-bridge.mjs';
 
 // The pi and cursor projections are IMPORTED, not copied: the runtime bridges
 // rewrite `hook_event_name` for every native event, so they are the source of
@@ -19,6 +22,7 @@ import { basename, join } from 'node:path';
 // would then certify a projection the runtime does not use.
 import { CURSOR_TO_CANONICAL_EVENT } from '../cursor-hook-bridge.mjs';
 import { PI_TO_CANONICAL_EVENT } from '../pi-hook-bridge.mjs';
+import { QWEN_GUARDS } from '../qwen-hook-bridge.mjs';
 
 const PLUGIN_ROOT = process.argv[2];
 if (!PLUGIN_ROOT) {
@@ -189,6 +193,14 @@ const DOCUMENTED_ASYMMETRIES = {
       ],
       SubagentStart: ['subagent-telemetry.mjs'],
       SubagentStop: ['subagent-telemetry.mjs', 'post-subagent-discovery-validator.mjs'],
+      // stop-gate (#2513): NOT ported. It runs only where isInteractiveSession()
+      // reads the run as unattended (CI markers or Claude Code's
+      // CLAUDE_CODE_ENTRYPOINT=sdk-*), and it keeps Claude working through the
+      // Claude Code Stop contract (exit 2 = continue). A real Codex session
+      // exports no CLAUDE_* env (see above) and its Stop exit-2 behaviour is
+      // unmeasured, so a manifest entry would be a dead entry. Revisit when
+      // that contract is measured on this platform.
+      Stop: ['stop-gate.mjs'],
     },
     pi: {
       // skill-invocation-telemetry: Pi has no Skill tool (pi-hook-bridge
@@ -231,6 +243,9 @@ const DOCUMENTED_ASYMMETRIES = {
         // and Pi writes no Claude-shaped transcript — a silent no-op, not a limit.
         'post-tool-context-threshold.mjs',
       ],
+      // stop-gate (#2513): see the codex entry; pi-hook-bridge's Stop
+      // projection has no measured exit-2 continuation either.
+      Stop: ['stop-gate.mjs'],
     },
     // Cursor is wired through scripts/lib/cursor-hook-bridge.mjs (#919 closed).
     // Remaining gaps are tools Cursor does not expose, not missing adapters.
@@ -272,6 +287,9 @@ const DOCUMENTED_ASYMMETRIES = {
         // when the bridge forwards Cursor's failure text.
         'loop-guard.mjs',
       ],
+      // stop-gate (#2513): see the codex entry; Cursor's stop event has no
+      // measured exit-2 continuation either.
+      Stop: ['stop-gate.mjs'],
     },
   },
 };
@@ -595,6 +613,58 @@ for (const { file, key, byEvent } of HANDLER_PARITY_COUNTERPARTS) {
   } else {
     fail(`${file} missing UNDOCUMENTED handlers on shared events: ${undocumented.join(', ')}`);
   }
+}
+
+// Opt-in bridges share PreToolUse handlers. Keep the expected native IDs and
+// fields independent of the runtime registry so an accidental rename fails here.
+if (packageJson?.name === 'session-orchestrator') {
+  const handlers = {
+    Bash: ['pre-bash-destructive-guard.mjs', claudeJson],
+    Write: ['enforce-scope.mjs', claudeJson],
+    Edit: ['enforce-scope.mjs', claudeJson],
+    apply_patch: ['codex-apply-patch-guard.mjs', codexJson],
+  };
+  function verifyGuardRoutes(label, file, routes, expected) {
+    if (!existsSync(join(PLUGIN_ROOT, 'scripts/lib', file))) fail(`${label} bridge missing from plugin`);
+    for (const id of Object.keys(routes)) {
+      if (!Object.hasOwn(expected, id)) fail(`${label} unexpected guard route: ${id}`);
+    }
+    for (const [id, [tool, field]] of Object.entries(expected)) {
+      const [handler, manifest] = handlers[tool];
+      const route = routes[id];
+      const shared = manifest?.hooks?.PreToolUse?.some(group =>
+        matcherMatches(group.matcher, tool.toLowerCase()) &&
+        extractHandlers({ hooks: { PreToolUse: [group] } }).has(handler));
+      if (shared && route?.tool === tool && route.field === field && route.handler === handler) {
+        pass(`${label} ${id} shares ${handler} with ${tool}`);
+      } else {
+        fail(`${label} ${id} must share ${handler} with ${tool} (input: ${field})`);
+      }
+    }
+  }
+
+  verifyGuardRoutes('Cline CLI PreToolUse', 'cline-hook-bridge.mjs', CLINE_GUARDS, {
+    run_commands: ['Bash', 'commands'],
+    editor: ['Edit', 'path'],
+    apply_patch: ['apply_patch', 'input'],
+  });
+  verifyGuardRoutes('Qwen PreToolUse', 'qwen-hook-bridge.mjs', QWEN_GUARDS, {
+    run_shell_command: ['Bash', 'command'],
+    write_file: ['Write', 'file_path'],
+    edit: ['Edit', 'file_path'],
+  });
+  verifyGuardRoutes('OpenCode V2', 'opencode-hook-bridge.mjs', OPENCODE_GUARDS, {
+    shell: ['Bash', 'command'],
+    write: ['Write', 'path'],
+    edit: ['Edit', 'path'],
+    patch: ['apply_patch', 'patchText'],
+  });
+  verifyGuardRoutes('Copilot CLI', 'copilot-hook-bridge.mjs', COPILOT_GUARDS, {
+    bash: ['Bash', 'command'],
+    create: ['Write', 'path'],
+    edit: ['Edit', 'path'],
+    apply_patch: ['apply_patch', 'toolArgs'],
+  });
 }
 
 // Final

@@ -10,14 +10,14 @@
  * the file system.
  */
 
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
+import { rewriteDocumentLinks } from './claude-full-skills.mjs';
 import { parseAgentFrontmatter } from '../agent-frontmatter.mjs';
-import { renameSyncWithRetry } from '../io.mjs';
-import { AGY_MCP_CONFIG_PATH, collectPackageFiles, DEFAULT_REPO_ROOT, ExportRefusedError, PLUGIN_NAME, SCHEMA_URL,
-  assertSafeOutDir } from './package.mjs';
+import { AGY_MCP_CONFIG_PATH, collectPackageFiles, DEFAULT_REPO_ROOT, ExportRefusedError, PLUGIN_NAME, REMOTE_MCP_SERVER, SCHEMA_URL,
+  assertSafeOutDir, prepareExportSwap } from './package.mjs';
 
 export const AGY_WORKFLOW_OUT_DIR = join('.orchestrator', 'tmp', 'agy-workflow');
 // agy 1.5.22 truncates a SKILL.md body (bytes after the closing `---`) above
@@ -47,7 +47,7 @@ export function splitFrontmatter(text) {
 }
 
 /**
- * Byte offsets of the lines in `text` that start with `prefix`, skipping lines
+ * String offsets of the lines in `text` that start with `prefix`, skipping lines
  * inside ``` or ~~~ fenced code blocks.
  * @param {string} text
  * @param {string} prefix e.g. '## '
@@ -65,7 +65,8 @@ function headingOffsets(text, prefix) {
     if (fence) {
       // A closing fence: the same character, at least as long, nothing after it.
       if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && line.trim() === marker[1]) fence = null;
-    } else if (marker) {
+    } else if (marker && (marker[1][0] === '~' || !line.includes('`', marker[0].length))) {
+      // Only a tilde fence can have a backtick in its info string (CommonMark §4.5).
       fence = marker[1];
     } else if (line.startsWith(prefix)) {
       offsets.push(pos);
@@ -256,14 +257,16 @@ const SOURCE_HEAD =/^<!-- source:[^\n]*-->[ \t]*\r?\n/;
 export function addManualTrigger(text) {
   const source = SOURCE_HEAD.exec(text);
   const rest = source ? text.slice(source[0].length) : text;
-  const sourceLine = source ? source[0] : '';
+  const eol = /\r?\n/.exec(rest)?.[0] ?? (text.includes('\r\n') ? '\r\n' : '\n');
+  const sourceLine = source ? source[0].replace(/\r?\n$/, eol) : '';
   const parts = splitFrontmatter(rest);
-  if (!parts) return `---\ntrigger: manual\n---\n${sourceLine}${rest}`;
-  const lines = parts.frontmatter === '' ? [] : parts.frontmatter.split('\n');
-  const at = lines.findIndex((line) => /^trigger:/.test(line));
-  if (at === -1) lines.push('trigger: manual');
-  else lines[at] = 'trigger: manual';
-  return `---\n${lines.join('\n')}\n---\n${sourceLine}${parts.body}`;
+  // splitFrontmatter keeps the line ending before the closing delimiter.
+  const frontmatter = parts?.frontmatter ?? '';
+  const trigger = /^trigger:[^\r\n]*/m;
+  const updated = trigger.test(frontmatter)
+    ? frontmatter.replace(trigger, 'trigger: manual')
+    : `${frontmatter}trigger: manual${eol}`;
+  return `---${eol}${updated}---${eol}${sourceLine}${parts?.body ?? rest}`;
 }
 
 /**
@@ -325,14 +328,13 @@ export function planAgyChanges(paths, read, { limit = AGY_BODY_LIMIT } = {}) {
       if (paths.some((p) => p.startsWith(dir)) || [...writes.keys()].some((p) => p.startsWith(dir))) {
         throw new ExportRefusedError(`commands/${command[1]}.md: ${dir} already exists; the command cannot become a skill`);
       }
-      writes.set(`${dir}SKILL.md`, commandToSkill(command[1], read(path)));
+      const output = dir + 'SKILL.md';
+      writes.set(output, rewriteDocumentLinks(commandToSkill(command[1], read(path)), path, output, present));
       report.command_skills.push(command[1]);
     } else if (path === 'hooks/hooks.json') {
-      // BV-004: hook registration does not ship. Payload, cwd and plugin root of a
-      // hook run in agy are unmeasured, and a failing PreToolUse hook can block
-      // every tool call; the adapter belongs to #2423. The hook scripts stay as
-      // runtime assets. Revisit: when #2423 has an agy adapter or an agy run
-      // proves payload and cwd.
+      // BV-004: ship hook scripts as runtime assets only. Before registration,
+      // verify agy's payload, cwd, plugin root and denial versus error handling
+      // on a live run (#2425). A hook failure need not deny a tool call.
       removes.add(path);
     }
   }
@@ -375,7 +377,8 @@ function listFiles(root, prefix = '') {
  */
 export function isPreviousAgyExport(dir) {
   try {
-    if (!lstatSync(dir).isDirectory()) return false;
+    if (!lstatSync(dir).isDirectory() || !lstatSync(join(dir, '.claude-plugin')).isDirectory()) return false;
+    if (!lstatSync(join(dir, 'plugin.json')).isFile()) return false;
     const manifest = JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8'));
     if (manifest?.$schema !== SCHEMA_URL || manifest.name !== PLUGIN_NAME || Object.hasOwn(manifest, 'extensions')) return false;
     if (!lstatSync(join(dir, AGY_MCP_CONFIG_PATH)).isFile() || !lstatSync(join(dir, '.claude-plugin', 'plugin.json')).isFile()) return false;
@@ -388,9 +391,9 @@ export function isPreviousAgyExport(dir) {
 /**
  * Build the agy plugin into `<outDir>/session-orchestrator/`: the claude-full
  * output, built in a staging directory, reshaped by {@link planAgyChanges},
- * plus the root plugin.json, mcp.json and mcp_config.json of the agent-plugin
- * target. An existing root is only replaced when it is an earlier agy-workflow
- * export; the swap keeps the old export when it fails.
+ * plus the agent-plugin manifests with the docs server named "docs" in both
+ * MCP files. Only replace an earlier agy-workflow export. Keep the backup
+ * when another writer blocks restoration.
  * @param {string} repoRoot
  * @param {string} outDir
  * @param {{ repo?: string }} [opts] `repo` is passed to buildClaudeFull
@@ -398,14 +401,8 @@ export function isPreviousAgyExport(dir) {
 export async function buildAgyWorkflow(repoRoot, outDir, { repo } = {}) {
   assertSafeOutDir(outDir, { guardedRoots: [DEFAULT_REPO_ROOT, repoRoot, homedir()] });
   const root = join(outDir, PLUGIN_NAME);
-  const exists = existsSync(root) || (() => { try { return lstatSync(root).isSymbolicLink(); } catch { return false; } })();
-  if (exists && !isPreviousAgyExport(root)) {
-    throw new ExportRefusedError(`refusing to replace ${root}: it is not an earlier agy-workflow export; move it away or pick another --out`);
-  }
-  mkdirSync(outDir, { recursive: true });
-  const staging = mkdtempSync(join(outDir, `.${PLUGIN_NAME}.agy-build-`));
+  const { staged, publish, cleanup } = prepareExportSwap(root, 'agy-workflow', isPreviousAgyExport, { nested: true });
   try {
-    const staged = join(staging, PLUGIN_NAME);
     const { buildClaudeFull } = await import('./claude-full.mjs');
     const claudeFull = await buildClaudeFull(repoRoot, staged, { repo });
     const paths = listFiles(staged);
@@ -418,7 +415,19 @@ export async function buildAgyWorkflow(repoRoot, outDir, { repo } = {}) {
     const manifests = collectPackageFiles({ repoRoot, target: 'agent-plugin', skills: [], includes: {} });
     for (const { path, data } of manifests) {
       if (paths.includes(path) || writes.has(path)) throw new ExportRefusedError(`${path}: already in the claude-full output`);
-      writes.set(path, data.toString('utf8'));
+      let text = data.toString('utf8');
+      if (path === 'mcp.json' || path === AGY_MCP_CONFIG_PATH) {
+        // agy 1.5.30 prefixes tools with mcp_<plugin>_<server>_. Repeating
+        // the plugin name puts check_session_config at 66 of 64 characters.
+        const config = JSON.parse(text);
+        const server = config.mcpServers?.[REMOTE_MCP_SERVER];
+        if (!server || Object.keys(config.mcpServers).length !== 1) {
+          throw new ExportRefusedError(`${path}: expected one documentation server`);
+        }
+        config.mcpServers = { docs: server };
+        text = `${JSON.stringify(config, null, 2)}\n`;
+      }
+      writes.set(path, text);
     }
     for (const path of removes) unlinkSync(join(staged, path));
     if (removes.some((p) => p.startsWith('commands/'))) rmEmptyDirs(join(staged, 'commands'));
@@ -427,33 +436,14 @@ export async function buildAgyWorkflow(repoRoot, outDir, { repo } = {}) {
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, text);
     }
-    if (exists) {
-      const trash = mkdtempSync(join(outDir, `.${PLUGIN_NAME}.agy-old-`));
-      const parked = join(trash, PLUGIN_NAME);
-      renameSyncWithRetry(root, parked);
-      try {
-        renameSyncWithRetry(staged, root);
-      } catch (err) {
-        try {
-          renameSyncWithRetry(parked, root);
-        } catch (restoreErr) {
-          // Keep the trash dir: it now holds the only copy of the old export.
-          throw new Error(`replacing ${root} failed and the earlier export could not be moved back; it is at ${parked}`, { cause: restoreErr });
-        }
-        rmSync(trash, { recursive: true, force: true });
-        throw err;
-      }
-      rmSync(trash, { recursive: true, force: true });
-    } else {
-      renameSyncWithRetry(staged, root);
-    }
+    publish();
     return {
       ok: claudeFull.ok, root, target: 'agy-workflow', total_files: listFiles(root).length,
       agy: { ...report, removed: removes, root_manifests: manifests.map((f) => f.path) },
       claude_full: claudeFull,
     };
   } finally {
-    if (existsSync(staging)) rmSync(staging, { recursive: true, force: true });
+    cleanup();
   }
 }
 

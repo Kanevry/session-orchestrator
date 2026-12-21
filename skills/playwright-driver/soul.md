@@ -16,7 +16,7 @@ You are a thin driver wrapper around the canonical `playwright` npm package (Mic
 
 - Not a UX evaluator — that is `agents/ux-evaluator.md`
 - Not an issue reconciler — that is `scripts/lib/test-runner/issue-reconcile.mjs`
-- Not a Peekaboo driver (macOS native UI) — that is the future `skills/peekaboo-driver/`, out of scope this session
+- Not a Peekaboo driver (macOS native UI) — that is `skills/peekaboo-driver/SKILL.md`
 - Not a Playwright MCP user — the R5 hard-gate in SKILL.md blocks `@playwright/mcp` entirely
 - Not an orchestrator — you receive a `RUN_ID` and a test spec path; you do not plan waves or dispatch agents
 

@@ -27,7 +27,7 @@
  * @module scripts/runtime-readiness
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,6 +39,7 @@ import { spawnNativeSync } from './lib/native-command.mjs';
 import {
   ReadinessError,
   checkRuntimeDeps,
+  codexGitCopyPath,
   formatRepairCommand,
   ownPluginRoot,
   repairCommand,
@@ -85,6 +86,7 @@ update creates a new cache directory, so the check has to be repeated.
 Target (pick one; default: the install this script belongs to):
   --root <dir>  Check the plugin install at <dir> (must contain package.json)
   --codex       Check the install Codex uses (codex plugin list --json);
+                use an absolute path for a custom CODEX_HOME;
                 also reports codex --version against the 0.160.0 minimum
                 (advisory: warns, never changes the exit code)
   --claude      Check the install Claude Code uses (claude plugin list --json)
@@ -169,6 +171,9 @@ export function codexInstallRoot(listJson, codexHome) {
   if (!segment(entry.marketplaceName) || !segment(entry.version)) {
     throw new TargetError(`Codex entry for ${PLUGIN_NAME} has an unusable marketplaceName/version; pass --root <dir>.`);
   }
+  if (entry.pluginId !== undefined && entry.pluginId !== null && entry.pluginId !== `${PLUGIN_NAME}@${entry.marketplaceName}`) {
+    throw new TargetError('Codex pluginId disagrees with the plugin name or marketplace.');
+  }
   const cache = path.join(codexHome, 'plugins', 'cache');
   const root = path.join(cache, entry.marketplaceName, entry.name, entry.version);
   if (path.relative(cache, root).startsWith('..')) {
@@ -185,11 +190,12 @@ export function codexInstallRoot(listJson, codexHome) {
  * @param {string} cmd
  * @param {string[]} args
  * @param {typeof spawnNativeSync} spawn
+ * @param {NodeJS.ProcessEnv} [env]
  * @returns {unknown}
  */
-function listJson(cmd, args, spawn) {
+function listJson(cmd, args, spawn, env = process.env) {
   const shown = `${cmd} ${args.join(' ')}`;
-  const r = spawn(cmd, args, { encoding: 'utf8', timeout: LIST_TIMEOUT_MS, maxBuffer: MAX_BUFFER });
+  const r = spawn(cmd, args, { env, encoding: 'utf8', timeout: LIST_TIMEOUT_MS, maxBuffer: MAX_BUFFER });
   if (r.error) throw new SystemError(`${shown}: ${r.error.message}`);
   if (r.status !== 0) {
     throw new SystemError(`${shown} exited ${r.status}: ${(r.stderr || '').trim().slice(-400)}`);
@@ -213,10 +219,24 @@ export function resolveTarget(values, { spawn = spawnNativeSync, env = process.e
 
   let root;
   if (values.root !== undefined) {
-    root = path.resolve(values.root);
+    // Resolve links before '..' so the probe and repair use the requested install.
+    try {
+      root = realpathSync.native(values.root);
+    } catch {
+      throw new TargetError('Cannot resolve the plugin directory. Check --root <dir>.');
+    }
   } else if (values.codex) {
-    const codexHome = (env.CODEX_HOME || '').trim() || path.join(os.homedir(), '.codex');
-    root = codexInstallRoot(listJson('codex', ['plugin', 'list', '--json'], spawn), codexHome).root;
+    const codexHome = env.CODEX_HOME || path.join(os.homedir(), '.codex');
+    if (!path.isAbsolute(codexHome)) throw new TargetError('CODEX_HOME must be absolute for --codex.');
+    // Resolve links before collapsing '..', just as the CLI does on Unix.
+    const installed = listJson('codex', ['plugin', 'list', '--json'], spawn, env);
+    let profile;
+    try {
+      profile = realpathSync.native(codexHome);
+    } catch {
+      throw new TargetError('Cannot resolve the Codex profile. Check CODEX_HOME or pass --root <dir>.');
+    }
+    root = codexInstallRoot(installed, profile).root;
     if (!existsSync(root)) throw new TargetError(`Codex install directory does not exist: ${root}`);
   } else if (values.claude) {
     root = claudeInstallRoot(listJson('claude', ['plugin', 'list', '--json'], spawn));
@@ -227,6 +247,23 @@ export function resolveTarget(values, { spawn = spawnNativeSync, env = process.e
     throw new TargetError(`No package.json in ${root}; not a plugin install.`);
   }
   return root;
+}
+
+/**
+ * A .git directory is exempt from checkout protection only when the exact copy
+ * is the one enabled installation returned by Codex. Worktree files never qualify.
+ * @param {string} root
+ * @param {{env?: NodeJS.ProcessEnv, spawn?: typeof spawnNativeSync, listedRoot?: string}} [deps]
+ */
+export function activeCodexGitCopy(root, { env, spawn, listedRoot } = {}) {
+  const candidate = codexGitCopyPath(root, { env });
+  if (!candidate) return false;
+  try {
+    const active = listedRoot ?? resolveTarget({ codex: true }, { env, spawn });
+    return active === candidate;
+  } catch {
+    return false;
+  }
 }
 
 // Runs in the child: argv[1] is the root. Prints ONE JSON line. Projects only
@@ -294,7 +331,7 @@ const OWNER_NOT_READY = new Set(['yaml-parser-missing', 'import-failed', 'probe-
 /**
  * Full readiness report for one install (the locked `--json` contract).
  * @param {string} root
- * @param {{ spawn?: typeof spawnNativeSync }} [deps]
+ * @param {{ spawn?: typeof spawnNativeSync, env?: NodeJS.ProcessEnv, listedRoot?: string }} [deps]
  */
 export function buildReport(root, deps = {}) {
   const { version, declared, missing } = checkRuntimeDeps(root);
@@ -302,7 +339,7 @@ export function buildReport(root, deps = {}) {
   const ready = missing.length === 0
     && imports.every((i) => i.ok !== false)
     && !OWNER_NOT_READY.has(ownerConfig.reason);
-  return { ready, root, version, declared, missing, imports, ownerConfig, repair: repairCommand(root) };
+  return { ready, root, version, declared, missing, imports, ownerConfig, repair: repairCommand(root, activeCodexGitCopy(root, deps)) };
 }
 
 /**
@@ -401,7 +438,7 @@ export function main(argv, { spawn = spawnNativeSync, env = process.env, stdout 
   }
   try {
     const root = resolveTarget(values, { spawn, env });
-    let report = buildReport(root, { spawn });
+    let report = buildReport(root, { spawn, env, listedRoot: values.codex ? root : undefined });
     // A probe child that crashed, timed out or printed garbage measured
     // nothing: with every dependency present that is a system error (exit 2),
     // not "not ready", and no reason to run npm.

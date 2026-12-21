@@ -2,7 +2,7 @@
 
 v3.0.0 swaps the Bash/zx runtime for Node.js 24+ and adds native Windows support without WSL. This guide walks through the upgrade step-by-step for each supported platform (Claude Code, Codex, Cursor IDE) and each OS (macOS, Linux, Windows).
 
-Epic reference: [#124](https://github.com/Kanevry/session-orchestrator/issues/124). Full change list: [changelog/v3.2-3.11.md](changelog/v3.2-3.11.md) and [changelog/v3.12-3.24.md](changelog/v3.12-3.24.md).
+Epic reference: [#124](https://github.com/Kanevry/session-orchestrator/issues/124). Full change list: [changelog/v3.2-3.11.md](https://github.com/Kanevry/session-orchestrator/blob/main/docs/changelog/v3.2-3.11.md) and [changelog/v3.12-3.24.md](https://github.com/Kanevry/session-orchestrator/blob/main/docs/changelog/v3.12-3.24.md).
 
 ## 1. What Changes
 
@@ -16,7 +16,7 @@ Epic reference: [#124](https://github.com/Kanevry/session-orchestrator/issues/12
 | Test framework | `bats` shell harness | `vitest` |
 | Dependencies | `jq`, `bash`, `git` hard deps | Node 24+, `git`; `jq` optional |
 
-Nothing about skills, commands, or session flow changes. `/session`, `/go`, `/close`, `/discovery`, `/plan`, `/evolve`, `/bootstrap`, and 17 more (see [`docs/components.md`](./components.md#commands-24)) work the same.
+Nothing about skills, commands, or session flow changes. `/session`, `/go`, `/close`, `/discovery`, `/plan`, `/evolve`, `/bootstrap`, and 17 more work the same. See the [current command list](./components.md#slash-command-list).
 
 ## 2. Prerequisites
 
@@ -86,7 +86,7 @@ None of the following change in v3. Existing data migrates transparently.
 - **`<state-dir>/STATE.md`** — schema v1 frontmatter unchanged.
 - **Session memory** (`~/.claude/projects/<project>/memory/`) — untouched.
 - **Session Config** in `CLAUDE.md` / `AGENTS.md` / Cursor rules — same field names and defaults. New optional fields (`resource-awareness`, `resource-thresholds`, `allow-destructive-ops`, `worktree-exclude`) default to safe values.
-- **All 24 slash commands** — same arguments, same flow. See [`docs/components.md`](./components.md#commands-24) for the full list.
+- **All 24 slash commands** — same arguments, same flow. See the [current command list](./components.md#slash-command-list).
 - **Skill Markdown** — skills are still pure Markdown with YAML frontmatter; no build step.
 - **VCS integration** — `glab` / `gh` commands, label taxonomy, issue templates.
 

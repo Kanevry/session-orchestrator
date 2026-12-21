@@ -184,7 +184,7 @@ export function warn(message) {
  */
 export function requireJq() {
   if (!commandOnPath('jq')) {
-    throw new Error('jq is required but not installed. Install via: brew install jq');
+    throw new Error('jq is required but was not found on PATH. See https://jqlang.org/download/');
   }
 }
 
@@ -382,4 +382,21 @@ export function resolveInstructionFile(repoRoot, opts = {}) {
   }
   if (present.length === 0) return null;
   return { path: present[0].path, kind: present[0].kind, other: present[1]?.path ?? null };
+}
+
+/**
+ * CLI lookup after any explicit path argument. Stay anchored at the requested
+ * root, even if the command is invoked from another project. Only the CLI
+ * accepts SO_CONFIG_FILE. The MCP tool is limited to the two instruction files.
+ * @param {string} repoRoot
+ * @param {string} preferredFile - the active platform's instruction filename
+ * @returns {string | null}
+ */
+export function resolveCliConfigPath(repoRoot, preferredFile) {
+  if (process.env.SO_CONFIG_FILE) {
+    const override = path.join(repoRoot, process.env.SO_CONFIG_FILE);
+    if (existsSync(override)) return override;
+  }
+  const prefer = preferredFile === 'AGENTS.md' ? 'agents' : 'claude';
+  return resolveInstructionFile(repoRoot, { prefer })?.path ?? null;
 }

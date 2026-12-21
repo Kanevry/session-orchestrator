@@ -11,7 +11,7 @@ The removals follow a two-signal rule measured over a 90-day window — **0 tele
 fleet invocation ∧ no runtime consumer** — not a judgement call. Evidence:
 the 2026-09-06 360° audit and its per-agent raw reports (audit reports stay in the
 private GitLab repository and are not part of the public mirror). Full
-change list: [changelog/v4.md](changelog/v4.md).
+change list: [changelog/v4.md](https://github.com/Kanevry/session-orchestrator/blob/main/docs/changelog/v4.md).
 
 ## 1. What Changes
 
@@ -149,9 +149,13 @@ node scripts/cursor-install.mjs /path/to/your-project    # links NEW commands/ru
 # Restart Cursor
 ```
 
-**The installer adds new files; it never overwrites an existing one.** `linkPath()` in
-`scripts/cursor-install.mjs` skips whenever the destination already exists as a symlink or a
-file, and the `hooks.json` writer below it skips outright when one is already there. The only
+**The installer adds new files; it never overwrites an existing one.** Existing links that point
+to this installation are skipped: `linkPath()` in `scripts/cursor-install.mjs` skips whenever
+the destination already exists as a symlink or a file, and the `hooks.json` writer below it
+skips outright when one is already there. Before the first write, the installer exits 1 if
+`.cursor/` (or its `rules/`, `commands/` or `skills/` subdirectory) is a symlink, or if
+`.cursor/rules/000-session-orchestrator.mdc` is a copy, points to another installation or
+dangles. The only
 thing it removes is its own dead link: `pruneDeadLinks()` deletes a symlink that dangles into
 this checkout's `.cursor/` (printed as `PRUNE:`) and leaves a regular file, a live link and a
 link into another checkout alone (#1501). Two consequences on this upgrade: the malformed
@@ -349,11 +353,15 @@ What you get back, and what you do not:
   from the repository, not from your disk history.
 - **What does NOT roll back automatically** is anything an installer wrote into YOUR project:
   `.cursor/commands/`, `.cursor/hooks.json`, Pi settings. The two installers behave
-  differently: `cursor-install.mjs` skips any destination that already exists — a symlink or a
-  file (`linkPath()` in `scripts/cursor-install.mjs`, and the `hooks.json` writer below it) — and
-  re-creates only the ones that are MISSING, so re-running it from the 3.24.0 checkout only
-  **adds** command links missing from your project; it does not restore a link you removed
-  yourself and does not resync an existing `hooks.json`.
+  differently: `cursor-install.mjs` skips existing links to this installation and any other
+  destination that already exists — a symlink or a file (`linkPath()` in
+  `scripts/cursor-install.mjs`, and the `hooks.json` writer below it) — and re-creates only the
+  ones that are MISSING, so re-running it from the 3.24.0 checkout only **adds** command links
+  missing from your project; it does not restore a link you removed yourself and does not resync
+  an existing `hooks.json`. Before the first write, the installer exits 1 if `.cursor/` (or its
+  `rules/`, `commands/` or `skills/` subdirectory) is a symlink, or if
+  `.cursor/rules/000-session-orchestrator.mdc` is a copy, points to another installation or
+  dangles.
   `pi-install.mjs --settings-only` **does** rewrite the Pi settings file: it reads it, upserts
   this package's entry and writes it back (`scripts/pi-install.mjs` `upsertPackage` /
   `writeSettings`), so re-running it from the 3.24.0 checkout **adds** an entry for that checkout when its path is

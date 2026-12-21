@@ -57,14 +57,14 @@
 <link rel="preload" as="font" type="font/woff2" href="/fonts/space-grotesk-latin.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/source-sans-3-var.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/ibm-plex-mono-400.woff2" crossorigin>
-<link rel="stylesheet" href="/assets/site.css?v=20261214">
-<link rel="stylesheet" href="/assets/lead.css?v=20261118">
+<link rel="stylesheet" href="/assets/site.css?v=20261220-3">
+<link rel="stylesheet" href="/assets/lead.css?v=20261218">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.24.0</span></span></a>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.25.0</span></span></a>
     <nav class="nav" aria-label="Main"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide">Guide</a><a href="/lead" aria-current="page">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a></nav>
     <p class="lang"><a href="/lead" aria-current="page" lang="en">EN</a><a href="/de" lang="de" hreflang="de" title="Startseite auf Deutsch – diese Seite gibt es nur auf Englisch">DE<span class="sr"> – Startseite auf Deutsch, diese Seite gibt es nur auf Englisch</span></a></p>
     <details class="nav-menu"><summary>Menu</summary><nav class="nav" aria-label="Mobile navigation"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide">Guide</a><a href="/lead" aria-current="page">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a><a class="menu-de" href="/de" lang="de" hreflang="de">Deutsch</a></nav></details>
@@ -121,7 +121,7 @@
           <div><dt>Need you</dt><dd>The count at the top: sessions waiting on you, plus decisions and tasks in the queue.</dd></div>
           <div><dt>Sessions</dt><dd>The other view: who runs, who waits, who is ready to close.</dd></div>
           <div><dt>Queue</dt><dd>One decision at a time, with its options and the recommended one marked ★. Press its number or click it, then confirm.</dd></div>
-          <div><dt>Install</dt><dd>A Claude Code mod in the npm package of the lead. <a href="#start">Two commands, below.</a></dd></div>
+          <div><dt>Install</dt><dd>The <a href="https://www.npmjs.com/package/lead-session-orchestrator">npm package</a> includes the Claude Code mod. <a href="#start">Install the Inbox</a>.</dd></div>
         </dl>
       </div>
       <aside class="card lead-codex" id="codex" aria-labelledby="codex-title">
@@ -179,7 +179,7 @@
     <div class="wrap">
       <div class="section-heading"><div><p class="eyebrow">Limits</p><h2>What works,<br>what does not.</h2></div><p>Version 0.x. Commands and file formats may still change.</p></div>
       <div class="cards lead-pair">
-        <div class="card"><h3>Works</h3><p>GitLab, macOS, one host. Also without session-orchestrator, but then it sees less clearly when a session is busy.</p></div>
+        <div class="card"><h3>Works</h3><p>The Inbox works on its own. Coordination has been tested on one Mac with GitLab. Session Orchestrator helps the lead see which sessions are busy.</p></div>
         <div class="card"><h3>Does not work</h3><p>GitHub gates, not yet. Ledgers across hosts, planned. It never opens an interactive session on its own, by design. Pushes and merges without asking: only after you add a trusted signer. Until then each one asks you.</p></div>
       </div>
     </div>
@@ -187,36 +187,30 @@
 
   <section class="sec install-sec" id="start">
     <div class="wrap">
-      <div class="section-heading"><div><p class="eyebrow">Get started</p><h2>Install<br>from npm.</h2></div><p>Needs Node.js 24 or newer, git, and glab signed in to GitLab. Current version and changelog: <a href="https://www.npmjs.com/package/lead-session-orchestrator">npm</a>.</p></div>
-      <p class="install-guide"><b>1. The command line tool.</b> The command is called <code>lso</code>.</p>
+      <div class="section-heading"><div><p class="eyebrow">Get started</p><h2>Start with<br>the Inbox.</h2></div><p>You need Node.js 24 or newer and Claude Code 2.1.296 or newer. You can try the Inbox without GitLab or a signing key.</p></div>
+      <div class="lead-steps">
+      <article>
+      <h3>1. Install the Inbox</h3>
+      <p>Run these commands in a terminal. Setup registers the package and enables the Inbox for your user. Claude Code mods are in early access and run without a sandbox.</p>
       <div class="cmd-row"><code>npm i -g lead-session-orchestrator</code><button class="copy" type="button" data-copy="npm i -g lead-session-orchestrator">Copy</button></div>
-      <div class="cmd-row"><code>lso situation</code><button class="copy" type="button" data-copy="lso situation">Copy</button></div>
-      <div class="cmd-row"><code>lso status</code><button class="copy" type="button" data-copy="lso status">Copy</button></div>
-      <div class="cmd-row"><code>lso stop set --reason &quot;maintenance&quot;</code><button class="copy" type="button" data-copy="lso stop set --reason &quot;maintenance&quot;">Copy</button></div>
-      <p class="small"><code>situation</code>: the current picture on one screen. <code>status</code>: all Claude sessions on this host, open questions first. <code>stop set</code>: nothing new starts until you clear it.</p>
-      <p class="install-guide"><b>2. The Inbox.</b> Add the Claude Code mod from the same npm package once from a shell, then type <code>/inbox</code> in a new Claude Code session.</p>
-      <div class="cmd-row"><code>claude plugin marketplace add &quot;$(npm root -g)/lead-session-orchestrator&quot;</code><button class="copy" type="button" data-copy="claude plugin marketplace add &quot;$(npm root -g)/lead-session-orchestrator&quot;">Copy</button></div>
-      <div class="cmd-row"><code>claude plugin install owner-inbox@lead-session-orchestrator</code><button class="copy" type="button" data-copy="claude plugin install owner-inbox@lead-session-orchestrator">Copy</button></div>
+      <div class="cmd-row"><code>lso setup</code><button class="copy" type="button" data-copy="lso setup">Copy</button></div>
+      <p>Check the result in your terminal. Look for the required Inbox checks to pass. The other checks are optional at this stage.</p>
+      <div class="cmd-row"><code>lso doctor</code><button class="copy" type="button" data-copy="lso doctor">Copy</button></div>
+      <p>Open a new Claude Code tab and type this command to see your questions.</p>
       <div class="cmd-row"><code>/inbox</code><button class="copy" type="button" data-copy="/inbox">Copy</button></div>
-      <p class="small">Needs Claude Code 2.1.296 or newer. Mods are early access in Claude Code and are not sandboxed; a Claude Code release can change them. The other mods and their options are on <a href="https://www.npmjs.com/package/lead-session-orchestrator">npm</a>.</p>
-      <p class="install-guide"><b>3. The lead.</b> Copy the Claude Code skill from the same package once, then type <code>/lead</code> in a new Claude Code session.</p>
-      <div class="cmd-row"><code>mkdir -p ~/.claude/skills</code><button class="copy" type="button" data-copy="mkdir -p ~/.claude/skills">Copy</button></div>
-      <div class="cmd-row"><code>cp -R &quot;$(npm root -g)/lead-session-orchestrator/skills/lead&quot; ~/.claude/skills/lead</code><button class="copy" type="button" data-copy="cp -R &quot;$(npm root -g)/lead-session-orchestrator/skills/lead&quot; ~/.claude/skills/lead">Copy</button></div>
+      </article>
+      <article>
+      <h3>2. Add a lead tab <span>Optional</span></h3>
+      <p>When several sessions need coordinating, create a folder for the lead. Setup keeps existing files.</p>
+      <div class="cmd-row"><code>lso setup --lead-home ~/lead</code><button class="copy" type="button" data-copy="lso setup --lead-home ~/lead">Copy</button></div>
+      <p>In <code>~/lead/CLAUDE.md</code>, fill in “Your fleet” with the projects to coordinate and your load limits. Then start Claude Code in that folder.</p>
+      <div class="cmd-row"><code>cd ~/lead &amp;&amp; claude --plugin-dir &quot;$(npm root -g)/lead-session-orchestrator/mods/lead&quot;</code><button class="copy" type="button" data-copy="cd ~/lead &amp;&amp; claude --plugin-dir &quot;$(npm root -g)/lead-session-orchestrator/mods/lead&quot;">Copy</button></div>
+      <p>In that tab, type the command below. Only one lead can be active at a time.</p>
       <div class="cmd-row"><code>/lead</code><button class="copy" type="button" data-copy="/lead">Copy</button></div>
-      <p class="small">That session takes the lease, so it is the only lead on this computer. Before the first run, write down which repositories it leads and your load limits for headless runs.</p>
-      <p class="small">Package notes: <code>skills/README.md</code> describes this setup; the skill names commands, not your setup. Headless runs also need the settings in <code>docs/configuration.md</code>.</p>
-      <p class="install-guide"><b>4. Your sessions.</b> Start sessions that run session-orchestrator after the lead takes the lease so they check in by themselves.</p>
-      <pre class="code">Check-in folder: ~/.config/navigator
-Created by the lead when it takes the lease
-Sessions write here; no extra setup
-Already running sessions do not check in</pre>
-      <p class="install-guide"><b>5. Rules, when you want them.</b> Add a signed authority file for each repository and a trusted signer to allow some actions without asking.</p>
-      <pre class="code">Authority files: one per repository, in a git repository of yours
-Commit with your SSH signature; add your key as a trusted signer
-Config file: ~/.config/navigator/estate.yaml
-Set authority.dir to the folder holding your authority files
-Package instructions: docs/configuration.md</pre>
-      <p class="small">Until you add a trusted signer, every push, merge and other action in the authority file asks you.</p>
+      <p>Start new Session Orchestrator sessions after the lead starts. They check in automatically. Sessions already open keep working on their own.</p>
+      </article>
+      </div>
+      <p class="lead-next"><b>Ready to coordinate GitLab projects?</b> Follow the <a href="https://unpkg.com/lead-session-orchestrator@0.6.0/docs/configuration.md">configuration guide</a> for Git, the GitLab CLI and signed rules. Installing the Inbox grants no approval to push or merge.</p>
     </div>
   </section>
 

@@ -82,6 +82,7 @@ Runs the preflight first, then publishes through **route B**, trusted publishing
 
 The registry check and the live-site poll are mechanized inside `--publish`. It reports either **Release complete** or **Post-publish reconciliation required**; the latter still means npm accepted the package. What remains for a human:
 
+- Optionally run `node scripts/release.mjs --verify-docs-mcp --target X.Y.Z --json` with the version npm accepted. The public documentation MCP has its own build. This command reads `/healthz` and requests `tools/list` without calling a tool. Exit 0 requires the exact corpus version and tool inventory. Exit 1 means a mismatch or incomplete evidence, exit 2 means invalid usage. If the corpus is stale, follow the [documentation server runbook](./openai-remote-mcp.md#deploy) under the existing deployment approval and repeat the check. Never republish npm to repair the documentation server.
 - `npm view session-orchestrator` — spot-check that `description`, `keywords`, `homepage` rendered as intended.
 - Check [pi.dev/packages](https://pi.dev/packages) for the listing. Gallery indexing runs on the Pi team's cadence — **not** instantaneous; a missing listing is not a failure until the next sync has passed.
 - From a scratch directory, smoke-test the real install path: `pi install npm:session-orchestrator`.

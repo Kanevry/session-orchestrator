@@ -24,6 +24,7 @@ import {
   assertReplaceableZip,
   assertSafeOutDir,
   buildPackage,
+  collectPackageFiles,
   claudeNameProblem,
   claudeRepoProblem,
   displayNameProblem,
@@ -38,17 +39,18 @@ const CLAUDE_OUT_DIR = join('.orchestrator', 'tmp', 'claude-edition');
 // package targets list stays the one package.mjs validates against.
 const ALL_TARGETS = [...TARGETS, 'agy-workflow'];
 
-const HELP = `Usage: node scripts/export-openai-skills.mjs [--target openai|claude|claude-full|agent-plugin|agy-workflow] [--census [--bundle-probe [<dir>]]] [--name <name>] [--repo <owner>/<name>] [--display-name <text>] [--with-mcp] [--out <dir>] [--zip] [--check [<path>]] [--json]
+const HELP = `Usage: node scripts/export-openai-skills.mjs [--target openai|claude|claude-full|agent-plugin|agy-workflow] [--census [--bundle-probe [<dir>]]] [--name <name>] [--repo <owner>/<name>] [--display-name <text>] [--with-mcp] [--out <dir>] [--zip] [--check [<path>] [--match-source]] [--json]
 
 Builds the skills-only package for the OpenAI plugin directory (ChatGPT, Codex):
 one plugin root "${PLUGIN_NAME}/" with an Agent Plugins 1.0.0 plugin.json and the
 allowlisted skills (scripts/lib/openai-skills/allowlist.json). No hooks, no MCP
 configuration, no scripts.
 
-With --with-mcp the package also carries a root mcp.json that names the remote,
-read-only documentation server (server/mcp/), the review test cases and the
-release notes; upload it through "With MCP"
-(docs/distribution/openai-remote-mcp.md). A check needs the same flag.
+With --with-mcp, plugin.json and mcp.json use Agent Plugins 1.1.0. The package
+declares the read-only documentation server (server/mcp/) with OpenAI auth
+type "none" and includes review cases and release notes. Use the same flag
+for --check. These commands do not upload, submit or publish the package.
+See docs/distribution/openai-remote-mcp.md.
 
 With --target claude it builds the Claude directory edition instead: a Claude
 Code plugin root "<name>/" with .claude-plugin/plugin.json, a root .mcp.json that
@@ -104,6 +106,8 @@ Options:
                    without --zip a stale zip of an earlier export is removed
   --check [path]   Validate a build directory or .zip instead of building
                    (default: <out>/${PLUGIN_NAME}); lists every violation
+  --match-source   With --check for OpenAI, also require the same files and
+                   contents as a fresh export from this source tree
   --json           Machine-readable output on stdout
   -h, --help       Show this help
 
@@ -136,6 +140,7 @@ export async function main(argv, { repoRoot = DEFAULT_REPO_ROOT } = {}) {
         repo: { type: 'string' },
         'display-name': { type: 'string' },
         check: { type: 'boolean', default: false },
+        'match-source': { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
       },
@@ -159,6 +164,14 @@ export async function main(argv, { repoRoot = DEFAULT_REPO_ROOT } = {}) {
   }
   if (positionals.length > (values.check ? 1 : 0)) {
     process.stderr.write(`export-openai-skills: unexpected argument(s): ${positionals.join(' ')}\n`);
+    return 1;
+  }
+  if (values['match-source'] && (!values.check || target !== 'openai')) {
+    process.stderr.write('export-openai-skills: --match-source requires --check and the openai target\n');
+    return 1;
+  }
+  if (values['match-source'] && positionals[0] === '') {
+    process.stderr.write('export-openai-skills: empty --check path (omit the path to check the default directory)\n');
     return 1;
   }
   if (values.check && values.zip) {
@@ -249,6 +262,9 @@ export async function main(argv, { repoRoot = DEFAULT_REPO_ROOT } = {}) {
       const { buildClaudeFull } = await import('./lib/openai-skills/claude-full.mjs');
       const outDir = values.out === undefined ? resolve(repoRoot, '.orchestrator/tmp/claude-full') : resolve(values.out);
       const result = await buildClaudeFull(repoRoot, outDir, { smoke: values.smoke, repo: values.repo });
+      if (result.files_over_limit > 0) {
+        process.stderr.write(`claude-full: ${result.total_files} files exceed the ${result.max_files}-file limit by ${result.files_over_limit}.\n`);
+      }
       process.stdout.write(values.json ? JSON.stringify(result, null, 2) + '\n' :
         `${result.ok ? 'ok' : 'violations'}: ${outDir} (${result.total_files} files)\n`);
       return result.ok ? 0 : 1;
@@ -281,7 +297,8 @@ export async function main(argv, { repoRoot = DEFAULT_REPO_ROOT } = {}) {
         process.stderr.write(`export-openai-skills: nothing to check at ${checkPath}\n`);
         return 1;
       }
-      const violations = await validatePackage(checkPath, opts);
+      const expectedFiles = values['match-source'] ? collectPackageFiles({ repoRoot, ...opts }) : undefined;
+      const violations = await validatePackage(checkPath, { ...opts, expectedFiles });
       if (values.json) {
         process.stdout.write(`${JSON.stringify({ ok: violations.length === 0, target: checkPath, violations }, null, 2)}\n`);
       } else if (violations.length === 0) {

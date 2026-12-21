@@ -61,6 +61,12 @@ rsync -avz server/ingest/docker-compose.yml \
   <SSH_USER>@<SERVICE_HOST>:/opt/services/telemetry-ingest/server/ingest/docker-compose.yml
 ```
 
+The Dockerfile pins a multi-platform Node Alpine index. When updating it,
+verify `NODE_VERSION` in the Linux amd64 and arm64 image configs against the
+[Node.js security releases](https://nodejs.org/en/blog/vulnerability/).
+Record the checked tag and index digest in the Dockerfile and in
+`tests/lib/security-delta/floating-tags.test.mjs`. A rebuild alone keeps the pin.
+
 Build the image:
 
 ```sh
@@ -88,15 +94,17 @@ ssh <SSH_USER>@<SERVICE_HOST> \
    BIND_ADDR=<SERVICE_HOST_PRIVATE_IP> PORT=3300 docker compose up -d"
 ```
 
-**Verify — container healthy:**
+**Verify container health and the running Node version**
 
 ```sh
 ssh <SSH_USER>@<SERVICE_HOST> \
-  "docker inspect --format '{{.State.Health.Status}}' telemetry-ingest"
+  "docker inspect --format '{{.State.Health.Status}}' telemetry-ingest && \
+   docker exec telemetry-ingest node -v"
 ```
 
 Expected: `healthy` (allow up to the Dockerfile's `start-period=5s` +
-one `interval=30s` cycle before it settles).
+one `interval=30s` cycle before it settles). The second line must match
+the exact version in the Dockerfile tag, prefixed with `v`.
 
 **Verify — reachable from the edge, NOT from your laptop:**
 
@@ -323,6 +331,10 @@ with HTTP `200`. On a freshly started container `counters` is `{}` and
 `accepted_records` is `0` — an empty object here is correct, not a failure.
 Note the values; the final step of this section compares against them.
 
+Before sending the first POST, run the read-only SQLite check below and note
+the count for the synthetic `anon_id` as `before`. Run one smoke test at a
+time so another operator using the same fixture cannot affect the count.
+
 **Valid record (usage-ping v1 — field list per `docs/telemetry.md`):**
 
 ```sh
@@ -372,20 +384,20 @@ curl -s -o /dev/null -w "%{http_code}" \
 
 Expected: `413`.
 
-**SQLite row landed (on `<SERVICE_HOST>`, confirms the valid-record POST
-above was actually persisted):**
+**Count the synthetic probe on `<SERVICE_HOST>` before and after the POSTs**
 
 ```sh
 ssh <SSH_USER>@<SERVICE_HOST> \
   "docker exec telemetry-ingest node -e \
     \"const {DatabaseSync} = require('node:sqlite'); \
       const db = new DatabaseSync('/data/records.db', {readOnly: true}); \
-      console.log(db.prepare('SELECT COUNT(*) AS n FROM records').get());\""
+      console.log(db.prepare('SELECT COUNT(*) AS n FROM records WHERE anon_id = ?') \
+        .get('4c9c9c1a-7e3b-4c1a-9c3b-1a7e3b4c1a9c').n);\""
 ```
 
-Expected: `{ n: <N> }` with `N >= 1`.
+The second number must equal `before + 1`.
 
-**Counters recorded all four probes (the end-to-end proof that a rejection is
+**Counters recorded the POST probes (the end-to-end proof that a rejection is
 now visible):**
 
 ```sh
@@ -484,6 +496,7 @@ ssh <SSH_USER>@<SERVICE_HOST> \
        docker compose up -d --force-recreate"
   ```
 
+  Repeat the Node version check in [§2](#2-start-the-container).
   Verify with the health + SQLite-row + counter checks in
   [§6](#6-live-smoke-test) after every update. A `/healthz` body without a
   `counters` key means the rebuild did not take.

@@ -35,7 +35,7 @@ fi
 Defer entirely to `skills/bootstrap/public-fallback.md` — "Public Path — Fast Tier" section. That file is the single source of truth for Public-path instruction-file generation (claude init path for Claude Code, its `CLAUDE.md` output renamed to `AGENTS.md`; `_minimal` template synthesis for Codex/Cursor; Session Config injection). Do not duplicate its logic here.
 
 **`claude init` overwrite guard:** `public-fallback.md` Fast Tier runs `claude init` only when
-neither `AGENTS.md` nor a legacy `CLAUDE.md` exists (`[[ ! -s "$REPO_ROOT/AGENTS.md" && ! -s "$REPO_ROOT/CLAUDE.md" ]]`). This prevents
+neither `AGENTS.md` nor a legacy `CLAUDE.md` exists (including empty files and links). This prevents
 overwriting project-specific customisations on re-runs (issue #108).
 
 After `public-fallback.md` completes AGENTS.md generation, continue to Step 2b to verify the Session Config block.
@@ -52,22 +52,25 @@ minimal Fast instruction-file generation and report `source: plugin-template`.
 **Step 2b: Verify Session Config block.** After writing or updating AGENTS.md, check for the sentinel string `## Session Config`:
 
 ```bash
-if grep -q "^## Session Config" AGENTS.md; then
+# A new tool call may have lost the directory selected in Step 1.
+[[ -n "${REPO_ROOT:-}" ]] && CDPATH= cd -P -- "$REPO_ROOT" || exit 2
+REPO_ROOT="$PWD"
+[[ ! -L AGENTS.md && ( ! -e AGENTS.md || ( -f AGENTS.md && -r AGENTS.md ) ) ]] || exit 2
+if [[ -f AGENTS.md ]] && grep -qx -e '## Session Config' -e $'## Session Config\r' AGENTS.md; then
   echo "Session Config block confirmed."
 else
-  # Sentinel absent — claude init did NOT populate the file (or wrote minimal content).
-  # Fall back to plugin-template generation: append canonical Hard Rules block
-  # BEFORE the Session Config block (pattern: the templates/_shared/... cp steps
-  # in Step 3a below).
-  # Accept both titles: "## Hard Rules" (current) and "## Harte Regeln" (pre-#2246
-  # German title, still present in existing consumer repos) — no duplicate on re-bootstrap.
-  if ! grep -qE "^## (Hard Rules|Harte Regeln)" AGENTS.md 2>/dev/null; then
-    cat "${CLAUDE_PLUGIN_ROOT}/templates/_shared/harte-regeln.md" >> AGENTS.md
-  fi
-  # Fall back to plugin-template generation: append canonical Session Config block
-  # (issue #182: 7 mandatory fields enforced by scripts/lib/config-schema.mjs).
-  cat >> AGENTS.md <<'EOF'
-
+  # The existing German title also marks an installed rules block.
+  _add_rules=yes
+  if grep -qE "^## (Hard Rules|Harte Regeln)" AGENTS.md 2>/dev/null; then _add_rules=no; fi
+  node --input-type=module - "${CLAUDE_PLUGIN_ROOT}" "$_add_rules" "${PATH_TYPE:-public}" "${CONFIRMED_ARCHETYPE:-}" <<'NODE' || exit 2
+import { pathToFileURL } from 'node:url';
+const [, , plugin, rules, pathType, archetype] = process.argv;
+const { appendBootstrapInstructions, baselineGateLines } = await import(pathToFileURL(plugin + '/scripts/lib/baseline-archetypes.mjs').href);
+try {
+  const commands = pathType === 'private' && archetype
+    ? baselineGateLines(JSON.parse(process.env.BOOTSTRAP_CONTRACT), archetype)
+    : ['test-command: <detect per package-manager>', 'typecheck-command: <detect>', 'lint-command: <detect>'];
+  const config = `
 ## Session Config
 
 project-name: <PROJECT_NAME>
@@ -76,16 +79,22 @@ persistence: true
 enforcement: warn   # strict | warn | off
 waves: 5
 agents-per-wave: 6
-test-command: <detect per package-manager>
-typecheck-command: <detect>
-lint-command: <detect>
+${commands.join('\n')}
 recent-commits: 20
 stale-branch-days: 7
 skill-evolution:
   autonomy: off            # off | advisory | autonomous-gated — opt-in self-evolution (default off)
-EOF
+`;
+  appendBootstrapInstructions(process.cwd(), { rules: rules === 'yes', config });
+} catch {
+  console.error('Check the instruction file and refresh any private bootstrap selection.');
+  process.exitCode = 2;
+}
+NODE
 fi
 ```
+
+Private Standard and Deep use the exported `BOOTSTRAP_CONTRACT` from Select. Step 6.5 reads the catalog again for a new policy. If the source changes, compare the policy and Session Config before running gates. Preserve owner edits.
 
 If `## Session Config` is present, confirm the 7 mandatory fields (per issue #182, enforced by `scripts/lib/config-schema.mjs`) plus `project-name` and `vcs` are present. Mandatory: `test-command`, `typecheck-command`, `lint-command`, `agents-per-wave`, `waves`, `persistence`, `enforcement`. If any are missing, append them.
 

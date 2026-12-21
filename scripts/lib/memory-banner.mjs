@@ -26,7 +26,9 @@ import path from 'node:path';
 import { resolveMemoryDir } from './memory-paths.mjs';
 import { readDreamSignals } from './auto-dream.mjs';
 import { readPeerCards } from './peer-cards/reader.mjs';
-import { surfaceTopN, decayOptsFromConfig } from './learnings/surface.mjs';
+import { readLearningSurface } from './learnings/io.mjs';
+import { projectIntelligence } from './learnings/select.mjs';
+import { decayOptsFromConfig } from './learnings/surface.mjs';
 import { countSessionsInJsonl } from './sessions-canonical.mjs';
 import { resolveEventsLedgerRoot } from './platform.mjs';
 import { resolveLedgerPath } from './ledger-path.mjs';
@@ -327,7 +329,7 @@ async function countMemoryFiles(dir) {
  * @param {Date}   [args.now] — injectable clock for tests
  * @param {{enabled?: boolean, 'half-life-days'?: number, 'floor-factor'?: number}} [args.evolveDecay]
  *   — the kebab-case `evolve.decay` Session Config block (#670). Bridged to the
- *   camelCase `surfaceTopN` `opts.decay` shape via `decayOptsFromConfig`. Absent
+ *   camelCase ranking options via `decayOptsFromConfig`. Absent
  *   → DECAY_DEFAULTS apply (conservative 90-day half-life, enabled).
  * @returns {Promise<{
  *   topLearnings: Array<{subject:string, confidence:number, type:string}>,
@@ -346,40 +348,33 @@ export async function readBannerInputs({ repoRoot, memoryDir, learningsPath, now
   const memDir = typeof memoryDir === 'string' && memoryDir.length > 0
     ? memoryDir
     : resolveMemoryDir(repoRoot);
-  const learningsFile = typeof learningsPath === 'string' && learningsPath.length > 0
+  const override = typeof learningsPath === 'string' && learningsPath.length > 0;
+  const learningsFile = override
     ? learningsPath
     : resolveLedgerPath('.orchestrator/metrics/learnings.jsonl', repoRoot);
+  // Only the canonical ledger can redirect a worktree to its main checkout.
+  const root = override ? repoRoot : path.resolve(path.dirname(learningsFile), '../..');
   const clock = now instanceof Date ? now : new Date();
 
   // --- Top learnings ---------------------------------------------------------
   let topLearnings = [];
+  let noLearnings = false;
   try {
-    const surfaced = await surfaceTopN(learningsFile, 5, {
-      now: clock,
-      // Thread the documented decay knobs (#670) — without this, decay-enabled /
-      // decay-half-life-days are parsed but never applied to the banner ranking.
-      decay: decayOptsFromConfig(evolveDecay),
-    });
-    if (Array.isArray(surfaced)) {
-      topLearnings = surfaced
-        .filter((e) => e && typeof e === 'object')
-        .map((e) => ({
-          // Fallback to `id` (kebab-case slug, always present) when subject is missing
-          // or empty — prevents empty `•  (0.9, type)` lines in the banner.
-          // Source: deep-2026-05-23-deep-3 Q4 session-reviewer LOW finding (15 historical
-          // learnings entries have subject:null and would have rendered blank).
-          subject:
-            typeof e.subject === 'string' && e.subject.length > 0
-              ? e.subject
-              : typeof e.id === 'string'
-                ? e.id
-                : '',
-          confidence: typeof e.confidence === 'number' ? e.confidence : 0,
-          type: typeof e.type === 'string' ? e.type : 'unknown',
-        }));
+    // Use Phase 6.6's project boundary and private-ID filter. The banner
+    // keeps its own top five and recency weighting (#670).
+    const snapshot = await readLearningSurface(learningsFile, root);
+    if (!snapshot) {
+      noLearnings = true;
+    } else {
+      const decay = decayOptsFromConfig(evolveDecay) ?? {};
+      const { learnings, health } = projectIntelligence(snapshot, 5, clock.getTime(), decay);
+      noLearnings = !health.active && !health.malformed && !health.inboxUnavailable;
+      topLearnings = learnings.map(({ subject, insight, confidence, type }) => ({
+        subject: subject || insight, confidence, type: type || 'unknown',
+      }));
     }
   } catch {
-    topLearnings = [];
+    // Unreadable history cannot establish an empty first session.
   }
 
   // --- Stats -----------------------------------------------------------------
@@ -436,7 +431,7 @@ export async function readBannerInputs({ repoRoot, memoryDir, learningsPath, now
     peerExcerpts = { user: null, agent: null };
   }
 
-  const fresh = topLearnings.length === 0 && (stats?.sessionsEver ?? 0) === 0;
+  const fresh = noLearnings && (stats?.sessionsEver ?? 0) === 0;
 
   return { topLearnings, stats, peerExcerpts, fresh };
 }
@@ -485,7 +480,7 @@ export async function renderMemoryBanner(opts = {}) {
     memoryDir,
     now,
     // `config['evolve.decay']` is the kebab-case block from _parseEvolveDecay;
-    // readBannerInputs bridges it to surfaceTopN's camelCase opts.decay (#670).
+    // readBannerInputs bridges it to the ranking options (#670).
     evolveDecay: config && config['evolve.decay'],
   });
   return _formatBanner(inputs);

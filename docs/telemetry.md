@@ -13,11 +13,9 @@ it is the locked v1 schema and consent precedence this plugin implements.
   answer is saved locally and never asked again (until you reset it).
 - **Trivial to turn off**, at any time, with an environment variable or a
   one-line CLI command — no restart, no config-file archaeology.
-- **No CI/headless sends, ever.** Non-interactive sessions never prompt and
-  never send, regardless of prior consent state.
-  Usage pings are sent only from interactive Claude Code sessions. Sessions
-  under Codex, Cursor and pi do not send because no reliable marker for an
-  interactive run has been measured for them yet.
+- **Usage pings are for interactive Claude Code sessions only.** The built-in
+  Codex, Cursor and pi hooks suppress both the consent prompt and sending.
+  The client uses the environment checks below to identify unattended runs.
 - **Fully open source.** The client code and the ingest-server code both
   live in this repository — nothing is a black box.
 - **Not the same thing as the local metrics used in marketing claims.** See
@@ -129,13 +127,20 @@ Precedence, highest wins:
    telemetry unconditionally. This is the industry-standard signal and
    overrides everything else, including a fleet force-enable.
 2. **`SO_TELEMETRY_DISABLED=1`** — explicit per-shell disable.
-3. **Non-interactive sessions never send**, even with `SO_TELEMETRY=1`, fleet
-   mode or saved consent. CI markers (`CI`, `GITHUB_ACTIONS`, `GITLAB_CI`,
-   `CONTINUOUS_INTEGRATION`) and SDK entrypoints (such as `sdk-cli` under
-   `claude -p`) suppress both the consent prompt and sending. Sending also
-   requires a non-empty `CLAUDE_CODE_ENTRYPOINT` and is blocked by any Codex,
-   Cursor or pi harness marker, even if the entrypoint was inherited from
-   Claude Code.
+3. **Runtime checks apply even with consent.** The client skips the
+   prompt and sending if any of these conditions apply.
+   - `CI` has a non-blank value other than `0` or `false`, or any of
+     `GITHUB_ACTIONS`, `GITLAB_CI` and `CONTINUOUS_INTEGRATION` is non-blank.
+   - `CLAUDE_CODE_ENTRYPOINT` is missing, blank or starts with `sdk`
+     (such as `sdk-cli` under `claude -p`).
+   - `SO_PLATFORM` is `codex`, `cursor` or `pi`.
+   - Any of `CODEX_PLUGIN_ROOT`, `CODEX_THREAD_ID`, `CODEX_PROJECT_DIR`,
+     `CURSOR_PLUGIN_ROOT`, `CURSOR_RULES_DIR`, `CURSOR_PROJECT_DIR`,
+     `PI_PLUGIN_ROOT` and `PI_PROJECT_DIR` is non-blank.
+
+   Even in Claude Code, a project path inherited from another client can
+   suppress the prompt and sending. A launcher that strips all client
+   markers but keeps a Claude Code entrypoint can hide the actual client.
 4. **`SO_TELEMETRY=1`** — explicit per-shell force-enable (used for fleet
    testing without touching the consent file).
 5. **`owner.yaml` `telemetry.enabled`** — host-local fleet-mode opt-in (see
@@ -143,14 +148,12 @@ Precedence, highest wins:
 6. **Saved consent** — `~/.config/session-orchestrator/telemetry.json`,
    written the first time you answer the consent prompt. Never inside any
    repository, never committed.
-7. **First-run prompt** — shown at most once, **interactively only**. A
-   headless or CI invocation never shows this prompt and never sends
-   telemetry, regardless of any saved state.
+7. **First-run prompt** — shown at most once, when the runtime checks
+   pass and no decision is on record.
 
-The prompt is triggered **mechanically**: `hooks/on-session-start.mjs` calls
-`resolveConsent()` on every session start and, only when no decision is on
-record, the session is interactive and it is a session that may send (an
-interactive Claude Code session, see point 3 above), injects a one-line instruction into the session
+On each session start, `hooks/on-session-start.mjs` checks the runtime
+and calls `resolveConsent()` for eligible sessions. If a prompt is due,
+the hook adds a one-line instruction to the session
 via `hookSpecificOutput.additionalContext` — riding the same single stdout
 envelope as the host banner. The skill phase that describes the question
 (`skills/session-start/SKILL.md` § Phase 6.8) is the wording, not the trigger.
@@ -162,13 +165,16 @@ If the consent file is corrupt or unreadable, the client fails **closed**:
 telemetry state degrades to "no consent" (nothing sent) rather than
 guessing, with a one-line stderr hint pointing at the CLI below.
 
-**CLI:**
+**CLI**
+
+In `status --json`, `send` reports consent. `blocked_in_this_shell` shows
+whether a runtime check in step 3 prevents this process from sending.
 
 ```bash
 node scripts/telemetry.mjs status    # show current consent + kill-switch state
 node scripts/telemetry.mjs enable    # opt in
 node scripts/telemetry.mjs disable   # opt out
-node scripts/telemetry.mjs show      # print the last built payload, don't send
+node scripts/telemetry.mjs show      # build a fresh local preview without sending
 ```
 
 **Debug flag:** set `SO_TELEMETRY_DEBUG=1` to print the exact payload that
@@ -198,22 +204,13 @@ doesn't fit the schema (unknown `record_kind`, oversized body, or a schema
 violation). There is no third-party analytics vendor in this path — no
 Segment, no Mixpanel, no Google Analytics.
 
-The send is fire-and-forget with a short timeout; if the endpoint is
-unreachable, the batch queues locally (bounded size, oldest entries dropped
-first) and retries later. Telemetry never blocks or slows down a session
-beyond that short timeout budget.
+[When a ping is sent](#when-a-ping-is-sent) explains retries and queue limits.
+The timeout covers the HTTP request. Preparing the ping and updating local
+files take additional time.
 
-**When a send is attempted.** `hooks/on-session-end.mjs` calls `flush()` at the
-end of every session teardown — including sessions that never run `/close`. The
-`skills/session-end/SKILL.md` § Phase 3.45 description documents the behaviour;
-the hook is what fires it. Each attempt writes one
-`orchestrator.telemetry.flush` breadcrumb (`{outcome, reason}` only — no
-payload, no `anon_id`) to the repo's local `events.jsonl`, so the send rate is
-measurable rather than assumed. A second, `Skill`-triggered daily fallback
-sends when more than 24h have passed since the last successful flush AND either
-the offline queue is non-empty or a session has completed since — the latter
-clause is what lets the fallback originate a ping instead of only retrying a
-failed one (#1138).
+At teardown, `hooks/on-session-end.mjs` tries to log the
+`orchestrator.telemetry.flush` outcome, reason and reason class in the
+local `events.jsonl`. This diagnostic excludes the payload and `anon_id`.
 
 ## The other thing that leaves the host: the update check
 
@@ -268,34 +265,57 @@ record then also omits `plugin_version_latest`):
 
 ## When a ping is sent
 
-Two triggers, deliberately independent of each other:
+Each attempt uses the same consent and sandbox checks.
 
-1. **SessionEnd** (`hooks/on-session-end.mjs`) — the mechanical close-time
-   flush.
-2. **SessionStart** (`backfillOnSessionStart` in
-   `scripts/backfill-abandoned-sessions.mjs`) — drains whatever the PREVIOUS
-   session left queued. Since 4.0.0 every queued record is re-projected and
-   `session_profile`-whitelisted at the transport boundary before it is sent,
-   and a batch the server rejects with HTTP 400/422 is EVICTED (breadcrumb
-   `reason: rejected-evicted`) instead of being re-queued forever — a poison
-   record can no longer block every later flush.
+1. **SessionEnd** requests a flush at teardown when persistence is enabled,
+   even if the session never ran `/close`.
+2. **SessionStart** requests a flush after startup backfill runs, even
+   with an empty queue. Startup can skip backfill if disabled or short of
+   time. The POST timeout is 1.5 seconds. Startup continues on failure.
+3. The **daily fallback** runs on a `Skill` event if no flush has succeeded
+   in the last 24 hours and either the queue is nonempty or a session has
+   completed since the last success (#1138).
 
-Trigger 2 exists because trigger 1 fires only on a REGULAR close, and most
-sessions do not have one: measured 2026-09-06 over 90 fleet days, **429 clean
-closes against 2.016 distinct `session.started` ids = 21,3 %**. Roughly four
-sessions in five never reached the only code path that sends. SessionStart is
-the trigger that survives whatever killed the previous session — the same
-argument the abandoned-session backfill already makes for the ledger.
+The startup retry covers sessions that end abruptly. A 90-day fleet
+measurement on 2026-09-06 recorded 429 clean closes for 2,016 distinct
+start IDs (21.3%).
 
-The start-time flush is bounded (1,5 s POST budget), lazily imported, gated by
-the same consent check, and swallows every error: it can never delay or break a
-session start. A timeout is lossless — the batch lands in the offline queue.
+Before each send, the client checks queued fields and `session_profile`
+again. The running installation supplies the skill and command lists
+for both new and queued pings. A name missing from its original list
+becomes `other`, even if the name now appears in the other list. The
+client omits unverifiable name fields from unknown record types and
+schema versions.
 
-A ping no longer depends on `sessions.jsonl`. When the ledger has no matching
-record, `session_type` and `duration_bucket` are reconstructed from
-`events.jsonl` and the ping is stamped `session_record: "derived"`; when neither
-source has a type, it is `session_type: "unknown"` with `session_record:
-"absent"` — never a measured-looking `other`.
+Older Claude Full builds could record
+`plugin_version: "unknown"` because they shipped without `package.json`. Claude Full
+reads the version from its own plugin manifest. Older clients also accepted
+unchecked version strings. Queued v1 usage pings must pass the same version
+check as new pings, including the 32-character limit. The client skips
+pings with invalid versions and keeps the original versions of the others.
+
+If the current plugin version is unavailable, the client skips the send
+and leaves the queue intact. The local preview can still show `unknown`.
+Other invalid records can cause a batch rejection. On HTTP 400
+or 422, the client reports `rejected-evicted` and clears the queue,
+including valid entries. On success it also clears the queue. After a
+transport failure it tries to append the new ping to the existing queue.
+The queue holds up to 50 entries and 256 KiB, dropping the oldest first.
+
+At **SessionEnd**, the hook identifies the ending session. If its ID is
+missing or invalid, an environment ID must match local session, event or
+skill records. Matching events can supply session details when the session
+record is missing (`session_record: "derived"`).
+
+**SessionStart** and the **daily fallback** select the latest completed
+session in `sessions.jsonl`. If there is no completed record, or SessionEnd
+cannot identify a session, the new ping reports `session_record: "absent"`,
+`session_type: "unknown"` and empty skill and command lists. Queued
+records remain subject to the same consent and filtering rules.
+
+`show` builds an offline preview from current local data. It can select the
+latest session when the environment has no local match, so the preview can
+differ from a hook's ping.
 
 ### Sandbox guard
 

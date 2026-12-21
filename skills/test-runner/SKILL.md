@@ -8,7 +8,7 @@ model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-sonnet-4-6
 description: >
   Use this skill when orchestrating agentic end-to-end tests. Resolves target + profile, dispatches
-  the right driver(s) (playwright for web today, peekaboo for macOS (issue #381)), invokes the ux-evaluator agent (opus, read-only) against
+  the right driver(s) (playwright for web, peekaboo for macOS), invokes the ux-evaluator agent (opus, read-only) against
   driver artifacts, reconciles findings with the open issue tracker via
   scripts/lib/test-runner/issue-reconcile.mjs, and writes report.md +
   JSONL roll-up. Wraps upstream tools (no forks). Hard-gates Playwright MCP
@@ -49,12 +49,14 @@ Resolution order (first match wins):
 1. **CLI argument** `--target <name> --profile <name>` (explicit, highest priority)
 2. **Policy file lookup** — `.orchestrator/policy/test-profiles.json` by target name (if present)
 3. **Convention-based detection** (marker files):
-   - `playwright.config.{ts,js,mjs,cjs,mts}` present → target type `web`, dispatch `playwright-driver`
-   - `Package.swift` present → target type `mac`, dispatch `peekaboo-driver` (see `skills/peekaboo-driver/SKILL.md`)
+   - `playwright.config.{ts,js,mjs,cjs,mts}` present → target type `web`, select `playwright-driver`
+   - `Package.swift` present → target type `mac`, select `peekaboo-driver` (see `skills/peekaboo-driver/SKILL.md`)
 4. **Fallback** → emit error and halt:
    ```
    Error: Cannot resolve target — provide --target or add .orchestrator/policy/test-profiles.json
    ```
+
+**For `dry_run=true` (`--dry-run`), print the planned target, profile, driver and scope, then stop here.** Do not create a run ID, contact the target or tracker, dispatch drivers or agents, or write test artifacts.
 
 ### Rubric and Target Label
 
@@ -139,11 +141,10 @@ Log: `playwright-driver exited [code] — [N] test files captured under ${RUN_DI
 
 **Permission probe:** The driver runs its own Phase 2 permission probe via `peekaboo permissions status --json`. If required permissions (Screen Recording, Accessibility) are not granted, the driver surfaces an AUQ and exits 2 on failure. The orchestrator treats exit 2 as a driver-framework error, not a test failure.
 
-**Invocation:**
+**Invocation:** `skills/peekaboo-driver/SKILL.md` is a skill, not a script — never run it with `bash` (its YAML frontmatter is not shell). Read it and run its phases' Bash blocks with these inputs set; there are no positional arguments:
 
 ```bash
-# All inputs via environment variables — no positional arguments
-RUN_DIR="${RUN_DIR}" TARGET="${TARGET}" PROFILE="${PROFILE}" bash skills/peekaboo-driver/SKILL.md
+export RUN_DIR="${RUN_DIR}" TARGET="${TARGET}" PROFILE="${PROFILE}"
 ```
 
 Any bash-driver shim or report helper you write for this dispatch is subject to `.claude/rules/bash-harness-pitfalls.md` (`grep -c` double-print, stdout-capture pollution, file-based aggregate verdicts, `perl -pi` script-surgery corruption).
@@ -173,26 +174,30 @@ Log: `peekaboo-driver exited [code] — [N] scenarios captured under ${RUN_DIR}`
 
 ## Phase 3: UX Evaluator Dispatch
 
-Invoke the `ux-evaluator` agent (`agents/ux-evaluator.md`) via the Agent tool. The agent reads driver artifacts under `${RUN_DIR}/` and applies `${RUBRIC}` from Phase 1 § Rubric and Target Label. Under rubric-v2 (the default) that is six human checks per page at 1440 and 390 px first, then the four v1 mechanical checks. The agent writes `findings.jsonl` directly to `${RUN_DIR}/findings.jsonl` — the coordinator does NOT need to forward findings through prompt context. `rubric-v1.md` applies to a profile that pins it (the mac profiles do) and to re-reading runs stamped `"v1"` — the same rule as rubric-v2 § Which rubric applies when and `agents/ux-evaluator.md` § Which rubric (#1961).
+Use `skills/_shared/platform-tools.md` § Agent Dispatch Pattern for `ux-evaluator`. On Claude Code resolve `pluginManifest` and check the role before dispatch. If unavailable, report an incomplete evaluation and skip Phase 4.
+
+The evaluator (`agents/ux-evaluator.md`) reads `${RUN_DIR}/` and applies `${RUBRIC}` from Phase 1. Default v2 runs six human checks per page at 1440 and 390 px before four mechanical checks. Use `rubric-v1.md` for pinned profiles (including mac) and runs stamped "v1" (#1961). The evaluator writes `${RUN_DIR}/findings.jsonl` directly.
 
 Pass the expected route inventory (including pages with capture gaps) in the evaluator prompt; `checkReportComplete({ pages, coverage, judged })` must receive routes such as `/start` matching `coverage.page` and `judged.page` exactly, never filename slugs such as `start`. Pass the visited-URL record and any target mismatch, plus the evidence-verified `TARGET_HEADER` as `report_header`. The evaluator emits that single header line alongside `Target:`; preserve its incomplete marker as the first line when applicable.
 
-Three rules from rubric-v2 the coordinator enforces too:
+The coordinator also enforces three v2 rules.
 
 - **Live target.** Drive the live URL or a production build. A dev-server or branch-preview run is passed as `target: dev-server <url>` and its report says so in the header — never present it as the live state.
 - **Mechanics are a footnote.** axe/console/onboarding/Liquid-Glass counts are never the summary verdict; "0 findings" from them is not "clean".
 - **Incomplete is incomplete.** A report whose first line is `REPORT INCOMPLETE — human checks missing: …` (or whose JSON verdict is `BLOCKED`) is relayed as incomplete, never summarised as a pass.
 
+Claude Code example
+
 ```js
 Agent({
   description: `UX evaluate run ${runId}`,
   prompt: `<scope: ${RUN_DIR}, rubric: ${RUBRIC}, target: ${TARGET_KIND} ${TARGET_URL}, report_header: ${TARGET_HEADER}, output: ${RUN_DIR}/findings.jsonl>`,
-  subagent_type: "ux-evaluator",
+  subagent_type: `${pluginManifest.name}:ux-evaluator`,
   run_in_background: false
 })
 ```
 
-`run_in_background: false` is mandatory — Phase 4 depends on `findings.jsonl` being fully written before reconciliation begins.
+Wait for the evaluator before Phase 4. Claude Code requires `run_in_background: false`.
 
 After the agent completes, verify `${RUN_DIR}/findings.jsonl` exists. If missing, emit a warning and skip Phase 4 (no findings to reconcile).
 

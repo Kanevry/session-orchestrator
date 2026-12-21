@@ -51,7 +51,7 @@ not), path escapes, wrong file types and any other lookup failure. The two ways
 forward are the user's choice: migrate the baseline to the exporter contract
 below, or unset the configured path so the public fallback applies.
 
-The local producer is the baseline's `archetype-manifest.mjs export` CLI. Its reduced v1
+The local producer is the baseline's `archetype-manifest.mjs export --repo PATH` CLI. Its reduced
 JSON owns IDs, ordering, declarative detection signals, runtimes, package
 managers, UI/API/deploy metadata, command documentation, quality gates, CI,
 browser automation, and rule targets. No private package inventory or source
@@ -71,16 +71,27 @@ IDs. Missing test/typecheck/lint gates are reported as unavailable and use
 declared gates separately from unavailable slots; the generic quality runner
 is unchanged and an unavailable slot must not be reported as a passed check.
 
+Use the same project for both reads. A v1 producer returns generic conditions
+and accepts `rules ID --repo PATH`. In v2 the producer resolves conditions
+inside the project, lists only the resulting file names per archetype, and
+leaves the shared conditions empty. The matching read is
+`project-rules ID --repo PATH`. This lets local packages select rules without
+publishing package names. Unknown versions and mismatched file lists stop
+bootstrap before any rules are copied.
+
 S99 recomputes the complete exported rule union after rendering, including
-dependency-conditional targets, and validates the baseline's local `rules`
+dependency-conditional targets, and validates the baseline's matching rule
 projection against it. Sources must stay under `.claude/rules/` or
 `templates/shared/.claude/rules/`, with no symlinks. All basenames owned by
 `rules/_index.md` are excluded, including scoped entries: `rules-sync.mjs` remains
 their sole writer. `syncBootstrapRules` passes the contract's required plugin
 basenames to that writer after validating the local export, so a public scope
-tag cannot silently omit a private requirement. Private S99 adds missing local rules and preserves existing
-ones; the public opt-in fetch retains its existing remote behavior with the
-same plugin-ownership exclusion. No baseline is downloaded or located by
+tag cannot silently omit a private requirement.
+
+After upgrading both components, rerun S99 to pick up newly selected baseline
+rules. It adds missing files and preserves existing ones. `--sync-rules`
+refreshes only plugin-owned files. The public opt-in fetch keeps its existing
+remote behavior with the same plugin-ownership exclusion. No baseline is downloaded or located by
 guessing sibling/private host paths.
 
 New private quality policies use the same exact `test`, `typecheck`, and `lint`

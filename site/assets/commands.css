@@ -3,37 +3,48 @@
 
 .commands-page .h-display { font-size: clamp(2.25rem, 5vw, 3.5rem); }
 
+/* Both language switches keep the edition help in view, even without JS.
+   Keep specificity below the mobile header rule that hides the desktop pair. */
+:is(.lang, .menu-de).editions-nav,
+:where(body:has(#editions:target)) :is(.lang, .menu-de):not(.editions-nav) { display: none; }
+:where(body:has(#editions:target)) :is(.lang, .menu-de).editions-nav { display: flex; }
+
 /* Tool switcher (shown by commands.js) */
-.tool-switch { margin: 0 0 var(--gap); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.tool-switch { container-type: inline-size; margin: 0 0 var(--gap); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .tool-switch[hidden] { display: none; }
 .tool-switch-label { margin: 0; font-family: var(--font-display); font-weight: 500; }
 .tool-switch-btns { display: flex; flex-wrap: wrap; gap: 6px; }
 .tool-switch-btns button { min-height: 44px; min-width: 44px; padding: 8px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--fg-2); cursor: pointer; }
 .tool-switch-btns button:hover { border-color: var(--fg-2); color: var(--fg); }
 .tool-switch-btns button[aria-pressed="true"] { border-color: var(--fg); background: var(--code-bg); color: var(--fg); font-weight: 600; }
+/* Allow 12em for the four labels, plus button padding, borders and gaps. */
+@container (width < calc(12em + 138px)) {
+  .tool-switch-btns { display: grid; grid-template-columns: repeat(2, 1fr); flex-basis: 100%; }
+}
 .tool-status { margin: 0; flex-basis: 100%; color: var(--fg-2); font-size: var(--text-meta); }
 .forms dt[hidden], .forms dd[hidden] { display: none; }
 
 /* "I want to ..." tiles */
-.tiles { list-style: none; margin: 0 0 var(--gap); padding: 0; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); }
+.tiles { list-style: none; margin: 0 0 var(--gap); padding: 0; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 11.875rem), 1fr)); }
 .tile { display: flex; flex-direction: column; gap: 2px; min-height: 44px; height: 100%; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--fg); text-decoration: none; }
 .tile:hover { border-color: var(--fg-2); }
 .tile-title { font-family: var(--font-display); font-weight: 500; }
 .tile-hint { font-family: var(--font-mono); font-size: .75rem; color: var(--fg-2); overflow-wrap: anywhere; }
 
 /* Rule of thumb */
-.rule-box { margin: 0 0 var(--gap); padding: 18px 20px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); max-width: 760px; }
+.rule-box { container-type: inline-size; margin: 0 0 var(--gap); padding: 18px 20px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); max-width: 760px; }
 .rule-box h2 { margin-bottom: .5em; }
 .rule-table { width: 100%; border-collapse: collapse; }
 .rule-table th, .rule-table td { padding: 8px 0; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
 .rule-table tr:first-child th, .rule-table tr:first-child td { border-top: 0; }
 .rule-table th { font-weight: 400; color: var(--fg-2); padding-right: 16px; }
-.rule-table td { white-space: nowrap; }
 .typing { max-width: 960px; }
 
 /* Filter */
 .cmd-ref { padding-bottom: var(--sec-pad); }
 .cmd-filter { position: sticky; top: var(--top-h); z-index: 5; margin: 0 0 var(--gap); padding: 12px 0; background: var(--bg); border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+/* Keep the next keyboard target visible when tabbing across card columns. */
+.cmd-ref:has(.cmd-group :focus-visible) .cmd-filter { position: static; }
 .cmd-filter label { font-family: var(--font-display); font-weight: 500; }
 .cmd-filter input { flex: 1 1 220px; min-width: 0; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--code-bg); color: var(--fg); font: inherit; }
 .cmd-filter input:focus-visible { border-color: var(--accent); }
@@ -46,20 +57,26 @@
 .cmd-group > h2 { font-size: clamp(1.6rem, 3vw, 2.25rem); margin-bottom: .3em; }
 .group-lede { color: var(--fg-2); margin-bottom: .4em; }
 .group-also { font-size: var(--text-meta); color: var(--fg-2); }
-.cmd-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); margin-top: 16px; }
+.learn-sec .section-heading > * { min-width: 0; overflow-wrap: anywhere; }
+.cmd-grid { container-type: inline-size; display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21.25rem), 1fr)); margin-top: 16px; }
 .cmd-card { min-width: 0; padding: 18px 18px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); scroll-margin-top: 110px; }
 .cmd-card:target { border-color: var(--accent); }
 .cmd-card h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: .6em; font-size: 1.25rem; }
-.cmd-name { display: inline-block; min-height: 24px; line-height: 24px; color: var(--fg); text-decoration: none; }
+.cmd-name { display: inline-block; min-height: 24px; line-height: 1.2; color: var(--fg); text-decoration: none; }
 .cmd-name:hover { text-decoration: underline; }
 .cmd-name code { font-size: 1em; }
 .start-badge { font-family: var(--font-body); font-size: .75rem; font-weight: 600; letter-spacing: 0; padding: 2px 8px; border-radius: 999px; background: var(--accent); color: var(--accent-fg); }
 .start-badge--maint { font-weight: 500; background: transparent; color: var(--fg-2); border: 1px solid var(--line); }
 
-.cmd-facts { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); gap: 6px 12px; margin: 0; font-size: .9375rem; line-height: 1.55; }
+.cmd-facts { overflow-wrap: anywhere; display: grid; grid-template-columns: 6.5em minmax(0, 1fr); gap: 6px 12px; margin: 0; font-size: .9375rem; line-height: 1.55; }
 .cmd-facts > dt { color: var(--fg-2); font-size: var(--text-meta); padding-top: 2px; }
 .cmd-facts > dd { margin: 0; min-width: 0; }
 .forms { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; margin: 0; }
+/* Keep long plugin commands readable even in narrow desktop cards. */
+.cmd-facts > dd:has(> .forms) { container-type: inline-size; }
+@container (width < 21rem) {
+  .forms { grid-template-columns: 1fr; }
+}
 .forms dt { color: var(--fg-2); font-size: .75rem; padding-top: 3px; white-space: nowrap; }
 .forms dd { margin: 0; min-width: 0; }
 .forms code, .modes code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
@@ -86,15 +103,23 @@
 .cmd-toggle:focus-visible { border-color: var(--accent); }
 .cmd-toggle::after { content: ""; width: .45em; height: .45em; margin-top: -.2em; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); }
 .cmd-toggle[aria-expanded="true"]::after { margin-top: .2em; transform: rotate(-135deg); }
+@container (width < 16em) {
+  .cmd-card.has-toggle h3 { grid-column: 1 / -1; }
+  .cmd-toggle { margin-block: .35em; justify-self: start; }
+}
 @media screen {
   .cmd-card.is-collapsed { align-self: start; padding-block: 10px 12px; }
   .cmd-card.is-collapsed .cmd-facts { display: block; }
   .cmd-card.is-collapsed .cmd-facts > dt, .cmd-card.is-collapsed .cmd-facts > dd, .cmd-card.is-collapsed .cmd-src { display: none; }
-  .cmd-card.is-collapsed .cmd-facts > dd:first-of-type { display: block; margin: 0; color: var(--fg-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cmd-card.is-collapsed .cmd-facts > dd:first-of-type { display: block; margin: 0; color: var(--fg-2); overflow-wrap: anywhere; text-wrap: pretty; }
 }
 @media print {
   .cmd-toggle { display: none; }
 }
+
+/* In the narrow learning column a Codex skill can span the whole row. */
+.commands-page .when-box dl { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
+.commands-page .when-box dd + dt { margin-top: 8px; }
 
 /* Background */
 .bg-group { margin-top: 24px; }
@@ -107,17 +132,28 @@
 .mcp dd { margin: 0; }
 
 @media (max-width: 600px) {
+  #top .eyebrow { text-wrap: balance; }
+  .tool-switch-btns button:focus-visible { outline-offset: 2px; }
+  :root { --top-h: max(67px, 4rem); scroll-padding-top: max(96px, 4rem); }
+  .learn-choices { flex-wrap: wrap; }
+  .tile-title, .learn-sec h2 { overflow-wrap: anywhere; }
+  .typing { table-layout: auto; }
+  .typing th { width: 4em; padding-inline: 0 .45em; }
+  .typing td { padding-inline: 0; }
+  .typing code { display: inline-block; max-width: 100%; vertical-align: top; }
   .cmd-grid { grid-template-columns: 1fr; }
   .cmd-facts { grid-template-columns: 1fr; gap: 2px; }
   .cmd-facts > dd { margin-bottom: 8px; }
   .forms, .mcp { grid-template-columns: 1fr; }
   .forms dd { margin-bottom: 4px; }
+  .cmd-filter { position: static; }
+  .cmd-group { scroll-margin-top: 0; }
+}
+
+@container (width < 33rem) {
   .rule-table th, .rule-table td { display: block; padding: 4px 0; border: 0; }
   .rule-table tr { display: block; padding: 6px 0; border-top: 1px solid var(--line); }
   .rule-table tr:first-child { border-top: 0; }
-  .rule-table td { white-space: normal; }
-  .cmd-filter { position: static; }
-  .cmd-group { scroll-margin-top: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -42,8 +42,8 @@ Based on priority, synergies, and session type, I recommend:
 [Pros/cons for each, clear recommendation with WHY]
 
 ## Historical Trends (last 5 sessions)
-> Only show if 2+ sessions exist in `.orchestrator/metrics/sessions.jsonl`. Otherwise: "Not enough history for trends (need 2+)."
-> Read the last 5 lines from `sessions.jsonl`, parse each as JSON, and display most recent first (by `completed_at` timestamp). If fewer than 5 sessions exist, show all available.
+> Reuse this project's measured history. Otherwise check the local `session_metrics` tool's `view` enum. Call it once with an advertised option. Prefer `{"view":"trends"}` and display its table or notice. For `{"view":"summary"}`, use `completedAt`, `mode`, `minutes`, `waves`, `agents` and `files` from `sessions` once.
+> Older tools can ignore arguments and expose full records. If neither view is listed, project identity is uncertain or the call fails, use local measured history. Never retry with `{}` or `full` or send project data to hosted docs. Take the last five measured sessions in append order, display newest completion first and leave unknowns blank. Below two, say "Not enough history for trends (need 2+)."
 
 | Session | Type | Duration | Waves | Agents | Files Changed |
 |---------|------|----------|-------|--------|---------------|

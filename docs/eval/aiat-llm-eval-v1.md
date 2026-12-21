@@ -481,7 +481,7 @@ deterministic or reproducible. Model outputs are stochastic; only the *scoring o
 captured outputs* is replayable. Conflating the two is the single most tempting
 over-claim in the field, and it is forbidden here.
 
-### 5.4 A single run is n = 1
+### 5.4 A single run is n=1
 
 A single run is n = 1. It carries **no** confidence interval and supports **no**
 statistical claim about a distribution. A single-run report MUST label itself as

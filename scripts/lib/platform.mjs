@@ -18,6 +18,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolvePluginRoot as _resolvePluginRootRobust } from './plugin-root.mjs';
 
+/**
+ * A symlink before '..' must be traversed before any lexical join/resolve.
+ * Preserve ordinary aliases and paths for not-yet-created projects. Never
+ * fall back to the lexical sibling if a parent segment cannot be resolved.
+ * @param {string} input
+ * @returns {string}
+ */
+export function resolveProjectParents(input) {
+  const separator = path.sep === '\\' ? /[\\/]/u : '/';
+  if (!input.split(separator).includes('..')) return input;
+  try { return realpathSync.native(input); }
+  catch { throw new Error('Cannot resolve project path with a parent segment.'); }
+}
+
 const VALID_PLATFORMS = new Set(['claude', 'codex', 'cursor', 'pi']);
 
 // ---------------------------------------------------------------------------
@@ -112,9 +126,10 @@ function _isHomeOrAbove(dir, home) {
  * @param {string} startDir   Absolute directory to begin walking from
  * @param {string} marker     Relative sub-path to look for inside each candidate dir
  * @param {'file'|'dir'|'any'} kind  What to check for existence
+ * @param {boolean} [localOnly]  Stop at the supplied project root, even without .git
  * @returns {string|null}  The directory that contains marker, or null
  */
-function walkUpFor(startDir, marker, kind) {
+function walkUpFor(startDir, marker, kind, localOnly = false) {
   let dir = path.resolve(startDir);
   const home = _homeDir();
 
@@ -128,7 +143,7 @@ function walkUpFor(startDir, marker, kind) {
   for (;;) {
     if (_isHomeOrAbove(dir, home)) break;          // boundary 2 — never inspected
     if (check(path.join(dir, marker))) return dir;
-    if (existsSync(path.join(dir, '.git'))) break; // boundary 1 — repo root was the last candidate
+    if (localOnly || existsSync(path.join(dir, '.git'))) break; // supplied or detected root
     const parent = path.dirname(dir);
     if (parent === dir) break;                     // filesystem root reached
     dir = parent;
@@ -150,12 +165,13 @@ function walkUpFor(startDir, marker, kind) {
  *    CURSOR_RULES_DIR → "cursor", PI_PLUGIN_ROOT → "pi"
  * 3. Harness shell marker: CODEX_THREAD_ID → "codex", even when Claude Code
  *    markers are present too
- * 4. Filesystem walk from CWD looking for marker dirs:
+ * 4. Local MCP connection identified as a Codex client, if supplied.
+ * 5. Filesystem walk from CWD looking for marker dirs:
  *    .claude-plugin → "claude", .codex-plugin → "codex", .cursor/rules → "cursor",
  *    .pi → "pi"
- * 5. Default: "claude"
+ * 6. Default: "claude"
  *
- * Step 3 exists because step 4 describes the REPO, not the harness: an agent
+ * Step 3 exists because step 5 describes the REPO, not the harness: an agent
  * Bash shell usually lacks the step-2 plugin-root vars, and a repo that ships
  * both .claude-plugin and .codex-plugin resolved a Codex shell as "claude"
  * (#1636). CODEX_THREAD_ID is set by Codex CLI for its exec_command shells
@@ -167,8 +183,9 @@ function walkUpFor(startDir, marker, kind) {
  *   a harness started by hand from a Claude Code shell (e.g. cursor-agent or pi)
  *   inherits them and has no evidenced marker of its own, so it would read
  *   "claude" where the walk answers "cursor"/"pi". Foreign dispatch is immune:
- *   it passes only its channel's allowlist (FOREIGN_ENV_ALLOWLIST or
- *   AGY_ENV_ALLOWLIST in wave-executor/foreign-dispatch.mjs).
+ *   it passes only its channel's allowlist (FOREIGN_ENV_ALLOWLIST,
+ *   AGY_ENV_ALLOWLIST or CODEX_ENV_ALLOWLIST in
+ *   wave-executor/foreign-dispatch.mjs).
  *   Claude hooks still decide at step 2 via CLAUDE_PLUGIN_ROOT.
  * - CLAUDE_CODE_SESSION_ID never decides: every nested harness inherits it (the
  *   #1636 trigger).
@@ -191,9 +208,12 @@ function walkUpFor(startDir, marker, kind) {
  * mis-detection of that kind, or when a harness exports a marker naming itself
  * as the innermost one.
  *
+ * @param {string} [projectRoot] For a selected project, check markers only
+ *   there. Host signals retain precedence. Otherwise walk up from cwd.
+ * @param {{codexMcpClient?: boolean}} [options] Local stdio hint for session_config only.
  * @returns {"claude"|"codex"|"cursor"|"pi"}
  */
-export function detectPlatform() {
+export function detectPlatform(projectRoot, { codexMcpClient = false } = {}) {
   const explicitPlatform = _validPlatform(process.env.SO_PLATFORM);
   if (explicitPlatform) return explicitPlatform;
 
@@ -205,19 +225,20 @@ export function detectPlatform() {
   // Step 3 — the one harness shell marker that may decide. See the JSDoc above
   // for why Claude's own markers deliberately do not.
   if (_hasEnvValue('CODEX_THREAD_ID')) return 'codex';
+  if (codexMcpClient === true) return 'codex';
 
-  const cwd = process.cwd();
-
-  if (walkUpFor(cwd, '.claude-plugin',               'dir')) return 'claude';
-  if (walkUpFor(cwd, '.codex-plugin',                'dir')) return 'codex';
-  if (walkUpFor(cwd, path.join('.cursor', 'rules'),  'dir')) return 'cursor';
-  if (walkUpFor(cwd, '.pi',                           'dir')) return 'pi';
+  const cwd = projectRoot ?? process.cwd();
+  const marker = (name) => walkUpFor(cwd, name, 'dir', projectRoot !== undefined);
+  if (marker('.claude-plugin')) return 'claude';
+  if (marker('.codex-plugin')) return 'codex';
+  if (marker(path.join('.cursor', 'rules'))) return 'cursor';
+  if (marker('.pi')) return 'pi';
 
   // Signal-free fallback, deliberate rather than inherited: Claude Code is the
   // only harness that drives this code through `hooks.json` without exporting a
   // platform env var, so it is the harness that actually reaches this line.
-  // Codex, Cursor and pi each set their own env var (step 2) or ship a marker
-  // directory (step 3), so a wrong answer here costs them nothing they had.
+  // The bundled Codex MCP server can receive no host variables at all. The
+  // connection hint above handles this case without changing other readers.
   // No config key for this (BV-001) — SO_PLATFORM already overrides it.
   return 'claude';
 }
@@ -273,10 +294,10 @@ export function resolveProjectDir(platform) {
   const plt = platform ?? detectPlatform();
 
   // 1. Env-var fast path
-  if (process.env.CLAUDE_PROJECT_DIR)  return process.env.CLAUDE_PROJECT_DIR;
-  if (process.env.CODEX_PROJECT_DIR)   return process.env.CODEX_PROJECT_DIR;
-  if (process.env.CURSOR_PROJECT_DIR)  return process.env.CURSOR_PROJECT_DIR;
-  if (process.env.PI_PROJECT_DIR)      return process.env.PI_PROJECT_DIR;
+  if (process.env.CLAUDE_PROJECT_DIR)  return resolveProjectParents(process.env.CLAUDE_PROJECT_DIR);
+  if (process.env.CODEX_PROJECT_DIR)   return resolveProjectParents(process.env.CODEX_PROJECT_DIR);
+  if (process.env.CURSOR_PROJECT_DIR)  return resolveProjectParents(process.env.CURSOR_PROJECT_DIR);
+  if (process.env.PI_PROJECT_DIR)      return resolveProjectParents(process.env.PI_PROJECT_DIR);
 
   // 2. Walk up from CWD
   const cwd = process.cwd();
@@ -329,7 +350,7 @@ const HARNESS_AGENT_WORKTREE_RE = /^agent-[0-9a-f]{8,}$/;
 export function launchDirFromEnv() {
   for (const name of ['CLAUDE_PROJECT_DIR', 'CODEX_PROJECT_DIR', 'CURSOR_PROJECT_DIR', 'PI_PROJECT_DIR']) {
     const value = (process.env[name] || '').trim();
-    if (value !== '') return value;
+    if (value !== '') return resolveProjectParents(value);
   }
   return '';
 }
@@ -349,7 +370,7 @@ export function launchDirFromEnv() {
  * @returns {string}
  */
 export function dotGitAncestor(cwd) {
-  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+  for (let dir = path.resolve(resolveProjectParents(cwd)); ; dir = path.dirname(dir)) {
     if (existsSync(path.join(dir, '.git'))) return dir;
     if (path.dirname(dir) === dir) return '';
   }

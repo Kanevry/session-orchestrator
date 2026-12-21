@@ -15,8 +15,8 @@
  * Steps (each skipped when its harness is not installed on this host):
  *   1. repo    — `git fetch <remote>` + `git merge --ff-only <remote>/<branch>`
  *                for the upstream `main` is configured to track (falls back to
- *                origin/main when none is set, #1846), then `npm ci` when HEAD
- *                moved or node_modules is missing.
+ *                origin/main when none is set, #1846), then `npm ci --ignore-scripts`
+ *                when HEAD moved or the successful install marker is missing.
  *   2. claude  — `npm pack` this clone and extract it into STAGE_DIR, then
  *                marketplace update + plugin update, then verify version and
  *                runtime dependencies in the reported installPath. The
@@ -41,9 +41,9 @@
  * Exit codes: 0 all steps ok/skipped · 1 usage error · 2 a step failed.
  */
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { commandOnPath, spawnNativeSync } from './lib/native-command.mjs';
+import { commandOnPath, spawnNativeSync, windowsShimOnly } from './lib/native-command.mjs';
 import { fileURLToPath } from 'node:url';
 
 import { resolveClaudeConfigDir } from './lib/claude-config-dir.mjs';
@@ -199,12 +199,40 @@ function mainUpstream(run, root) {
   return { remote: 'origin', ref: 'origin/main', configured: false };
 }
 
+// The marker belongs to a successful install at one revision. A manual pull
+// can change HEAD independently. Avoid reading a symlink, pipe or oversized file.
+function installedAt(marker, revision) {
+  try {
+    const stat = lstatSync(marker);
+    return stat.isFile() && stat.size <= 66 && readFileSync(marker, 'utf8').trim() === revision;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The repo step. `ctx.root` exists for tests (a tmp clone); production passes nothing.
  */
-export function updateRepo({ run, log }, opts, ctx = {}) {
+export function updateRepo({ run: invoke, log }, opts, ctx = {}) {
   const { root = SO_ROOT } = ctx;
+  // A package under node_modules would otherwise update its enclosing project.
+  // Linked worktrees have a .git file, so a directory check would reject them.
+  if (!existsSync(path.join(root, '.git'))) {
+    return { step: 'repo', status: 'failed', detail: 'Run update:local from the plugin clone. Update npm installations with npm.' };
+  }
+  // --skip-pull still lets the plugin steps run, so it also requires the clone.
   if (opts.skipPull) return { step: 'repo', status: 'skipped', detail: '--skip-pull' };
+  // A hook's repository-local variables override cwd. Keep transport settings
+  // and use the same clean environment for every query, fetch, merge and ci.
+  const local = invoke('git', ['rev-parse', '--local-env-vars'], { cwd: root, mutates: false });
+  if (!local.ok) return { step: 'repo', status: 'failed', detail: local.detail };
+  const keys = new Set(local.stdout.trim().split(/\r?\n/));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !keys.has(key.toUpperCase())));
+  const run = (cmd, args, options) => invoke(cmd, args, { ...options, env });
+  const top = run('git', ['rev-parse', '--show-toplevel'], { cwd: root, mutates: false });
+  if (!top.ok || !top.stdout.trim() || realOrResolved(top.stdout.replace(/\r?\n$/, '')) !== realOrResolved(root)) {
+    return { step: 'repo', status: 'failed', detail: 'The Git working tree must be rooted at the plugin clone.' };
+  }
   const before = run('git', ['rev-parse', 'HEAD'], { cwd: root, mutates: false });
   if (!before.ok) return { step: 'repo', status: 'failed', detail: before.detail };
   const branch = run('git', ['branch', '--show-current'], { cwd: root, mutates: false }).stdout?.trim();
@@ -219,6 +247,8 @@ export function updateRepo({ run, log }, opts, ctx = {}) {
     if (!r.ok) return { step: 'repo', status: 'failed', detail: r.detail };
   }
   const after = run('git', ['rev-parse', 'HEAD'], { cwd: root, mutates: false });
+  if (!after.ok) return { step: 'repo', status: 'failed', detail: after.detail };
+  const revision = after.stdout.trim();
   const moved = before.stdout !== after.stdout;
   // GH#88: `moved` and a present `node_modules` say nothing about whether the
   // last `npm ci` finished — after a failed one the next run saw HEAD unmoved
@@ -226,7 +256,7 @@ export function updateRepo({ run, log }, opts, ctx = {}) {
   // install: removed before `npm ci` runs, written after it succeeds. A clone
   // installed before this marker existed pays one extra `npm ci`.
   const installedMarker = path.join(root, 'node_modules', INSTALLED_MARKER);
-  if (moved || !existsSync(installedMarker)) {
+  if (moved || !installedAt(installedMarker, revision)) {
     if (!opts.dryRun) {
       try {
         rmSync(installedMarker, { force: true });
@@ -235,12 +265,13 @@ export function updateRepo({ run, log }, opts, ctx = {}) {
         return { step: 'repo', status: 'failed', detail: `cannot remove install marker ${installedMarker}: ${err.message}` };
       }
     }
-    const r = run('npm', ['ci'], { cwd: root });
+    // npm_config_ignore_scripts can override the clone's .npmrc (GH#96, SEC-020).
+    const r = run('npm', ['ci', '--ignore-scripts'], { cwd: root });
     if (!r.ok) return { step: 'repo', status: 'failed', detail: r.detail };
     if (!opts.dryRun) {
       try {
         mkdirSync(path.dirname(installedMarker), { recursive: true });
-        writeFileSync(installedMarker, `${after.stdout.trim()}\n`, 'utf8');
+        writeFileSync(installedMarker, `${revision}\n`, 'utf8');
       } catch (err) {
         log(`repo: warning — npm ci succeeded but the install marker could not be written (${err.message}); the next run installs again`);
       }
@@ -259,6 +290,16 @@ function packedMarketplaceName(root) {
 }
 
 /**
+ * Windows: an npm global install leaves only a .cmd/.bat shim on PATH, which
+ * spawnNativeSync cannot start. That is a failed update, not an absent CLI:
+ * reporting `skipped` would end with exit 0 and "restart to load the new
+ * version" although nothing was updated (#1743, review note 462440).
+ * @param {string} bin
+ */
+const SHIM_ONLY = (bin) => `${bin} is installed only as a .cmd/.bat shim, which this updater cannot start without a shell; `
+  + `update the plugin from ${bin} itself (#1743)`;
+
+/**
  * The Claude Code step. `ctx` exists for tests (tmp config dir, tmp clone,
  * no PATH lookup); production passes nothing.
  */
@@ -269,9 +310,10 @@ export function updateClaude({ run, log }, opts, ctx = {}) {
     knownMarketplacesFile = KNOWN_MARKETPLACES,
     ignoredConfigDir = CLAUDE_CONFIG.ignored,
     hasClaude = () => commandOnPath('claude'),
+    claudeShimOnly = () => windowsShimOnly('claude'),
   } = ctx;
   const fail = (detail) => ({ step: 'claude', status: 'failed', detail });
-  if (!hasClaude()) return { step: 'claude', status: 'skipped', detail: 'claude not on PATH' };
+  if (!hasClaude()) return claudeShimOnly() ? fail(SHIM_ONLY('claude')) : { step: 'claude', status: 'skipped', detail: 'claude not on PATH' };
   if (ignoredConfigDir) {
     log(`claude: ignoring relative CLAUDE_CONFIG_DIR '${ignoredConfigDir}' — reading ${knownMarketplacesFile}`);
   }
@@ -395,8 +437,12 @@ function findCodexInstalls(listText) {
  * production passes nothing.
  */
 export function updateCodex({ run, log }, opts, ctx = {}) {
-  const { soRoot = SO_ROOT, hasCodex = () => commandOnPath('codex') } = ctx;
-  if (!hasCodex()) return { step: 'codex', status: 'skipped', detail: 'codex not on PATH' };
+  const { soRoot = SO_ROOT, hasCodex = () => commandOnPath('codex'), codexShimOnly = () => windowsShimOnly('codex') } = ctx;
+  if (!hasCodex()) {
+    return codexShimOnly()
+      ? { step: 'codex', status: 'failed', detail: SHIM_ONLY('codex') }
+      : { step: 'codex', status: 'skipped', detail: 'codex not on PATH' };
+  }
   const list = run('codex', ['plugin', 'list'], { mutates: false });
   if (!list.ok) return { step: 'codex', status: 'failed', detail: list.detail };
   const installs = findCodexInstalls(list.stdout);

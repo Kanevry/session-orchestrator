@@ -10,12 +10,13 @@
  *   - entries without a numeric `confidence` field are treated as 0 (dropped).
  *   - entries with a parseable `expires_at` whose epoch is <= now are dropped.
  *     Entries without `expires_at` are considered not-expired.
+ *   - entries carrying `evidence_sessions` require three distinct confirmations.
+ *     Older entries without the field keep their previous eligibility (#2437).
  *   - malformed JSON lines are silently skipped (no throw).
  *   - missing file returns `[]` (no throw).
  *
  * Ranking (#670 — time-decay):
- *   The active-filter above is UNCHANGED — a learning still has to clear the
- *   confidence floor to be eligible. Among eligible entries, the SORT key is the
+ *   Among eligible entries, the SORT key is the
  *   recency-decayed effective score, not raw confidence:
  *
  *     effectiveScore = max(
@@ -43,6 +44,7 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { readLearnings } from './io.mjs';
+import { hasSufficientSessionEvidence } from './schema.mjs';
 import { inboxPathFor, isCanonicalStore } from './store-role.mjs';
 
 const MS_PER_DAY = 86_400_000;
@@ -191,8 +193,38 @@ export async function withVisibleInboxText(filePath, raw) {
   return `${raw}${sep}${visible.map((e) => JSON.stringify(e)).join('\n')}\n`;
 }
 
+/**
+ * Apply the same gate before the file pool cap and when the selector receives
+ * raw entries or additional candidates. Only an absent field is legacy (#2437).
+ */
+export function isActiveLearning(entry, nowMs, confidenceFloor) {
+  if (typeof entry?.confidence !== 'number' || entry.confidence <= confidenceFloor) return false;
+  if (typeof entry.expires_at === 'string') {
+    const expiresMs = Date.parse(entry.expires_at);
+    if (Number.isFinite(expiresMs) && expiresMs <= nowMs) return false;
+  }
+  return hasSufficientSessionEvidence(entry);
+}
+
 /** Same surface policy over one already-read JSONL snapshot; no I/O. */
 export function surfaceLearningsText(raw, n = 5, opts = {}) {
+  return surfaceLearningEntries(parsedLines(raw), n, opts);
+}
+
+function* parsedLines(raw) {
+  for (const line of raw.split('\n')) {
+    const text = line.trim();
+    if (!text) continue;
+    try {
+      yield JSON.parse(text);
+    } catch {
+      // Skip malformed lines.
+    }
+  }
+}
+
+/** Same policy for a parsed snapshot, including the visible inbox if present. */
+export function surfaceLearningEntries(entries, n = 5, opts = {}) {
   const { now: nowOpt, confidenceFloor = 0.3, decay: decayOpt } = opts;
   const nowMs =
     nowOpt instanceof Date
@@ -209,31 +241,13 @@ export function surfaceLearningsText(raw, n = 5, opts = {}) {
     floorFactor: decayOpt?.floorFactor ?? DECAY_DEFAULTS.floorFactor,
   };
 
-  const lines = raw
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
-
   const active = [];
-  for (const line of lines) {
-    let entry;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      // skip malformed lines
-      continue;
-    }
-    if (typeof entry.confidence !== 'number' || entry.confidence <= confidenceFloor) continue;
-    if (typeof entry.expires_at === 'string') {
-      const expiresMs = Date.parse(entry.expires_at);
-      if (Number.isFinite(expiresMs) && expiresMs <= nowMs) continue;
-    }
-    active.push(entry);
+  for (const entry of entries) {
+    if (isActiveLearning(entry, nowMs, confidenceFloor)) active.push(entry);
   }
 
   // Sort by recency-decayed effectiveScore DESC, then created_at DESC (newest
-  // first as tiebreaker). The active-filter above is UNCHANGED — decay only
-  // re-ranks the survivors.
+  // first as tiebreaker). Decay only re-ranks the survivors.
   active.sort((a, b) => {
     const scoreDiff = effectiveScore(b, nowMs, decay) - effectiveScore(a, nowMs, decay);
     if (scoreDiff !== 0) return scoreDiff;

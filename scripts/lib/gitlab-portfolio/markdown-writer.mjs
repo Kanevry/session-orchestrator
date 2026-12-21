@@ -100,7 +100,7 @@ function fmtMilestone(ms) {
  *   nextMilestone: { title: string, due_date: string } | null,
  *   lastActivity: string | null,
  *   topThree: Array<{ iid: number|string, title: string, labels: string[], url: string }>,
- * }>} summaries
+ * } | null>} summaries — null marks a failed fetch
  * @param {{
  *   now: Date,
  *   createdIso?: string,
@@ -122,6 +122,7 @@ export function renderPortfolio(summaries, opts) {
   const createdValue = createdIso ?? nowIso;
 
   // Aggregate totals
+  let fetched = 0;
   let totalOpen = 0;
   let totalCritical = 0;
   let totalStale = 0;
@@ -129,6 +130,8 @@ export function renderPortfolio(summaries, opts) {
 
   for (const repo of sortedRepos) {
     const s = summaries.get(repo);
+    if (s === null) continue;
+    fetched++;
     totalOpen += s.openCount;
     totalCritical += s.criticalCount;
     totalStale += s.staleCount;
@@ -157,6 +160,9 @@ export function renderPortfolio(summaries, opts) {
   lines.push('');
 
   // Summary table
+  if (fetched < sortedRepos.length) {
+    lines.push(`> Partial results. Issue counts cover ${fetched} of ${sortedRepos.length} repositories.`, '');
+  }
   lines.push('## Summary');
   lines.push('');
   lines.push('| Metric | Count |');
@@ -175,6 +181,10 @@ export function renderPortfolio(summaries, opts) {
 
   for (const repo of sortedRepos) {
     const s = summaries.get(repo);
+    if (s === null) {
+      lines.push(`| ${repo} | (fetch failed) | — | — | — | — |`);
+      continue;
+    }
     lines.push(
       `| ${repo} | ${s.openCount} | ${s.criticalCount} | ${s.staleCount} | ${fmtActivity(s.lastActivity)} | ${fmtMilestone(s.nextMilestone)} |`,
     );
@@ -189,6 +199,10 @@ export function renderPortfolio(summaries, opts) {
     const s = summaries.get(repo);
     lines.push(`### ${repo}`);
     lines.push('');
+    if (s === null) {
+      lines.push('- (fetch failed)', '');
+      continue;
+    }
     lines.push(`- Last activity: ${fmtActivity(s.lastActivity)}`);
     lines.push(`- Next milestone: ${fmtMilestone(s.nextMilestone)}`);
 
@@ -257,31 +271,23 @@ export function writePortfolio(opts) {
   }
 
   if (fsExists(outputPath)) {
-    let existingContent;
-    try {
-      existingContent = fsReadFile(outputPath, 'utf8');
-    } catch {
-      // Cannot read → treat as non-existent, write fresh
-      existingContent = null;
+    // A read error cannot establish ownership. Propagate it to the CLI.
+    const existingContent = fsReadFile(outputPath, 'utf8');
+    const fm = parseFrontmatter(existingContent);
+
+    // Skip-on-manual-edit: no _generator or different generator
+    if (!fm || !fm['_generator']) {
+      return { action: 'skipped-handwritten', path: outputPath };
+    }
+    if (fm['_generator'] !== GENERATOR_MARKER) {
+      return { action: 'skipped-handwritten', path: outputPath };
     }
 
-    if (existingContent !== null) {
-      const fm = parseFrontmatter(existingContent);
-
-      // Skip-on-manual-edit: no _generator or different generator
-      if (!fm || !fm['_generator']) {
-        return { action: 'skipped-handwritten', path: outputPath };
-      }
-      if (fm['_generator'] !== GENERATOR_MARKER) {
-        return { action: 'skipped-handwritten', path: outputPath };
-      }
-
-      // Skip-noop: compare content modulo `updated:` timestamp
-      const existingNormalized = normalizeUpdated(existingContent);
-      const newNormalized = normalizeUpdated(content);
-      if (existingNormalized === newNormalized) {
-        return { action: 'skipped-noop', path: outputPath };
-      }
+    // Skip-noop: compare content modulo `updated:` timestamp
+    const existingNormalized = normalizeUpdated(existingContent);
+    const newNormalized = normalizeUpdated(content);
+    if (existingNormalized === newNormalized) {
+      return { action: 'skipped-noop', path: outputPath };
     }
   }
 

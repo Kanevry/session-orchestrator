@@ -8,10 +8,12 @@
  * `hooks/*.mjs` commands listed in hooks/hooks-pi.json.
  */
 
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { resolvePluginRoot } from './plugin-root.mjs';
+import { UUID_RE } from './session-identity/uuid.mjs';
 import { resolveGitBash, spawnSync } from './native-command.mjs';
 
 export const PI_TO_CANONICAL_EVENT = Object.freeze({
@@ -101,6 +103,25 @@ function normalizePiToolInput(toolName, input) {
   return { toolName: mapPiToolName(toolName), toolInput: next };
 }
 
+// A Pi manager identifies the transcript. Read it only on start for local
+// correlation, independently of the physical runtime id (#2075).
+function managerThreadId(ctx) {
+  try {
+    const id = ctx.sessionManager?.getSessionId?.();
+    return typeof id === 'string' && UUID_RE.test(id) ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Pi's Bash result is a list of content blocks. The output detector reads
+// text. Keep images, tool metadata and other tools' data out of this fallback.
+function bashResultText(content) {
+  if (!Array.isArray(content)) return undefined;
+  const text = content.filter(block => block?.type === 'text' && typeof block.text === 'string');
+  return text.length ? text.map(block => block.text).join('\n') : undefined;
+}
+
 /**
  * Build the hook stdin payload expected by existing session-orchestrator hooks.
  *
@@ -123,16 +144,25 @@ export function normalizePiHookPayload(piEventName, event = {}, ctx = {}) {
     ? ctxObject.cwd
     : (typeof eventObject.cwd === 'string' ? eventObject.cwd : process.cwd());
 
+  const piThreadId = piEventName === 'session_start' ? managerThreadId(ctxObject) : undefined;
+
   return {
     hook_event_name: PI_TO_CANONICAL_EVENT[piEventName] ?? piEventName,
+    ...(piThreadId ? { pi_thread_id: piThreadId } : {}),
     pi_event_name: piEventName,
     session_id: eventObject.sessionId ?? eventObject.session_id ?? ctxObject.sessionId,
     cwd,
+    // Pi's ctx.mode distinguishes one-shot runs. RPC can have an interactive UI.
+    ...(piEventName === 'session_start' && (ctxObject.mode === 'print' || ctxObject.mode === 'json')
+      ? { headless_start: true } : {}),
+    ...(piEventName === 'session_start' && ctxObject.mode === 'tui' && ctxObject.hasUI === true
+      && typeof ctxObject.ui?.notify === 'function' ? { pi_tui: true } : {}),
     reason: eventObject.reason,
     tool_name: toolName,
     tool_input: toolInput,
     tool_call_id: eventObject.toolCallId ?? eventObject.tool_call_id,
-    tool_response: eventObject.result ?? eventObject.toolResult ?? eventObject.tool_response,
+    tool_response: eventObject.result ?? eventObject.toolResult ?? eventObject.tool_response
+      ?? (piEventName === 'tool_result' && toolName === 'Bash' ? bashResultText(eventObject.content) : undefined),
     is_error: eventObject.isError ?? eventObject.is_error,
     timestamp: eventObject.timestamp ?? new Date().toISOString(),
   };
@@ -548,6 +578,23 @@ function piNoticeLevel(text) {
   return /^\s*(?:⚠|⛔|🚨)/mu.test(text) ? 'warning' : 'info';
 }
 
+// Pi 1.10 creates a new context per event. Its manager OBJECT stays with the
+// runtime, while getSessionId() names a transcript other processes may open.
+const piRuns = new WeakMap();
+
+function piRuntime(ctx) {
+  try {
+    return objectOrEmpty(ctx?.sessionManager ?? ctx);
+  } catch {
+    return objectOrEmpty(ctx);
+  }
+}
+
+export function notePiAgentStart(ctx) {
+  const run = piRuns.get(piRuntime(ctx));
+  if (run) run.active = true;
+}
+
 /**
  * Run all hooks configured for one Pi event. For `tool_call`, a blocking hook
  * returns a Pi-compatible `{ block, reason }` response to the extension.
@@ -567,6 +614,26 @@ export async function runPiHookEvent(piEventName, event = {}, ctx = {}, options 
   const payload = normalizePiHookPayload(piEventName, event, ctx);
   const hooks = selectPiHooks(manifest, piEventName, event);
   const results = [];
+  const runtime = piRuntime(ctx);
+  let run = piRuns.get(runtime);
+  // A repeated start must not orphan the first lock. An unpaired shutdown
+  // must not fall back to another process's current-session.json.
+  if ((piEventName === 'session_start' && run) || (piEventName === 'session_shutdown' && !run)) {
+    return { block: false, reason: null, warnings: [], payload, results };
+  }
+  if (piEventName === 'session_start' && hooks.length > 0) {
+    run = { id: randomUUID(), active: false };
+    piRuns.set(runtime, run);
+  }
+  if (run) {
+    payload.session_id = run.id;
+    if (piEventName === 'session_shutdown') {
+      piRuns.delete(runtime);
+      if (!run.active) payload.pi_open_only = true;
+    } else if (piEventName !== 'session_start') {
+      run.active = true;
+    }
+  }
 
   for (const hook of hooks) {
     const result = runPiHookCommand(hook, payload, {

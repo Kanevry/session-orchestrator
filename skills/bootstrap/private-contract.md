@@ -41,6 +41,7 @@ interactive setup script, package installation, Git, or a remote service.
 
 ```bash
 export PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" REPO_ROOT CONFIRMED_ARCHETYPE REPO_NAME
+_scaffold_status=0
 SCAFFOLD_RESULT=$(node --input-type=module <<'NODE'
 import { pathToFileURL } from 'node:url';
 const { scaffoldBaselineArchetype } = await import(pathToFileURL(`${process.env.PLUGIN_ROOT}/scripts/lib/baseline-archetypes.mjs`).href);
@@ -52,22 +53,30 @@ const result = await scaffoldBaselineArchetype({
 process.stdout.write(`${JSON.stringify(result)}\n`);
 if (result.status === 'error') process.exitCode = 2;
 NODE
-) || exit 2
+) || _scaffold_status=$?
 printf '%s\n' "$SCAFFOLD_RESULT"
+if (( _scaffold_status != 0 )); then exit 2; fi
 while IFS= read -r _file; do BOOTSTRAP_FILES+=("$_file"); done \
   < <(printf '%s\n' "$SCAFFOLD_RESULT" | jq -r '.created[]' | tr -d '\r')
 ```
 
-The report lists relative `created` and `preserved` files plus `unavailableGates`. Add only `created`
-files to `BOOTSTRAP_FILES`; an existing file is preserved for owner review.
-All sources and destinations are checked for symlinks before the first copy. One
-link is allowed: the renderer's top-level `CLAUDE.md -> AGENTS.md`, whose target
-must read literally `AGENTS.md` and be a regular file. It is recreated as a link,
-and only when this run creates `AGENTS.md`; beside a preserved `AGENTS.md` no
-`CLAUDE.md` is written. An existing identical link is preserved. Where the
-repository refuses links, `CLAUDE.md` becomes a copy and is listed in
-`aliasCopies`. Any other link is `unsafe-source`, with a `next` hint naming the
-relative file.
+On success the JSON report lists relative `created` and `preserved` files plus
+`unavailableGates`. Only `created` paths enter `BOOTSTRAP_FILES`. On failure
+the shell prints the report before exiting with status 2. Inspect `reason`,
+`message` and `next` when present. Check `created` for partial writes before retrying.
+
+The scaffold checks sources and destinations before the first copy. Archetype and
+shared templates must contain only directories and regular files. The renderer
+may produce one top-level `CLAUDE.md -> AGENTS.md` link. Its target must read
+literally `AGENTS.md` and be a regular file. Any other link in the rendered
+output fails with `unsafe-source`.
+
+The scaffold creates the link only when it also creates `AGENTS.md`. Where the
+repository refuses links, `CLAUDE.md` becomes a copy listed in `aliasCopies`.
+An existing regular `CLAUDE.md` or identical link is preserved. A different
+link or directory at this destination fails with `unsafe-destination` even
+when the owner already has an `AGENTS.md`.
+
 > Policy (#2387): bootstrap's target state is `AGENTS.md` only. The `CLAUDE.md -> AGENTS.md` alias above
 > is what the renderer currently still emits (`scripts/lib/baseline-archetypes.mjs`); it is legacy
 > behaviour, to be removed in the renderer, and no tier template should rely on it.

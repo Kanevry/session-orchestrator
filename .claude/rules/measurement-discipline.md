@@ -99,20 +99,26 @@ Dropping a pair re-proposes its learning.
 - learning-id: `960fd50b-aae5-4595-83c2-c184015c60de`  <!-- markers only (substance: expired 2026-11-05, prose swept 2026-11-01) -->
 - learning-key: `anti-pattern/absolute-ms-zahlen-aus-verschiedenen-momenten-sind-unter-schwankender-host-last-kein-vergleich`
 - learning-id: `f4b7368e-9195-415a-b659-98cd0b259f5f`  <!-- markers only (substance: expired 2026-11-04, prose swept 2026-11-01) -->
+- vault-note: `40-learnings/session-orchestrator/absolute-ms-zahlen-aus-verschiedenen-momenten-sind-unter-schwankender-host-last-kein-vergleich.md`
 - learning-key: `proven-pattern/reconcile-dedupe-beweist-man-an-alreadymaterialized-und-der-schluesselliste-nicht-an-proposals-0`
 - learning-id: `e1c225b2-6852-4f64-994b-3cc382dfbe1f`  <!-- markers only (substance: expired 2026-11-04, prose swept 2026-11-01) -->
 - learning-key: `anti-pattern/a-fix-pass-keyed-a-pre-registered-eval-formula-on-session-type-and-silently-changed-the-rubric`
 - learning-id: `bcd1dfeb-46db-43de-9a97-c2752e9e4d7a`  <!-- markers only (substance: expires 2026-12-11 (within sweep horizon), prose swept 2026-12-06) -->
 - learning-key: `anti-pattern/ein-still-ueberspringender-jsonl-parser-macht-aus-einem-teilergebnis-ein-sauberes-verdikt`
 - learning-id: `c64ca428-66c6-45e4-810e-af9a9b6b38a2`
+- vault-note: `40-learnings/session-orchestrator/ein-still-ueberspringender-jsonl-parser-macht-aus-einem-teilergebnis-ein-sauberes-verdikt.md`
 - learning-key: `anti-pattern/a-zero-consumer-event-audit-that-greps-the-event-name-misses-prefix-readers`
 - learning-id: `277a5f1a-6a64-4366-937d-1975ee846da0`
+- vault-note: `40-learnings/session-orchestrator/a-zero-consumer-event-audit-that-greps-the-event-name-misses-prefix-readers.md`
 - learning-key: `anti-pattern/eine-koordinator-probe-ohne-nachlauf-fenster-misst-den-moment-vor-der-wirkung`
 - learning-id: `7972faad-365c-4343-8e16-ffcd725dc299`
+- vault-note: `40-learnings/session-orchestrator/eine-koordinator-probe-ohne-nachlauf-fenster-misst-den-moment-vor-der-wirkung.md`
 - learning-key: `anti-pattern/existssync-als-beleg-fuer-gelesen-macht-aus-einer-luecke-ein-stilles-complete-true`
 - learning-id: `1e77cd2e-7ae8-49c3-a51d-21afd71c1157`
+- vault-note: `40-learnings/session-orchestrator/existssync-als-beleg-fuer-gelesen-macht-aus-einer-luecke-ein-stilles-completetrue.md`
 - learning-key: `anti-pattern/ein-ungemessener-kostenvorbehalt-haelt-zwei-konsumenten-eines-praedikats-dauerhaft-auseinander`
 - learning-id: `8faf69af-c95e-48e8-8ea7-a722849124fb`
+- vault-note: `40-learnings/session-orchestrator/ein-ungemessener-kostenvorbehalt-haelt-zwei-konsumenten-eines-praedikats-dauerhaft-auseinander.md`
 - learning-key: `anti-pattern/entfernt-man-trimend-vor-einer-regex-mit-punkt-f-llt-ein-schl-ssel-bei-einem-berz-hligen-cr-still-weg`
 - learning-id: `6f1b2c70-3a8e-4d19-9e5a-0c7a1b2d3e02`
 - generated-by: reconciliation-engine (Epic #693 FA2 / #695), consolidated by hand 2026-09-06

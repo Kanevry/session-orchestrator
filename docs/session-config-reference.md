@@ -158,16 +158,26 @@ A mapping value has three forms, distinguished by the colon:
 | `session-orchestrator:<plugin-agent>` | A plugin agent shipped by this repo | Agent tool, unchanged |
 | `cursor:<model>` | A **foreign model** over the Cursor channel (`cursor-agent`) | Coordinator-direct via `dispatchForeign()` — **not** the Agent tool |
 | `agy:<model>` | A **foreign model** over Google's official Antigravity CLI (`agy -p`, #2420); the model ID carries the tier, e.g. `gemini-4-neon-high` (`agy models`) | Coordinator-direct via `dispatchForeign({ channel: 'agy', … })` — **not** the Agent tool, never the local model gateway |
+| `codex:<model>` | A **foreign model** over OpenAI's Codex CLI (`codex exec`, #2485), e.g. `gpt-6.3-astra`, on the login in the host's `CODEX_HOME` | Coordinator-direct via `dispatchForeign({ channel: 'codex', … })` — **not** the Agent tool |
 | `ssh:<alias>` | Claude on a declared offload host (#1160) | Coordinator-direct via `dispatchRemote()` |
 
 ```
 agent-mapping: { impl: cursor:composer-2.5, test: cursor:cursor-grok-4.6-high, security: security-reviewer }
 agent-mapping: { impl: agy:gemini-4-neon-high, security: security-reviewer }
+agent-mapping: { impl: codex:gpt-6.3-astra, security: security-reviewer }
 ```
 
-**Install the plugin before the mapping.** A build without the `agy` channel throws on an `agy:` value, so every config parse in that repo fails. Set an `agy:` mapping only on hosts that run a plugin version which knows the channel.
+**Install the plugin before the mapping.** A build without the `agy` or `codex` channel throws on such a value, so every config parse in that repo fails. Set an `agy:` or `codex:` mapping only on hosts that run a plugin version which knows the channel.
 
-**Unknown channels fail loud.** `scripts/lib/config.mjs` parses this key and throws on any prefix outside `cursor` / `agy` / `session-orchestrator` / `ssh` (`agent-mapping role '<k>' names unknown channel '<c>' …`), and on a prefix with an empty target. Silently accepting a typo would dispatch to an agent that does not exist and surface only as an empty wave, much later. A value without a colon is a plain agent name and is never channel-parsed.
+**`codex:` is a dispatch target, not the Codex platform.** It does not matter which harness runs the plugin. The plugin uses the login it finds and never picks, counts or switches accounts. It starts Codex with `--ignore-user-config`, so settings in `$CODEX_HOME/config.toml` (model provider, MCP servers) do not apply to the run; project and system configuration may. Reasoning effort is fixed at `medium` in argv. The call restricts writes, not reads; `HOME` points to an empty directory for the run, so only `~`-relative reads are kept off the host home. Quota routing never selects `codex`; only an explicit mapping entry does. The plugin's guard hooks do not protect a `codex:` run. Argv, limits and what is not measured: `skills/wave-executor/references/wave-loop-dispatch.md` § Third branch.
+
+**Keep test writing off `agy:` (#2483).** The parser accepts `test: agy:<model>`, but dispatch refuses the test role before starting a process. That mapping can still select the model for `docs` under the quota rule below. For local tests, use `test: session-orchestrator:test-writer`. To keep documentation local as well, map `docs` explicitly.
+
+**An `agy:` entry for one role can also move `docs` to agy (#2485, #2510).** With a `quota-file` set (`SO_QUOTA_FILE` or `owner.yaml` `paths.quota-file`, see § Vault Integration) and `docs-orchestrator.enabled: true`, quota routing may answer `foreign` for the `docs` role, but only for docs tasks of audience `dev` whose `allowed-sources` leave out `session-memory` (user and vault drafts never leave Claude; the coordinator declares each task with `--docs-task`), when Claude runs low, or agy has used less of its week than the time that has passed, and dispatch it as `agy:<model>`, taking the model from the first `agy:` entry of another role, as in the second example above. An explicit `docs:` entry always wins: `docs: <Claude agent>` keeps the docs role on Claude. Rules: `skills/wave-executor/references/wave-loop-dispatch.md` § Agent-Type Resolution.
+
+**Locked keys stay on Claude (#2485).** `security`, `db` and `compliance` are in the never-foreign role lock (`NEVER_FOREIGN_ROLES`, `scripts/lib/wave-executor/dispatch-common.mjs`); mapping one of them to `cursor:`, `agy:`, `codex:` or `ssh:` throws at parse time (`agent-mapping role '<k>' may not use channel '<c>'`). A plain agent name or `session-orchestrator:<agent>` stays valid.
+
+**Unknown channels fail loud.** `scripts/lib/config.mjs` parses this key and throws on any prefix outside `cursor` / `agy` / `codex` / `session-orchestrator` / `ssh` (`agent-mapping role '<k>' names unknown channel '<c>' …`), and on a prefix with an empty target. Silently accepting a typo would dispatch to an agent that does not exist and surface only as an empty wave, much later. A value without a colon is a plain agent name and is never channel-parsed.
 
 **Where the rest of the contract lives** — deliberately not here, so one place owns it:
 
@@ -270,6 +280,8 @@ The hook runs only under the `strict` hook profile (`full` remains an alias, #18
 
 ## Quality
 
+Start each gate command in column zero, even inside a fenced block. The parser accepts `test-command: pnpm test`, `- test-command: pnpm test` and `- **test-command:** pnpm test`. The same forms work for `lint-command` and `typecheck-command`. The last top-level definition wins. Indented definitions are ignored. Under `stop-gate.commands`, use references such as `- test-command` without a colon or value.
+
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `test-command` | string | `npm test` | Custom test command. Used by quality gates for all test invocations. Overridden by `.orchestrator/policy/quality-gates.json` when present (#183). |
@@ -365,7 +377,7 @@ slopcheck:
 
 **Nudge retirement (2026-09-09, #1246-adjacent).** The two session-end nudges that used to read these thresholds — Phase 3.6.5 Auto-Dream and Phase 3.6.7 Auto-Dialectic — are RETIRED as standalone close-time prompts: measured across consumer repos, the auto-dialectic nudge recorded `decided: true` while nobody ever ran it, and memory-cleanup had run in only 1 of 3 repos, because both fired at the moment the operator is closing down, not the moment they can act. `shouldDispatchAutoDream()` and `shouldDispatchAutoDialectic()` are unchanged as pure signal functions and still consult these two keys — but they are now called from the session-START `maintenance-due` probe (`scripts/lib/maintenance-due-banner.mjs`, see § Reconcile below), which reads them as two of its nine signals and reports a single `⚠ maintenance due: N of 9 …` banner at the one moment the operator can actually run `/session housekeeping`.
 | `learning-expiry-days` | integer | `30` | Legacy/default expiry window used by review/extend flows. New analyzer learnings preserve a candidate-supplied `expires_at` or derive expiry from `LEARNING_TTL_DAYS[type]` (for example, `autonomy-verdict` is 90 days). |
-| `learnings-surface-top-n` | integer | `15` | Cap on how many learnings the session-start Phase 5.6 and session-plan Step 0.5 sections surface, ranked by confidence descending. `0` = do not surface any learnings. Applies to Project Intelligence output. |
+| `learnings-surface-top-n` | integer | `15` | Limits Project Intelligence in session-start Phase 6.6 and session-plan Step 0.5. Entries rank by confidence, then recency. `0` shows counts only. The [Phase 6.7 memory banner](#memory-banner-505) is independent. |
 | `learning-decay-rate` | float (0.0 ≤ x < 1.0) | `0.05` | Confidence decay applied to every untouched learning at session-end (after touched-set update, before prune). `0.0` = disable decay. A learning starting at `0.5` confidence survives ~10 untouched sessions with default decay. |
 | `enforcement` | string | `warn` | Hook enforcement level for scope and command restrictions: `strict`, `warn`, or `off`. |
 | `enforcement-gates` | object | null | Per-gate toggles for enforcement hooks. Keys: `path-guard`, `command-guard`, `post-edit-validate`, `bash-write-guard`, `bash-write-verify`. Values are booleans. **Missing keys default to enabled — with one deliberate exception: `bash-write-guard` defaults to DISABLED** (see below). Example: `{ path-guard: true, command-guard: true, post-edit-validate: false }`, or the same pairs as a YAML block, one per indented line, as in the template (#2422; before that the block form was read as null, so a gate set to `false` there stayed on). Combined with `enforcement` (which controls strict/warn/off globally). |
@@ -376,13 +388,12 @@ slopcheck:
 | `isolation` | string | `auto` | Agent isolation mode: `worktree`, `none`, or `auto`. `auto` resolves per-wave via the graduated default (#194): ≤2 agents → `none`, 3–4 agents on feature/deep → `worktree`, ≥5 agents → `worktree`, housekeeping 3–4 → `none`. Explicit `worktree` or `none` overrides the graduation. The resolved value surfaces per wave as `waves[].isolation` in the session shape's JSON output (`scripts/session-shape.mjs`) — a coordinator-direct or read-only wave resolves `none` without consulting the graduation at all. See [isolation graduation](#isolation-graduation) below. |
 | `worktree-exclude` | list | `[node_modules, dist, build, .next, .nuxt, coverage, .cache, .turbo, .vercel, out]` | Top-level directory names deleted (recursive `fs.rm`) from a freshly created worktree, to cut disk and RAM on constrained hosts (#192). Parsed as a flat list by `scripts/lib/config.mjs:237-241`; read by `createWorktree()` (`scripts/lib/worktree/lifecycle.mjs:155-181`) and applied by `applyWorktreeExcludes()` (`scripts/lib/worktree/listing.mjs`). Names only, no globs, no nested paths; a name absent from the worktree is skipped silently. `null` / `none` / `[]` disable all excludes. **Scope limit (measured 2026-09-18):** `createWorktree()` has no production caller — `grep -rn "createWorktree(" scripts hooks skills` finds only a comment in `scripts/lib/wave-executor/foreign-dispatch.mjs`, which creates its own detached worktree with `git worktree add`. Wave dispatch under `isolation: worktree` uses the harness's native Agent worktree and never reads this key, so setting it changes nothing in a wave today. |
 | `max-turns` | integer or string | `auto` | Maximum agent turns before PARTIAL. Auto expands PER SESSION TYPE inside the resolved shape (`scripts/lib/session-shape.mjs` `MAX_TURNS_DEFAULT`, § Session Shapes above): housekeeping=8, feature=15, deep=25 (`maxTurnsDefault` in the shape JSON, applied to every wave). The `ultradeep` profile does **not** use one flat number — it sets `max-turns` PER WAVE: 40 for the Research+Code-Discovery wave, 25 for Impl-Core/Impl-Polish/Quality, 15 for Release/Finalization (the Synthesis-Gate wave is coordinator-direct and carries no `max-turns` at all). |
-| `auto-commit-per-wave` | boolean | `false` | **Planned, currently a no-op (#1219).** Intended to commit each wave's work after the Quality-Lite gate passes, as checkpoints against data loss from `git stash` collisions in parallel sessions; when `false`, all work is committed at session-end via `/close`. Today no code reads the flag for a commit: the procedural sequence (`scripts/lib/auto-commit.mjs`) does not exist, and the only consumer is the contract prose in `skills/wave-executor/references/wave-loop-review.md`. Setting it to `true` changes nothing — no commit per wave, and no session-start warning is emitted by any script or hook (measured 2026-10-05: `rg "not yet active" skills scripts hooks` hits only that prose file). The key is declared in `docs/session-config-template.md` and allowlisted in `check-unwired-features.mjs`; `parse-config` drops it. <!-- path-check: planned #1219 --> |
 
 **Guard coverage (moved from CLAUDE.md Critical Gotchas, 2026-09-25).** **Destructive-Command Guard is active in main + subagent waves on harnesses with a compatible command hook.** On Claude Code, and through the supported Cursor and Pi bridges, `hooks/pre-bash-destructive-guard.mjs` applies `.orchestrator/policy/blocked-commands.json`:
 **14 of its 18 rules are `severity: block`, the other 4 only warn** (measured 2026-11-02: `jq '[.rules[].severity]|group_by(.)|map({(.[0]):length})|add' .orchestrator/policy/blocked-commands.json`).
 The 17th is `git-hooks-missing-in-worktree` (#1732): `git commit`/`git push` in a linked worktree whose relative `core.hooksPath` (husky: `.husky/_`) is missing there while the main checkout has it — such a worktree runs no hook at all, silently. The fix, each step as its own command: install the dependencies from the lockfile (`npm ci` / `pnpm install --frozen-lockfile` — a bare `npx husky` without them would fetch husky from the public registry past SEC-020 and leave hooks that fail on missing tools), then `npx husky`. Not judged, and on purpose not named in the deny message: a directory the guard cannot read (variable, `cd -`, a `cd` inside a subshell or command substitution, `--git-dir`/`--work-tree`, `-c core.hooksPath=…`) and an explicit skip (`--no-verify`, `commit -n`/`-nm`, `HUSKY=0`). The 16th is `ledger-delete-protected` (#1401): `rm`/`mv`/`unlink` on `.orchestrator/metrics/**` — added after a wave agent deleted a rotated 53.896-line ledger archive that no rule covered, because `rm` existed only as the pattern `rm -rf` and the redirect denylist's `*.jsonl` did not match `events.jsonl.1`.
-Path resets are judged by measurement, not by word pattern (#1834): `git checkout [HEAD] -- <path>` and `git restore` without a foreign `--source` are checked with a read-only `git status` (uncommitted changes or unmeasurable → deny, clean → allow with notice), while ref-sourced forms only warn; see [ADR-0017](adr/0017-destructive-guard-scope.md) § Path reset.
-On Codex the guard is wired in `hooks/hooks-codex.json` too: Codex sends shell calls as `tool_name: "Bash"` (#1669) and honours the deny — measured 2026-10-20 on codex-cli 0.160.1, a `printf x > CLAUDE.md` was blocked and the file stayed unchanged (#1691). Rule source of truth: [`.claude/rules/parallel-sessions.md`](../.claude/rules/parallel-sessions.md) (PSA-003). The guard reads the text of the call; it is an accident guard for a cooperating agent, not a containment boundary ([SECURITY.md](../SECURITY.md) § What the guards are, and are not). `allow-destructive-ops: true` in Session Config no longer relaxes it (#2089); relax it with the hook profile ([below](#hook-runtime-profile-control-211)).
+Path resets are judged by measurement, not by word pattern (#1834): `git checkout [HEAD] -- <path>` and `git restore` without a foreign `--source` are checked with a read-only `git status` (uncommitted changes or unmeasurable → deny, clean → allow with notice), while ref-sourced forms only warn; see [ADR-0017](https://github.com/Kanevry/session-orchestrator/blob/main/docs/adr/0017-destructive-guard-scope.md) § Path reset.
+On Codex the guard is wired in `hooks/hooks-codex.json` too: Codex sends shell calls as `tool_name: "Bash"` (#1669) and honours the deny — measured 2026-10-20 on codex-cli 0.160.1, a `printf x > CLAUDE.md` was blocked and the file stayed unchanged (#1691). Rule source of truth: [`.claude/rules/parallel-sessions.md`](https://github.com/Kanevry/session-orchestrator/blob/main/.claude/rules/parallel-sessions.md) (PSA-003). The guard reads the text of the call; it is an accident guard for a cooperating agent, not a containment boundary ([SECURITY.md](../SECURITY.md) § What the guards are, and are not). `allow-destructive-ops: true` in Session Config no longer relaxes it (#2089); relax it with the hook profile ([below](#hook-runtime-profile-control-211)).
 
 ### enforcement-gates: the five gate keys (#800/#915)
 
@@ -591,7 +602,7 @@ resource-thresholds:
 signal (→ `critical`, coordinator-direct) or **two independent soft signals**
 agreeing (→ `warn`, cap 2). One soft signal alone is reported and acted on by
 nobody. Rationale and the measured firing rates are in
-[`.claude/rules/host-resources.md`](../.claude/rules/host-resources.md); the full
+[`.claude/rules/host-resources.md`](https://github.com/Kanevry/session-orchestrator/blob/main/.claude/rules/host-resources.md); the full
 rule table is in `skills/session-start/phase-4-5-resource-health.md`.
 
 **What the memory thresholds are compared against** is chosen by precedence, not
@@ -829,6 +840,8 @@ vault-integration:
 >
 > `load-worktree` (#2338) — the path the plugin marketplace source points at, since #2346 a symlink to a per-tag worktree under `<path>.tags/` — has no committed tier either: `--path` flag > `SO_LOAD_WORKTREE` env > `owner.yaml` `paths.load-worktree`; unset means nothing is advanced. A leading `~` is expanded. Resolver: `resolveLoadWorktreePath()` in `scripts/lib/load-worktree.mjs`; usage: `skills/npm-publish/SKILL.md` § Advance the load worktree.
 >
+> `quota-file` (#2485) — the quota state file an external operator tool writes — has no committed tier: `SO_QUOTA_FILE` env > `owner.yaml` `paths.quota-file`; unset means every role routes as today. A leading `~` is expanded; a relative value is never read and named once per session, in the session-start banner or on stderr. With a file set, the session start shows one quota line (silenced with `enable-host-banner: false`). The file is only read (schema, age limit, routing rules: `scripts/lib/wave-executor/quota-routing.mjs`); usage: `skills/wave-executor/references/wave-loop-dispatch.md` § Agent-Type Resolution, Quota routing first.
+>
 > The parsed config reports which tier won as `vault-integration.vault-dir-source` (`env`, `match`, `owner`, `committed`). This keeps maintainer-specific absolute paths out of version control. Resolvers: `scripts/lib/config.mjs` (`resolveVaultDir`, exported; `scripts/vault-backfill.mjs` resolves its stub root through it, #1094), `scripts/lib/config/host-paths.mjs` (`resolveHostPath`, used for `plan-baseline-path`) and `scripts/lib/named-baseline-resolver.mjs` (the `baselines:` / `vault-dirs:` match tier).
 >
 > **Fake-repoRoot trap (moved from CLAUDE.md Critical Gotchas, 2026-09-25).** A throwaway invocation of a vault writer (`mirrorNarrative()`, `vault-mirror.mjs`, the board writer) with a synthetic `repoRoot` does **not** land in a sandbox — the fake repo path only fakes the SOURCE, never the DESTINATION. A reviewer in this repo walked into exactly that.
@@ -909,7 +922,7 @@ vault-mirror:
 
 ## Memory Banner (#505)
 
-Opt-out configuration for the session-start memory-load banner. When session memory files are found and loaded at Phase 2.6, the orchestrator emits a `📚 Loaded from memory: N files` banner. Setting `enabled: false` silences the banner without affecting memory loading. PRD F2.3.
+Session-start Phase 6.7 summarizes memory and recent learning activity. Its own ranking uses up to five learnings and respects the decay settings. The banner can still show learning text when `learnings-surface-top-n` is `0`. Set `memory.banner.enabled` to `false` to silence it.
 
 All fields live under a top-level `memory` object in your Session Config host file (`CLAUDE.md` or `AGENTS.md`), for example:
 
@@ -921,7 +934,7 @@ memory:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `memory.banner.enabled` | boolean | `true` | When `true`, session-start Phase 2.6 emits a one-line banner listing how many memory files were loaded. When `false`, the banner is suppressed — memory files are still loaded and applied normally. PRD F2.3 / issue #505. |
+| `memory.banner.enabled` | boolean | `true` | Controls the Phase 6.7 banner when persistence is enabled. Disabling the banner leaves memory loading and Project Intelligence unchanged. |
 
 **Used by:** `scripts/lib/memory-banner.mjs`, `scripts/lib/config/memory.mjs`.
 
@@ -1248,7 +1261,7 @@ Files under a test-fixture directory (`fixtures`, `__fixtures__`, `testdata`, `t
 
 **Output:** one JSON line `{ schema, mode, range, status, verdict, checks[], totals, ms }`; `status ∈ clean|findings|degraded|skipped`, `verdict ∈ pass|warn|block`. Exit `0` = pass/warn/degraded/skipped, `3` = strict block, `1` = usage error.
 
-**Event:** `orchestrator.security.delta` carries counts only — no package names, paths or secret material. When `security-delta.mode` is not `off`, the session-start probe `security-pulse` (probe 21, `skills/session-start/references/phase-4-ssot-environment-check.md`) reports a last close that wrote no such event inside its own time span. Its background refresher can be switched off per host or process with `SO_SECURITY_PULSE_REFRESH=off` (the probe then only reads the cache).
+**Event:** `orchestrator.security.delta` carries counts only — no package names, paths or secret material. When `security-delta.mode` is not `off`, the session-start probe `security-pulse` (`skills/session-start/references/phase-4-banner-details.md`) reports a last close that wrote no such event inside its own time span. Its background refresher can be switched off per host or process with `SO_SECURITY_PULSE_REFRESH=off` (the probe then only reads the cache).
 
 The security pulse also reports private GitHub vulnerability reports in `triage`, including the age of the oldest report (#1902). Only the detached refresher calls `gh api --paginate` with `--jq '.[].created_at'` using the host's existing `gh` login for up to three distinct GitHub fetch remotes, in parallel after OSV with a 10-second timeout per remote; only timestamp lines enter the process. Network calls are budgeted at 15 + 30 + 10 s within the refresher's 60-second ceiling. The git steps have no deadline of their own; slow git can shorten the PVR part. It then remains due and runs at the next start. A separate repo-local-keyed cache stores counts and timestamps for six hours. If any remote is readable, its reports contribute to an `ok` result and update `last_ok_at`; failed remotes add `unreadable` only when nonzero and the banner reason `pvr-unreadable-<n>`, without an additional warning. An attempt where no remote is readable is retried after 30 minutes only if a remote was readable previously. A partial measurement with readable remotes uses the six-hour TTL. A repo whose reports were never readable (no access, as for a fork, or no `gh`) counts as settled and is checked again after six hours. Missing access or `gh` produces a banner only after a previous successful measurement; no advisory titles, bodies or IDs are persisted.
 
@@ -1486,7 +1499,7 @@ test:
 ## Design Review (#1452)
 
 **Default on, advisory, warn-only.**
-- **Waves:** when an Impl-Core or Impl-Polish wave changes UI files, wave-executor `references/wave-loop-review.md` step 5b reviews the rendered result. The findings are recorded and shown, not turned into work, unless `act-on-verdicts` is on.
+- **Waves:** when an Impl-Core or Impl-Polish wave changes UI files, wave-executor `references/wave-loop-review-gates.md` step 5b reviews the rendered result. The findings are recorded and shown, not turned into work, unless `act-on-verdicts` is on.
 - **Close:** session-end Phase 2.7 runs `scripts/design-review.mjs check`.
 
 | Outcome | When | Exit |
@@ -1651,7 +1664,7 @@ offload-first: false   # true = offloadable roles go to a witnessed-ready remote
 
 **Behaviour with `offload-first: true`.**
 
-- Only roles in `OFFLOADABLE_WAVE_ROLES` (`scripts/lib/wave-resource-gate.mjs`) move: wave roles `quality` / `test` → `test`, `ui` → `ui`, `perf` → `perf`. The table is NOT extended by this switch — build, lint and audit work is covered by the Quality wave's `test` role. `impl-core`, `security-review`, `migration`, `release`, `secrets`, `incident` and `refactor-crosscut` never leave the local host.
+- Only roles in `OFFLOADABLE_WAVE_ROLES` (`scripts/lib/wave-resource-gate.mjs`) move: wave roles `quality` / `test` → `test`, `ui` → `ui`, `perf` → `perf`. The table is NOT extended by this switch — build, lint and audit work is covered by the Quality wave's `test` role. `impl-core`, `security-review`, `migration`, `release`, `secrets`, `incident`, `refactor-crosscut` and the agent-mapping keys `security`, `db`, `compliance` never leave the local host.
 - The target is the FIRST declared `remote-hosts` entry whose `roles-allowed` carries the mapped role AND that is witnessed ready (`remoteReady: { 'build-host': true }` or an async `probeFn`). The gate still never probes the network itself, so the witness is mandatory for the switch to have any effect: without one, nothing offloads even with the switch on.
 - The HR-004 heavy-repo cap still binds the offloaded agent count.
 - No ready host for the role → the verdict is unchanged (`proceed`, or the `reduce`/`coordinator-direct` the resource rules computed) and `reasons` carries `offload-first: no ready host for '<role>' — staying local`.
@@ -1868,6 +1881,44 @@ loop-guard:
 
 **Used by:** `hooks/loop-guard.mjs`, `scripts/lib/config/loop-guard.mjs` (`_parseLoopGuard`). Issue #619.
 
+## Stop Gate (#2513)
+
+Opt-in `Stop` hook that runs checks when a headless run wants to stop, and keeps Claude working while they are red. It runs only when `stop-gate.enabled: true` AND nobody can answer in the session: CI markers, or `CLAUDE_CODE_ENTRYPOINT=sdk-*` (`claude -p`, as autopilot starts its runs) — the same test as `isInteractiveSession()` in `scripts/lib/telemetry/consent.mjs`. Interactive sessions and every other harness (no Claude Code entrypoint) are never gated. Successor of #366.
+
+On a stop the hook runs the commands in order and stops at the first red one:
+
+- **green** → exit 0, Claude stops, the attempt counter is deleted;
+- **red** → exit 2: the last 80 lines (at most 8,000 characters) of output go to stderr, which Claude reads before it tries again, plus the sentence "If a check is wrong or you can't reach something, don't work around it. Say what's blocking you." stdout carries a one-line `systemMessage`;
+- **red for the `max-attempts`-th time** in this session → exit 0 with a `systemMessage` "… still failing after N tries …", and the counter is reset. The `systemMessage` reaches the user (or the `stream-json` output), not Claude; the hook writes no `[blocked]` marker into the run's own report.
+
+The counter lives in `.orchestrator/runtime/stop-gate/<session-id>.json` (gitignored with `.orchestrator/runtime/`). If the gate cannot judge — config unreadable, a referenced `*-command` empty, a program that does not start, no session id in the payload — it lets Claude stop (exit 0) with one stderr line and a `systemMessage` "stop-gate: not run (…)" on stdout, so a misconfigured gate shows up in `claude -p` output. If the counter cannot be written, the gate also lets Claude stop (exit 0, `systemMessage` "stop-gate: counter not writable …"), because an unwritten counter would never reach `max-attempts`. It never exits 1: Claude Code treats that as a broken hook in every session.
+
+Entries may only name `test-command`, `typecheck-command` or `lint-command`; each resolves to its Session Config value. A literal command line is refused fail-open (exit 0, `systemMessage` "stop-gate: not run (literal commands are not allowed, use test-command|typecheck-command|lint-command)") and is not run: the hook starts commands outside Claude's permission check and sandbox, and the gate must not become a command surface beyond the ones `.claude/rules/security.md` § Session Config Command Trust lists. A check that is none of the three goes into a script that one of them names.
+
+The resolved commands run as argv without a shell (`spawnInGroup`, process-group kill on timeout). Each is split on whitespace; quotes are not interpreted. A command that needs a shell (quotes, `|`, `&&`, `;`, redirects, globs, `$`, `VAR=value` prefix) is refused as a configuration error — put it in a script and name the script.
+
+```yaml
+stop-gate:
+  enabled: false                       # opt-in; also needs a headless run
+  commands:                            # or a single `command: test-command`
+    - test-command                     # resolves to the Session Config value
+    - typecheck-command
+  max-attempts: 3
+  timeout-seconds: 600                 # budget for all commands of one stop
+```
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `stop-gate.enabled` | boolean | `false` | Only an explicit `true` arms the gate. |
+| `stop-gate.command` | string | — | One entry (`test-command`, `typecheck-command` or `lint-command`). Ignored when `commands` lists any. |
+| `stop-gate.commands` | list of strings | `[test-command]` | Entries run in order. Only `test-command`, `typecheck-command` and `lint-command`, each resolved to its Session Config value; any other entry is refused (see above). |
+| `stop-gate.max-attempts` | integer (1–10) | `3` | Red stops per session before the gate lets Claude stop. `3` means two retries. Values above 10 are capped at 10: each attempt may take up to 1,710 s, so without a cap one entry could hold a session almost without bound. |
+| `stop-gate.timeout-seconds` | integer (≥ 1) | `600` | Time budget for all commands of one stop; a command that runs past it counts as red (exit 124). Capped at 1,710 s, below the hook's `timeout: 1800` in `hooks/hooks.json`, because a hook killed by the harness renders no decision. |
+
+Only the `## Session Config` section is read: an example block elsewhere in CLAUDE.md does not arm the gate. Inside the block, an unindented line ends it — except a YAML comment such as `#- lint-command`. A line that reads as a markdown heading (`#` then a space and text, e.g. `# note`) ends the block even inside a ``` fence, because fence lines are dropped before parsing; indent such a comment. Kill switch: `SO_DISABLED_HOOKS=stop-gate`.
+
+**Used by:** `hooks/stop-gate.mjs`, `scripts/lib/config/stop-gate.mjs` (`_parseStopGate`). Issue #2513.
+
 ## Orphan Reaper (#1425 / #1432)
 
 Watchdog against orphaned descendants of quality-gate commands. On **2026-09-20** four orphaned `tsgo --noEmit` processes from another repo on the same host — two with PPID 1, 86–588 % CPU, up to 8.0 GB RSS each — drove the machine to 13 % free memory and a 67.4 load average. Part A of the PRD stops them at the source (process-group kill in the gate); this block configures part B, the net that catches what still escapes.
@@ -1999,7 +2050,7 @@ Control which hooks run, and how hard the destructive guard blocks, without edit
 
 The profile comes from the first source that names one. The disabled lists of the environment and `owner.yaml` are unioned; a listed hook is off under every profile.
 
-Safety hooks, which only `SO_DISABLED_HOOKS` / `SO_HOOK_PROFILE=minimal|off` in the launch environment can switch off: `pre-bash-destructive-guard`, `enforce-scope`, `enforce-commands`, `pre-bash-sessions-ledger-guard`, `pre-edit-sessions-ledger-guard`, `config-protection`, `pre-task-scope-disjoint`, `pre-bash-staging-fence`.
+Safety hooks, which only `SO_DISABLED_HOOKS` / `SO_HOOK_PROFILE=minimal|off` in the launch environment can switch off: `pre-bash-destructive-guard`, `enforce-scope`, `enforce-commands`, `pre-bash-sessions-ledger-guard`, `pre-edit-sessions-ledger-guard`, `config-protection`, `pre-task-scope-disjoint`, `codex-apply-patch-guard`.
 
 ### Profile bundles
 

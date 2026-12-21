@@ -39,7 +39,7 @@
  * the shared reconcile expiry calculation.
  */
 
-import { LEARNING_TYPE_REGISTRY, LEARNING_TTL_DAYS } from '../learnings/schema.mjs';
+import { hasSufficientSessionEvidence, LEARNING_TYPE_REGISTRY, LEARNING_TTL_DAYS } from '../learnings/schema.mjs';
 import { resolveRuleExpiryMs } from './expiry.mjs';
 
 /**
@@ -90,7 +90,8 @@ export const CONVERT_TYPES = new Set(
  * file gate, so an out-of-allow-list type is rejected as such even when it
  * carries file paths.
  *
- * Two further gates run AFTER the type + file gates succeed (issue #741):
+ * Additional gates after type and file checks:
+ *   - Session evidence (#2437): explicit evidence must also pass the index gate.
  *   - placeholder-insight (#741.2, always-on): an empty or recovery-stub
  *     insight would produce an empty rule body — rejected honestly rather
  *     than proposed with hollow content. `minInsightChars` additionally
@@ -137,6 +138,11 @@ export function classifyLearning(learning, { now, minInsightChars, ruleExpiryDay
       eligible: false,
       reason: `eligible type '${type}' but empty file_paths[] — cannot scope a conditional rule (propose with --file-paths to make this convertible)`,
     };
+  }
+
+  // Match the index before proposals consume backlog or delivery capacity (#2437).
+  if (!hasSufficientSessionEvidence(learning)) {
+    return { eligible: false, reason: 'insufficient session evidence' };
   }
 
   // Placeholder-insight gate (#741.2, always-on) — empty or recovery-stub

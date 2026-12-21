@@ -119,10 +119,10 @@ Output carries file, key name and class, never a value. Changing the user's own 
 A router only. It adds no review logic of its own.
 
 1. Collect the diff: `git diff HEAD --stat` (staged and unstaged together) and `git status --porcelain` for untracked files. If both are empty, say there is nothing to review and stop.
-2. **Claude Code:** dispatch the existing agent and show its report unchanged:
+2. **Claude Code:** Resolve `pluginManifest` and verify `security-reviewer` per `skills/_shared/platform-tools.md` § Agent Dispatch Pattern. If unavailable, report the missing review and stop. Show the agent's report unchanged.
 
    ```
-   Agent({ subagent_type: "session-orchestrator:security-reviewer",
+   Agent({ subagent_type: `${pluginManifest.name}:security-reviewer`,
            description: "Security review of the current diff",
            prompt: "Review the uncommitted changes against HEAD (git diff HEAD) plus these untracked files: <list>. Changed files: <list>. Report findings with file and line." })
    ```

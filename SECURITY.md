@@ -7,7 +7,7 @@
 | 5.x | Yes |
 | 4.x and earlier | No |
 
-Only the latest 5.x minor receives fixes. See [CHANGELOG.md](CHANGELOG.md) for the
+Only the latest 5.x minor receives fixes. See [CHANGELOG.md](https://github.com/Kanevry/session-orchestrator/blob/main/CHANGELOG.md) for the
 current release.
 
 ## Reporting a Vulnerability
@@ -221,12 +221,12 @@ Scope constraints change between waves:
 
 | Hook | Protects against |
 |---|---|
-| `pre-bash-destructive-guard.mjs` | Destructive shell commands in the **main** session, per the effective `blocked-commands.json` policy — at least the 14 floor rules from the plugin's policy, plus any additive overlay rules from the repo's policy (`block` or `warn` severity, each citing its source rule; see [Policy floor (blocked-commands)](#policy-floor-blocked-commands)). Reads the text of the tool call only; see [What the guards are, and are not](#what-the-guards-are-and-are-not). `allow-destructive-ops: true` in Session Config is ignored (it was agent-writable); the operator relaxes the guard from outside the agent's reach with `SO_HOOK_PROFILE` / host-local `owner.yaml` `hooks.profile`, or switches it off with `SO_DISABLED_HOOKS=pre-bash-destructive-guard`. |
+| `pre-bash-destructive-guard.mjs` | Destructive shell commands in the **main** session, per the effective `blocked-commands.json` policy — at least the 14 floor rules from the plugin's policy, plus any additive overlay rules from the repo's policy (`block` or `warn` severity, each citing its source rule; see [Policy floor (blocked-commands)](#policy-floor-blocked-commands)). Reads the text of the tool call only; see [What the guards are, and are not](#what-the-guards-are-and-are-not). `allow-destructive-ops: true` in Session Config is ignored (it was agent-writable); the launch environment sets `SO_HOOK_PROFILE` and can disable this guard with `SO_DISABLED_HOOKS=pre-bash-destructive-guard`. An agent can write host-local `owner.yaml`. Its `hooks.profile` may relax the guard but cannot disable it. |
 | `config-protection.mjs` | Edits that *loosen* a quality gate — lowered thresholds, added `eslint-disable`/`@ts-ignore`, rules flipped to `off`, widened `.gitleaks.toml` allowlists, relaxed tsconfig strictness. Warn-by-default, fail-open on internal error. |
-| `pre-bash-staging-fence.mjs` + `wave-scope-commit-guard.mjs` | Concurrent `git add` races between parallel wave-agents, and lint-staged sweeps that re-stage files outside wave scope. Rejects the commit rather than the edit. |
+| `wave-scope-commit-guard.mjs` | Commits that carry staged paths outside the active wave scope, including lint-staged sweeps that re-stage such files (sub-mode B). Rejects the commit rather than the edit. Races between parallel wave-agents on `git add` are no longer guarded mechanically: that part (`pre-bash-staging-fence.mjs` gates G3–G6 and sub-mode C) never ran and was removed in #2480; PSA-004 and PSA-007 cover it as rules. `pre-bash-staging-fence.mjs` now only records work trees and protects nothing. |
 
 The behavioural rules these guards mechanise are documented in
-[`.claude/rules/parallel-sessions.md`](.claude/rules/parallel-sessions.md) (PSA-003,
+[`.claude/rules/parallel-sessions.md`](https://github.com/Kanevry/session-orchestrator/blob/main/.claude/rules/parallel-sessions.md) (PSA-003,
 PSA-004, PSA-007).
 
 ### What the guards are, and are not
@@ -248,14 +248,13 @@ What they see, measured against the code:
 - The destructive-command guard no longer honours `allow-destructive-ops: true`
   in the Session Config block of `CLAUDE.md` / `AGENTS.md`: the guarded agent
   could write that line itself. The key is ignored with a stderr warning. The
-  operator relaxes the guard from outside the agent's reach (hook profile via
-  `SO_HOOK_PROFILE` at launch or host-local `owner.yaml` `hooks.profile`;
-  profile `relaxed` warns and runs two measured cases only, a truncating
-  redirect onto an unmodified git-tracked file and `git reset --hard` on a
-  clean tree, each only when written as one plain command, and denies
-  everything else) or turns it off with
-  `SO_DISABLED_HOOKS=pre-bash-destructive-guard`. This is not the only way past a
-  guard; the points above are others.
+  launch environment can set `SO_HOOK_PROFILE` or switch this guard off with
+  `SO_DISABLED_HOOKS=pre-bash-destructive-guard`. An agent with file access
+  can also edit `owner.yaml`. The [profile gate](hooks/_lib/profile-gate.mjs)
+  restricts `hooks.profile` and ignores requests in that file to disable
+  safety hooks. The `relaxed` profile warns and runs two measured cases only,
+  a truncating redirect onto an unmodified git-tracked file and
+  `git reset --hard` on a clean tree, each written as one plain command.
 
 How reports are handled: a further unrecognised spelling or command shape is a
 normal bug or hardening item, not a vulnerability. A guard that leaks data,
@@ -323,7 +322,7 @@ extend to the editor hooks: until 5.21.2 the post-edit typecheck hook ran
 The mitigation is review, not sandboxing: treat Session Config like code. Any diff
 touching a command-bearing key must show before/after. `custom-phases` additionally
 rejects shell metacharacters as defense-in-depth. Full trust model in
-[`.claude/rules/security.md`](.claude/rules/security.md).
+[`.claude/rules/security.md`](https://github.com/Kanevry/session-orchestrator/blob/main/.claude/rules/security.md).
 
 ## Prerequisites
 
@@ -375,6 +374,20 @@ rejects shell metacharacters as defense-in-depth. Full trust model in
    this scanner as a single file.
 
 ## Credential Safety
+
+**Background commands can finish outside the output check.** The SEC-008
+[output detector](scripts/lib/secret-output-detector.mjs) can only inspect the
+output Claude Code gives the [Bash and Monitor hook](hooks/post-bash-write-verify.mjs)
+at `PostToolUse`. It does not open files named by `backgroundOutputPath`.
+[Claude Code 2.1.349](https://github.com/anthropics/claude-code/releases/tag/v2.1.349)
+can move a long sleep to the background when the command times out.
+
+In a local Claude Code 2.1.352 check (#2512), a synthetic marker reached the
+hook after a foreground command. With `run_in_background` or a 3-second timeout
+on a command containing `sleep 12`, the hook received the launch result.
+The command finished, but no later `PostToolUse` delivered the marker.
+Keep credentials out of command output at the source. A quiet hook gives no
+assurance about a background log.
 
 - Secrets are read from the environment or a gitignored `.env.local`, never written
   into repo files by the plugin.

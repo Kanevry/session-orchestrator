@@ -40,7 +40,7 @@ import {
   writeTelemetryState,
   TELEMETRY_JSON_PATH,
 } from './consent.mjs';
-import { buildUsagePing, projectUsagePing, normalizeSessionProfile } from './schema.mjs';
+import { buildUsagePing, projectUsagePing, normalizeSessionProfile, loadRoster, filterRosterNames, isUsagePingVersion } from './schema.mjs';
 import { ensureAnonId } from './anon-id.mjs';
 import { peekAll, enqueue, clear, queueStats } from './queue.mjs';
 import { loadOwnerConfig } from '../owner-yaml.mjs';
@@ -49,8 +49,10 @@ import { readEventsWithRotations } from '../events.mjs';
 import { resolveEventsLedgerRoot } from '../platform.mjs';
 import { resolveLedgerPath } from '../ledger-path.mjs';
 import { readCanonicalSessions } from '../sessions-canonical.mjs';
+import { readProcessLocalSessionIds } from '../session-identity/own-session.mjs';
 import { resolvePrivateConfigDir } from '../config/private-config-dir.mjs';
-import { readSessionProfile } from '../state-md.mjs';
+import { parseStateMd, readSessionProfile } from '../state-md.mjs';
+import { UUID_RE } from '../session-id.mjs';
 import { resolveStateMdWriteTarget } from '../state-md/frontmatter-mutators.mjs';
 
 // ---------------------------------------------------------------------------
@@ -268,22 +270,18 @@ function realOrSelf(p) {
  * sorts last and is never chosen over a dated one.
  *
  * @param {Array<object>} records — canonical session records.
+ * @param {{completedOnly?: boolean}} [opts] Daily catch-up ignores open rows.
  * @returns {object|null}
  */
-function mostRecentSession(records) {
+function mostRecentSession(records, { completedOnly = false } = {}) {
   let best = null;
-  let bestTs = '';
+  let bestMs = -Infinity;
   for (const rec of records) {
-    if (!rec || typeof rec !== 'object') continue;
-    const ts =
-      typeof rec.completed_at === 'string' && rec.completed_at
-        ? rec.completed_at
-        : typeof rec.started_at === 'string'
-          ? rec.started_at
-          : '';
-    if (ts && ts > bestTs) {
+    let ms = typeof rec?.completed_at === 'string' ? Date.parse(rec.completed_at) : NaN;
+    if (!completedOnly && Number.isNaN(ms) && typeof rec?.started_at === 'string') ms = Date.parse(rec.started_at);
+    if (ms > bestMs) {
       best = rec;
-      bestTs = ts;
+      bestMs = ms;
     }
   }
   return best;
@@ -306,9 +304,11 @@ function mostRecentSession(records) {
  * Never throws.
  *
  * @param {string} metricsDir — `<repoRoot>/.orchestrator/metrics`.
+ * @param {string|null} [expectedId] Raw ID of the ledger row, when known.
+ * @param {object} [expectedSession] Ledger label and mode for a potentially reused raw ID.
  * @returns {string|null}
  */
-export function readSessionProfileForMetricsDir(metricsDir) {
+export function readSessionProfileForMetricsDir(metricsDir, expectedId = null, expectedSession) {
   try {
     // metricsDir is `<repoRoot>/.orchestrator/metrics` by construction (every
     // caller builds it that way); two levels up is the repo root.
@@ -321,7 +321,17 @@ export function readSessionProfileForMetricsDir(metricsDir) {
     // lost, and an omitted optional field needs no operator action.
     const { path: stateMdPath, rejected } = resolveStateMdWriteTarget(repoRoot);
     if (rejected) return null;
-    return readSessionProfile(fs.readFileSync(stateMdPath, 'utf8'));
+    const contents = fs.readFileSync(stateMdPath, 'utf8');
+    if (expectedId) {
+      const state = parseStateMd(contents)?.frontmatter;
+      if (state?.['session-id'] !== expectedId) return null;
+      if (expectedSession) {
+        const label = expectedSession.semantic_session_id ?? expectedSession.session_id;
+        if (state.session && state.session !== label) return null;
+        if (state['session-type'] && state['session-type'] !== expectedSession.session_type) return null;
+      }
+    }
+    return readSessionProfile(contents);
   } catch {
     return null;
   }
@@ -330,7 +340,7 @@ export function readSessionProfileForMetricsDir(metricsDir) {
 /**
  * Events window this reader needs retained (#1401 part 3), in days — a CHOSEN
  * ceiling, not a derived value. `deriveSessionFromEvents` loads the whole
- * rotated ledger (no time filter) and keeps the LATEST
+ * rotated ledger (no time filter) and keeps the latest matching
  * `orchestrator.session.started`, so what it needs retained is that one
  * record; 1 day is the assumed maximum age of that record when a flush reads
  * it. Nothing in this module bounds that age: `buildBatch`'s
@@ -357,16 +367,9 @@ export const REQUIRED_EVENTS_WINDOW_DAYS = 1;
  * measured. `events.jsonl` is written on every SessionStart, independent of
  * `/close`, so it is the source that survives a killed session.
  *
- * NEVER FABRICATES: when no `orchestrator.session.started` record carries a mode,
- * `session_type` is returned absent, and the caller emits `'unknown'`.
- *
- * Deliberate simplification (named ceiling): the LAST `session.started` record
- * wins and the LAST record of any kind supplies `completed_at`. That conflates a
- * session with the tail of a peer's events in a shared working copy. It is the
- * same precision the ledger path already offers (`mostRecentSession`), it costs
- * one linear pass, and the `session_record: 'derived'` marker tells the reader it
- * is a reconstruction. Revisit if events.jsonl ever carries interleaved sessions
- * that must be told apart — the `session_id` field is already there for it.
+ * The latest start anchors this offline read. Its raw ID selects the plan and
+ * last sign of activity, even if a peer also wrote to the ledger. An unmeasured
+ * mode stays absent, so the caller emits 'unknown'. The ID remains local.
  *
  * Never throws.
  *
@@ -382,14 +385,49 @@ export const REQUIRED_EVENTS_WINDOW_DAYS = 1;
  *   gap kinds, because a verdict nothing surfaces is a verdict nobody acts on.
  */
 export function deriveSessionFromEvents(metricsDir) {
+  const selected = readSessionWindow(metricsDir);
+  warnPartialReconstruction(selected);
+  const { session, source, ledger_complete, ledger_gaps } = selected;
+  return { session, source, ledger_complete, ledger_gaps };
+}
+
+// #1423: report missing archives only for the selected reconstruction.
+// A probe for a later resume can leave the canonical ledger in charge.
+function warnPartialReconstruction({ ledger_complete, ledger_gaps }) {
+  if (ledger_complete !== false) return;
+  const kinds = [...new Set(ledger_gaps.map(gap => gap?.kind ?? 'unknown'))].sort();
+  try {
+    process.stderr.write(
+      `⚠ telemetry: events ledger INCOMPLETE — ${ledger_gaps.length} gap(s) ` +
+        `[${kinds.join(', ')}]; the session facts below are reconstructed from a PARTIAL read\n`,
+    );
+  } catch { /* A closed hook stream must not discard the gap verdict. */ }
+}
+
+/** Raw IDs only. A shared semantic label cannot settle a mismatch. */
+function eventSessionId(record) {
+  return typeof record?.session_id === 'string' ? record.session_id.trim() || null : null;
+}
+
+// Keep the join key inside this module. buildBatch also uses it to filter the
+// skill ledger before projecting the usage ping.
+function readSessionWindow(metricsDir, {
+  nativeId = null, invocations = [], attested = false, after = -Infinity, through = Infinity,
+} = {}) {
+  // A harness can read a different repo offline. Bind its ID only when one
+  // of the target repo's ledgers witnesses it. A skill call can survive a
+  // missing events archive, even one containing the session's entire run.
+  const isOwn = row => eventSessionId(row) === nativeId;
+  const knownId = nativeId && (attested || invocations.some(isOwn)) ? nativeId : null;
+  const bounded = Number.isFinite(after) || Number.isFinite(through);
   try {
     // #1407: read ACROSS rotation boundaries. This reconstruction is the ONLY
     // source of session facts whenever `sessions.jsonl` has no usable record,
     // and its sibling window is `DAILY_FLUSH_MS` (24 h) — so a rotation between
     // a session's start and its flush silently truncated it.
     //
-    // CEILING (BV-004): the reader loads the active file AND every archive
-    // fully into memory — up to ~60 MB transient at the default
+    // CEILING (BV-004): the reader scans the active file AND every archive.
+    // With no known ID it retains all events — up to ~60 MB at the default
     // `max-size-mb: 10` / `max-backups: 5`. Measured 2026-09-20 A/B in ONE
     // process on exactly that worst case (60 MB / 6 sources / 293,994 records,
     // host loadavg 11.2): median 25.5 ms → 215.8 ms, i.e. +190 ms, which is
@@ -399,112 +437,88 @@ export function deriveSessionFromEvents(metricsDir) {
     const ledger = readEventsWithRotations(undefined, {
       // #1514: the repo's one ledger (identity unless metricsDir is in a linked worktree).
       filePath: path.join(resolveEventsLedgerRoot(metricsDir), 'events.jsonl'),
+      filter: knownId ? isOwn : undefined,
     });
     const events = ledger.events;
     // A missing archive is a GAP, never an empty window (#1407 AC-3). Carried
     // on EVERY return below, including the empty ones — that is precisely where
     // a deleted archive and a quiet period are otherwise indistinguishable.
     const ledgerVerdict = { ledger_complete: ledger.complete, ledger_gaps: ledger.gaps };
-    // Visibility (#1423): the field had ZERO production consumers — a measured
-    // gap reached nobody. ONE stderr line, at the single point the verdict is
-    // formed, so every return below is covered by construction. Diagnostics on
-    // stderr, never stdout (cli-design.md); no new event, because the gap is a
-    // property of the LEDGER and an event about it would land in the same file.
-    if (ledger.complete === false) {
-      const kinds = [...new Set((ledger.gaps ?? []).map((g) => g?.kind ?? 'unknown'))].sort();
-      process.stderr.write(
-        `⚠ telemetry: events ledger INCOMPLETE — ${ledger.gaps.length} gap(s) ` +
-          `[${kinds.join(', ')}]; the session facts below are reconstructed from a PARTIAL read\n`,
-      );
-    }
     if (!Array.isArray(events) || events.length === 0) {
-      return { session: {}, source: 'absent', ...ledgerVerdict };
+      return { session: {}, sessionId: knownId, source: 'absent', ...ledgerVerdict };
     }
 
+    // Once bound, a peer's start must never fill a missing measurement.
+    const boundId = knownId ?? (nativeId && events.some(isOwn) ? nativeId : null);
+    let start = null;
     let startedAt = null;
-    let sessionType = null;
-    let lastTs = null;
-    // `orchestrator.session.shape_resolved` (scripts/lib/session-shape.mjs) is
-    // the plan-time measurement: it fires AFTER the operator picked a mode, and
-    // it is the only event carrying `session_profile`. `session.started`'s mode
-    // predates the choice, and the STATE.md profile read below evaporates the
-    // moment STATE.md is rewritten — so when a shape record exists it wins for
-    // BOTH fields. Latest wins; absent ⇒ the pre-existing behaviour, unchanged.
-    //
-    // "Latest" is decidable only for a record carrying a parseable timestamp. An
-    // UNDATED record has no place in that order and must never displace a dated
-    // one (the earlier `ts === null` disjunct inverted exactly that). It is kept
-    // separately and used only when no dated shape record exists AND the
-    // pre-existing sources below yielded nothing.
-    let shapeType = null;
-    let shapeProfile = null;
-    let shapeTs = null;
-    let undatedShapeType = null;
-    let undatedShapeProfile = null;
+    let startMs = -Infinity;
+    for (const ev of events) {
+      if (ev?.event !== 'orchestrator.session.started') continue;
+      if (boundId && eventSessionId(ev) !== boundId) continue;
+      const ts = typeof ev.started_at === 'string' && Number.isFinite(Date.parse(ev.started_at))
+        ? ev.started_at : ev.timestamp;
+      const ms = typeof ts === 'string' ? Date.parse(ts) : NaN;
+      if (ms > after && ms <= through && ms >= startMs) {
+        start = ev;
+        startedAt = ts;
+        startMs = ms;
+      }
+    }
 
+    const sessionId = boundId ?? eventSessionId(start);
+    let lastTs = null;
+    let lastMs = -Infinity;
+    let plan = null;
+    let planMs = -Infinity;
+    let undatedPlan = null;
     for (const ev of events) {
       if (!ev || typeof ev !== 'object') continue;
-      const ts = typeof ev.timestamp === 'string' && !Number.isNaN(Date.parse(ev.timestamp)) ? ev.timestamp : null;
-      if (ts && (lastTs === null || ts > lastTs)) lastTs = ts;
-      if (ev.event === 'orchestrator.session.shape_resolved') {
-        const type = typeof ev.session_type === 'string' && ev.session_type.trim() !== '' ? ev.session_type.trim() : null;
-        // OMITTED, never null, when the session has no profile — only a
-        // present string may overwrite an earlier reading.
-        const profile =
-          typeof ev.session_profile === 'string' && ev.session_profile.trim() !== '' ? ev.session_profile.trim() : null;
-        if (ts !== null) {
-          if (shapeTs === null || ts >= shapeTs) {
-            shapeTs = ts;
-            if (type !== null) shapeType = type;
-            if (profile !== null) shapeProfile = profile;
-          }
-        } else if (undatedShapeType === null && undatedShapeProfile === null) {
-          undatedShapeType = type;
-          undatedShapeProfile = profile;
-        }
-        continue;
+      if ((start || boundId) && eventSessionId(ev) !== sessionId) continue;
+      const ms = typeof ev.timestamp === 'string' ? Date.parse(ev.timestamp) : NaN;
+      // An undated plan cannot be placed on either side of a known close.
+      if (bounded && !(ms > after && ms <= through)) continue;
+      // Older ledgers without IDs can only separate sequential sessions by
+      // time. A keyed plan can predate a compact/resume of the same raw ID.
+      if (!sessionId && ms < startMs) continue;
+      if (ms >= lastMs) {
+        lastMs = ms;
+        lastTs = ev.timestamp;
       }
-      if (ev.event !== 'orchestrator.session.started') continue;
-      // `mode` is what session-start writes; `session_type` is the ledger's own
-      // name for the same fact. Read both — neither is guaranteed present.
-      const mode = typeof ev.session_type === 'string' ? ev.session_type : ev.mode;
-      const started = typeof ev.started_at === 'string' ? ev.started_at : ts;
-      if (started && (startedAt === null || started >= startedAt)) {
-        startedAt = started;
-        sessionType = typeof mode === 'string' && mode.trim() !== '' ? mode.trim() : null;
+      if (ev.event !== 'orchestrator.session.shape_resolved') continue;
+      if (ms >= planMs) {
+        plan = ev;
+        planMs = ms;
+      } else if (Number.isNaN(ms)) {
+        undatedPlan ??= ev;
       }
     }
 
-    if (shapeType !== null) sessionType = shapeType;
-    // An undated shape record is the weakest reading there is: it wins over
-    // nothing at all, and over nothing else. A dated shape record (shapeTs) or
-    // a `session.started` mode both outrank it.
-    // Type and profile are read as a PAIR from the same record, so the undated
-    // fallback is taken as a pair too — never spliced onto a type another source
-    // supplied.
-    let profile = shapeProfile;
-    if (shapeTs === null && sessionType === null) {
-      sessionType = undatedShapeType;
-      profile = undatedShapeProfile;
-    }
-
+    // A later plan without a profile clears an earlier ultradeep profile.
+    // Undated plans are weaker than either dated plans or a measured mode.
+    const text = value => typeof value === 'string' ? value.trim() || null : null;
+    const mode = text(start?.session_type) ?? text(start?.mode);
+    if (!plan && !mode) plan = undatedPlan;
+    const sessionType = text(plan?.session_type) ?? mode;
+    const profile = text(plan?.session_profile);
     if (startedAt === null && sessionType === null && profile === null) {
-      return { session: {}, source: 'absent', ...ledgerVerdict };
+      return { session: {}, sessionId, source: 'absent', ...ledgerVerdict };
     }
 
     const session = {};
     if (sessionType !== null) session.session_type = sessionType;
     if (profile !== null) session.session_profile = profile;
     if (startedAt !== null) session.started_at = startedAt;
-    // completed_at is the last life-sign, never the wall clock — the same
-    // omit-never-fabricate contract session-close-backfill.mjs uses (#914 R1).
-    if (lastTs !== null && startedAt !== null && lastTs >= startedAt) session.completed_at = lastTs;
+    // A recorded completion outranks a last sign of activity. Neither comes
+    // from the wall clock (#914 R1).
+    if (startedAt !== null && Number.isFinite(through)) session.completed_at = new Date(through).toISOString();
+    else if (lastTs !== null && startedAt !== null && lastMs >= startMs) session.completed_at = lastTs;
 
-    return { session, source: 'derived', ...ledgerVerdict };
+    return { session, sessionId: sessionId ?? eventSessionId(plan), source: 'derived', ...ledgerVerdict };
   } catch {
     // No verdict was ever produced — `null`, not `false`: a measurement that
     // did not happen is not a measured zero.
-    return { session: {}, source: 'absent', ledger_complete: null, ledger_gaps: [] };
+    return { session: {}, sessionId: knownId, source: 'absent', ledger_complete: null, ledger_gaps: [] };
   }
 }
 
@@ -525,16 +539,95 @@ function skillInvocationsPathFor(metricsDir) {
   return path.join(metricsDir, 'skill-invocations.jsonl');
 }
 
+// Canonical session_id is usually a human-readable label. Skill invocations
+// and events carry the harness ID instead. Older sessions sometimes used the
+// raw UUID in both ledgers.
+function ledgerRawId(record) {
+  const raw = typeof record?.raw_session_id === 'string' ? record.raw_session_id.trim() : '';
+  if (raw) return raw;
+  const id = eventSessionId(record);
+  return id && UUID_RE.test(id) ? id : null;
+}
+
+// A SessionEnd hook attests its own ID. An environment variable alone can
+// instead belong to the caller inspecting a different project offline. In
+// that case require a local witness before preferring it to this repo's
+// latest session.
+function selectSessionWindow(dir, sessions, invocations, { rawSessionId, env, daily, discarded }) {
+  const usable = row => typeof row?.started_at === 'string' && Number.isFinite(Date.parse(row.started_at))
+    && !(Array.isArray(row._backfill_incomplete_fields) && row._backfill_incomplete_fields.includes('started_at'));
+  const absent = { session: {}, source: 'absent', sessionId: null, ledger_complete: null, noWindow: true };
+  const fromLedger = session => ({ session, sessionId: ledgerRawId(session), source: 'ledger', ledger_complete: null });
+  // Legacy completion without a start. A discarded predecessor may only
+  // shorten the window, never supply a mode, profile or skill.
+  function selectRecord(closed) {
+    if (!closed) return absent;
+    const nativeId = ledgerRawId(closed);
+    // As in findRecordedSession, two native UUIDs must agree.
+    const id = eventSessionId(closed);
+    if (nativeId && id && UUID_RE.test(id) && UUID_RE.test(nativeId) && id !== nativeId) return absent;
+    const through = Date.parse(closed.completed_at);
+    const sameClose = row => row !== closed && ledgerRawId(row) === nativeId
+      && Date.parse(row.completed_at) === through && (row.session_id !== closed.session_id || usable(row) !== usable(closed));
+    if (nativeId && (sessions.some(sameClose) || discarded.some(sameClose))) return absent;
+    if (usable(closed)) return fromLedger(closed);
+    if (!nativeId) return absent;
+    const previous = mostRecentSession(
+      sessions.concat(discarded).filter(row => ledgerRawId(row) === nativeId && Date.parse(row.completed_at) < through),
+      { completedOnly: true },
+    );
+    const after = previous ? Date.parse(previous.completed_at) : -Infinity;
+    return { ...readSessionWindow(dir, { nativeId, attested: true, after, through }), through };
+  }
+  // Startup and daily catch-up can inherit the active session’s ID.
+  if (daily) {
+    const closed = mostRecentSession(sessions, { completedOnly: true });
+    return selectRecord(closed);
+  }
+
+  const target = rawSessionId || readProcessLocalSessionIds({ env })[0];
+  // SessionEnd passes null without a usable stdin UUID. Require a local
+  // witness in that case. Offline inspection omits the hook ID.
+  if (rawSessionId === null && !target) return absent;
+  // An undated row still witnesses its owner's ID even though it cannot
+  // supply the time window.
+  const matching = target ? sessions.filter(row => ledgerRawId(row) === target) : [];
+  const own = mostRecentSession(matching);
+  if (own) {
+    // Resume reuses the harness ID. Only a later start can supersede a
+    // recorded completion. Late skills or teardown events alone cannot.
+    const after = Date.parse(own.completed_at);
+    if (Number.isFinite(after)) {
+      const resumed = readSessionWindow(dir, { nativeId: target, attested: true, after });
+      if (usable(resumed.session)) return resumed;
+    }
+    return selectRecord(own);
+  }
+  const latest = mostRecentSession(sessions);
+  if (!target && usable(latest)) return selectRecord(latest);
+
+  // The replacement can lack a raw ID. A previously observed close of
+  // this UUID still bounds the hook's event fallback.
+  const prior = target && mostRecentSession(discarded.filter(row => ledgerRawId(row) === target), { completedOnly: true });
+  const derived = readSessionWindow(dir, {
+    nativeId: target, invocations, attested: Boolean(rawSessionId || matching.length || prior),
+    after: prior ? Date.parse(prior.completed_at) : -Infinity,
+  });
+  if (prior && !usable(derived.session)) return absent;
+  if (target && derived.sessionId === target) return derived;
+  if (rawSessionId === null) return absent;
+  return usable(latest) ? selectRecord(latest) : derived;
+}
+
 /**
  * Build ONE whitelist-projected usage-ping record from the local JSONL streams.
  *
  * Reads `<metricsDir>/sessions.jsonl` (via `readCanonicalSessions`, #1186 — the
  * #1167 newest-wins-per-`session_id` / `supersedes` collapse) +
- * `<metricsDir>/skill-invocations.jsonl`. The most-recently-written CANONICAL
- * session record (`mostRecentSession`, above) defines the session window:
- * skill-invocations whose `timestamp >=` its `started_at` are included. When no
- * session record exists, the ping falls back to `session_type: 'other'`,
- * `duration_bucket: '<15m'`, and the invocations of the last 24 hours.
+ * `<metricsDir>/skill-invocations.jsonl`. The raw hook ID, or a locally witnessed
+ * environment ID, selects the matching session. Offline reads use the latest
+ * canonical session. Missing ledger records fall back to matching events.
+ * A known raw ID scopes skills too. Without a start, use the past 24 hours.
  *
  * anon-ID handling (persist=true, the send path): `ensureAnonId` runs on the
  * telemetry.json record; a created/rotated ID is persisted via
@@ -548,6 +641,8 @@ function skillInvocationsPathFor(metricsDir) {
  * Never throws — an internal failure returns `{ record: null, reason }`.
  *
  * @param {object} [opts]
+ * @param {string|null} [opts.rawSessionId] Local SessionEnd ID. Pass null for an unidentified end, omit for offline inspection.
+ * @param {boolean} [opts.daily] Use the last completed session for a startup or daily catch-up.
  * @param {string} [opts.metricsDir]       Metrics dir (default `<cwd>/.orchestrator/metrics`).
  * @param {NodeJS.ProcessEnv} [opts.env]   Env source (default process.env).
  * @param {object} [opts.ownerConfig]      Parsed owner.yaml (default: loaded here).
@@ -558,6 +653,8 @@ function skillInvocationsPathFor(metricsDir) {
  * @returns {{ record: object|null, reason?: string }}
  */
 export function buildBatch({
+  rawSessionId,
+  daily = false,
   metricsDir,
   env = process.env,
   ownerConfig,
@@ -579,48 +676,29 @@ export function buildBatch({
     // worktree for a session started there; deriveSessionFromEvents maps the
     // events fallback the same way) — sessions via the one-ledger root
     // (#1514/#1584), skill-invocations via skillInvocationsPathFor().
-    const sessions = readCanonicalSessions({ filePath: path.join(resolveEventsLedgerRoot(dir), 'sessions.jsonl') });
+    const discarded = [];
+    const sessions = readCanonicalSessions({
+      filePath: path.join(resolveEventsLedgerRoot(dir), 'sessions.jsonl'),
+      onDiscarded: row => discarded.push(row),
+    });
     const invocations = readJsonlFile(skillInvocationsPathFor(dir), { skipInvalid: true });
 
-    const sessionRecord = mostRecentSession(sessions);
-
-    let windowInvocations;
-    let sessionForPing;
-    /** @type {'ledger'|'derived'|'absent'} */
-    let sessionRecordSource = 'ledger';
-    // #1416: the events-ledger completeness verdict, carried to the ping as its
-    // own optional boolean. Stays `null` on the LEDGER branch by construction —
-    // that branch never reads events.jsonl, so it has nothing to report, and
-    // `buildUsagePing` omits the key for anything that is not a real boolean.
-    /** @type {boolean|null} */
-    let ledgerComplete = null;
-    if (sessionRecord && typeof sessionRecord.started_at === 'string' && !Number.isNaN(Date.parse(sessionRecord.started_at))) {
-      const startMs = Date.parse(sessionRecord.started_at);
-      windowInvocations = invocations.filter((rec) => {
-        const t = Date.parse(rec?.timestamp);
-        return !Number.isNaN(t) && t >= startMs;
-      });
-      sessionForPing = sessionRecord;
-      sessionRecordSource = 'ledger';
-    } else {
-      // No usable LEDGER record → reconstruct from events.jsonl, which is
-      // written on every SessionStart and therefore survives a killed session
-      // (see deriveSessionFromEvents). Only when THAT also yields nothing does
-      // the ping fall back to `session_type: 'unknown'` — never to a
-      // measured-looking 'other'.
-      const derived = deriveSessionFromEvents(dir);
-      sessionForPing = derived.session;
-      sessionRecordSource = derived.source;
-      ledgerComplete = derived.ledger_complete;
-
-      const derivedStartMs = Date.parse(sessionForPing.started_at);
-      const cutoff = (Number.isNaN(Date.parse(nowIso)) ? Date.now() : Date.parse(nowIso)) - DAILY_FLUSH_MS;
-      const windowStart = Number.isNaN(derivedStartMs) ? cutoff : derivedStartMs;
-      windowInvocations = invocations.filter((rec) => {
-        const t = Date.parse(rec?.timestamp);
-        return !Number.isNaN(t) && t >= windowStart;
-      });
-    }
+    const selected = selectSessionWindow(dir, sessions, invocations, { rawSessionId, env, daily, discarded });
+    warnPartialReconstruction(selected);
+    const { session: sessionForPing, source: sessionRecordSource, sessionId } = selected;
+    const start = Date.parse(sessionForPing.started_at);
+    const end = selected.through ?? (daily || sessionRecordSource === 'ledger' ? Date.parse(sessionForPing.completed_at) : NaN);
+    const cutoff = (Number.isNaN(Date.parse(nowIso)) ? Date.now() : Date.parse(nowIso)) - DAILY_FLUSH_MS;
+    const windowStart = Number.isNaN(start) ? cutoff : start;
+    const noWindow = selected.noWindow || (Number.isNaN(start) && (daily || Number.isFinite(selected.through)));
+    const windowInvocations = noWindow ? [] : invocations.filter((rec) => {
+      // Older records may only name a session label. Keep matching labels
+      // and unkeyed calls in that window, never a different session's ID.
+      const id = eventSessionId(rec);
+      if (sessionId ? id !== sessionId : id && id !== sessionForPing.session_id) return false;
+      const t = Date.parse(rec?.timestamp);
+      return t >= windowStart && (Number.isNaN(end) || t <= end);
+    });
 
     const cfg = ownerConfig ?? loadOwnerConfig().config;
 
@@ -633,9 +711,19 @@ export function buildBatch({
       roster,
       consentState,
       sessionRecordSource,
-      sessionProfile: readSessionProfileForMetricsDir(dir),
-      ledgerComplete,
+      // Both backfill and direct event reconstruction own the type/profile
+      // pair. Even a matching STATE.md can still describe a superseded plan.
+      sessionProfile: !daily && sessionRecordSource === 'ledger' && sessionId
+        && !sessionForPing._backfill_source && !sessionForPing.session_profile
+        ? readSessionProfileForMetricsDir(dir, sessionId, sessionForPing) : null,
+      ledgerComplete: selected.ledger_complete,
     });
+
+    // Ingest rejects the entire batch for an unavailable version. Keep the
+    // backlog intact until the installation is repaired. Preview stays usable.
+    if (persist && ping.plugin_version === 'unknown') {
+      return { record: null, reason: 'build-error: unavailable plugin version' };
+    }
 
     const target = statePath || TELEMETRY_JSON_PATH;
     const { record: stateRecord } = readTelemetryState({ path: target });
@@ -677,20 +765,25 @@ export function buildBatch({
  *       the queue grows 1 → 2 → 3 … and never drains again.
  *
  * The fix is a boundary invariant, not a one-off patch: **a queued record can
- * never carry what a freshly built one cannot.** Every queued entry passes the
- * SAME two steps the builder applies — `projectUsagePing` field projection, then
- * the `normalizeSessionProfile` whitelist (unlisted ⇒ the key is DROPPED, per
- * that function's omit-don't-degrade contract).
+ * never carry what a freshly built one cannot.** Recheck the fields, session
+ * profile and names against the installed roster without moving names between
+ * skills and commands. An older installation may have used a different roster.
  *
  * @param {unknown} batch A record as read back from the offline queue.
+ * @param {{skills: Set<string>, commands: Set<string>}} [roster] Current installation.
  * @returns {object} The projected + normalised record safe to hand to the sender.
  */
-export function sanitizeQueuedRecord(batch) {
+export function sanitizeQueuedRecord(batch, roster = loadRoster()) {
   const record = projectUsagePing(batch);
   if ('session_profile' in record) {
     const profile = normalizeSessionProfile(record.session_profile);
     if (profile === null) delete record.session_profile;
     else record.session_profile = profile;
+  }
+  for (const key of ['skills', 'commands']) {
+    if (record.record_kind === 'usage-ping' && record.schema_version === 1 && Array.isArray(record[key])) {
+      record[key] = filterRosterNames(record[key], roster[key]);
+    } else delete record[key];
   }
   return record;
 }
@@ -727,6 +820,8 @@ function isSchemaRejection(err) {
  * @param {NodeJS.ProcessEnv} [opts.env]   Env source (default process.env).
  * @param {number} [opts.timeoutMs]        POST timeout (default POST_TIMEOUT_MS).
  * @param {(batches: object[]) => Promise<void>} [opts.sender] Injected sender (default: network POST).
+ * @param {string|null} [opts.rawSessionId] Local SessionEnd ID. Pass null for an unidentified end, omit for offline inspection.
+ * @param {boolean} [opts.daily] Use the last completed session for a startup or daily catch-up.
  * @param {string} [opts.metricsDir]       Metrics dir override.
  * @param {string} [opts.statePath]        telemetry.json path override.
  * @param {string} [opts.queuePath]        queue path override.
@@ -746,6 +841,8 @@ export async function flush({
   env = process.env,
   timeoutMs = POST_TIMEOUT_MS,
   sender,
+  rawSessionId,
+  daily = false,
   metricsDir,
   statePath,
   queuePath,
@@ -786,7 +883,11 @@ export async function flush({
 
   // Build the batch (this lazily mints + persists the anon-ID — only reachable
   // here, i.e. strictly after the gate).
+  const roster = loadRoster();
   const { record, reason } = buildBatch({
+    roster,
+    rawSessionId,
+    daily,
     metricsDir,
     env,
     ownerConfig: cfg,
@@ -809,7 +910,11 @@ export async function flush({
   // Drain the existing queue together with the new record in ONE send. Every
   // queued record is re-normalised at this boundary — see sanitizeQueuedRecord
   // for the privacy + poison-queue defect that made this necessary.
-  const queuedBatches = peekAll({ path: queuePath }).map((entry) => sanitizeQueuedRecord(entry.batch));
+  const queuedBatches = peekAll({ path: queuePath })
+    .map((entry) => sanitizeQueuedRecord(entry.batch, roster))
+    // Older builds queued 'unknown' or unchecked manifest strings. Keep the
+    // original version or omit the v1 ping. Never relabel a historical record.
+    .filter((ping) => ping.record_kind !== 'usage-ping' || ping.schema_version !== 1 || isUsagePingVersion(ping.plugin_version));
   const batches = [...queuedBatches, record];
 
   const send = typeof sender === 'function' ? sender : defaultSender({ env, timeoutMs });
@@ -903,7 +1008,7 @@ export function shouldDailyFlush({ statePath, queuePath, metricsDir, now = Date.
     //     with a tail-read if any repo's sessions.jsonl passes ~10 MB.
     const dir = metricsDir || path.join(resolveEventsLedgerRoot(process.cwd()), '.orchestrator', 'metrics');
     const sessions = readCanonicalSessions({ filePath: path.join(dir, 'sessions.jsonl') });
-    const last = mostRecentSession(sessions);
+    const last = mostRecentSession(sessions, { completedOnly: true });
     const completedMs = Date.parse(last?.completed_at);
     return !Number.isNaN(completedMs) && completedMs > lastMs;
   } catch {

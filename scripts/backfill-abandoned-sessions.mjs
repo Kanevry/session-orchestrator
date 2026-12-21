@@ -39,6 +39,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { parseArgs } from 'node:util';
 
 import { backfillAbandonedSession, isUuid } from './lib/session-close-backfill.mjs';
@@ -72,7 +73,7 @@ export const REQUIRED_EVENTS_WINDOW_DAYS = null;
 export const SESSION_START_LIMIT = 25;
 
 /**
- * Total wall-clock budget, per SessionStart run, for scanning the ROTATED
+ * Total monotonic budget, per SessionStart run, for scanning the ROTATED
  * ledger on behalf of candidates whose events left the active file (#1498).
  * ONE deadline shared by every candidate; a candidate it leaves unread is
  * `skipped-history-unread` and retried by the next start — recorded ones drop
@@ -519,7 +520,7 @@ function cheapRecordId({ sessionId, semanticSessionId }) {
  *   repo's live store: first-seen order → backfilled 0, truncated true.
  * @param {number|null} [args.archiveScanBudgetMs=null]
  *   #1498 — total budget for rotated-ledger scans across the whole run, turned
- *   into ONE deadline before the first candidate. Candidates it leaves unread
+ *   into ONE monotonic deadline before the first candidate. Candidates left unread
  *   count as `skipped.skipped-history-unread`. `null` (CLI default) = unbounded.
  * @param {Array<string|null|undefined>} [args.ownSessionIds=[]]
  *   #1748 — the caller's OWN in-memory session ids (SessionStart hook). Excluded
@@ -568,8 +569,11 @@ export async function runMigration({
   // here so the dry-run total matches what --apply actually writes.
   const projected = new Set();
 
+  // Keep the deadline and its clock together across the in-process handoff
+  // (#2463). Every candidate, including a label-to-UUID lookup, shares it.
+  const archiveScanClock = () => performance.now();
   const archiveScanDeadlineMs = Number.isFinite(archiveScanBudgetMs)
-    ? Date.now() + archiveScanBudgetMs
+    ? archiveScanClock() + archiveScanBudgetMs
     : null;
 
   for (const item of plan) {
@@ -614,6 +618,7 @@ export async function runMigration({
       relaxDeadByAge: true,
       assumeDeadBeforeMs,
       archiveScanDeadlineMs,
+      archiveScanClock,
     });
     switch (res.action) {
       case 'backfilled':
@@ -799,6 +804,8 @@ async function flushTelemetryOnSessionStart(repoRoot) {
     await flush({
       // ledger-root: metricsDir for the telemetry flush; buildBatch resolves each ledger in it
       metricsDir: path.join(repoRoot, '.orchestrator', 'metrics'),
+      // Resume/compact can already witness the active ID. Drain the last close.
+      daily: true,
       timeoutMs: STARTUP_FLUSH_TIMEOUT_MS,
     });
   } catch { /* fire-and-forget by contract */ }

@@ -322,7 +322,11 @@ export function telemetrySendBlockReason(env) {
   if (isCiEnv(env ?? {}) || entrypoint.startsWith('sdk')) return 'non-interactive';
 
   const platform = String(env?.SO_PLATFORM ?? '').trim().toLowerCase();
-  const foreignMarkers = ['CODEX_PLUGIN_ROOT', 'CODEX_THREAD_ID', 'CURSOR_PLUGIN_ROOT', 'CURSOR_RULES_DIR', 'PI_PLUGIN_ROOT'];
+  const foreignMarkers = [
+    'CODEX_PLUGIN_ROOT', 'CODEX_THREAD_ID', 'CODEX_PROJECT_DIR',
+    'CURSOR_PLUGIN_ROOT', 'CURSOR_RULES_DIR', 'CURSOR_PROJECT_DIR',
+    'PI_PLUGIN_ROOT', 'PI_PROJECT_DIR',
+  ];
   if (['codex', 'cursor', 'pi'].includes(platform) ||
       foreignMarkers.some((key) => String(env?.[key] ?? '').trim() !== '')) return 'unverified-harness';
   return entrypoint ? null : 'unverified-harness';

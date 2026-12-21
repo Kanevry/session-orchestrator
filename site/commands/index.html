@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Commands: which one to type, and what happens next</title>
-<meta name="description" content="All 34 session-orchestrator commands by situation: when to use each one, what you get, how to type it in Claude Code, Codex, Cursor and Pi, and what it changes.">
+<meta name="description" content="All 36 session-orchestrator commands by situation: when to use each one, what you get, how to type it in Claude Code, Codex, Cursor and Pi, and what it changes.">
 <link rel="canonical" href="https://session-orchestrator.com/commands">
 <link rel="alternate" hreflang="en" href="https://session-orchestrator.com/commands">
 <link rel="alternate" hreflang="de" href="https://session-orchestrator.com/de/commands">
@@ -13,7 +13,7 @@
 <meta property="og:site_name" content="Session Orchestrator">
 <meta property="og:url" content="https://session-orchestrator.com/commands">
 <meta property="og:title" content="Commands: which one to type, and what happens next">
-<meta property="og:description" content="All 34 session-orchestrator commands by situation: when to use each one, what you get, how to type it in Claude Code, Codex, Cursor and Pi, and what it changes.">
+<meta property="og:description" content="All 36 session-orchestrator commands by situation: when to use each one, what you get, how to type it in Claude Code, Codex, Cursor and Pi, and what it changes.">
 <meta property="og:image" content="https://session-orchestrator.com/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -21,7 +21,7 @@
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Commands: which one to type, and what happens next">
-<meta name="twitter:description" content="All 34 session-orchestrator commands by situation: when to use each one, what you get, how to type it in Claude Code, Codex, Cursor and Pi, and what it changes.">
+<meta name="twitter:description" content="All 36 session-orchestrator commands by situation: when to use each one, what you get, how to type it in Claude Code, Codex, Cursor and Pi, and what it changes.">
 <meta name="twitter:image" content="https://session-orchestrator.com/og.png">
 <meta name="twitter:image:alt" content="Session Orchestrator: From your task to checked work. The commands /session, /go and /close beside an illustration of an agent workshop under human direction.">
 <link rel="icon" href="/favicon.svg">
@@ -83,30 +83,34 @@
 <link rel="preload" as="font" type="font/woff2" href="/fonts/space-grotesk-latin.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/source-sans-3-var.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/ibm-plex-mono-400.woff2" crossorigin>
-<link rel="stylesheet" href="/assets/site.css?v=20261214">
-<link rel="stylesheet" href="/assets/commands.css?v=20261113">
+<link rel="stylesheet" href="/assets/site.css?v=20261220-3">
+<link rel="stylesheet" href="/assets/commands.css?v=20261220-3">
 </head>
 <body class="guide-page commands-page">
 <a class="skip" href="#main">Skip to content</a>
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.24.0</span></span></a>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.25.0</span></span></a>
     <nav class="nav" aria-label="Main">
       <a href="/guide#how-it-works">How it works</a>
       <a href="/commands" aria-current="page">Commands</a>
       <a href="/guide">Guide</a>
       <a href="/lead">Lead</a>
+      
       <a href="https://github.com/Kanevry/session-orchestrator">GitHub</a>
     </nav>
     <p class="lang"><a href="/commands" aria-current="page" lang="en">EN</a><a href="/de/commands" lang="de">DE</a></p>
+    <p class="lang editions-nav"><a href="/commands#editions" aria-current="page" lang="en">EN</a><a href="/de/commands#editions" lang="de">DE</a></p>
     <details class="nav-menu"><summary>Menu</summary><nav class="nav" aria-label="Mobile navigation">
       <a href="/guide#how-it-works">How it works</a>
       <a href="/commands" aria-current="page">Commands</a>
       <a href="/guide">Guide</a>
       <a href="/lead">Lead</a>
+      
       <a href="https://github.com/Kanevry/session-orchestrator">GitHub</a>
       <a class="menu-de" href="/de/commands" lang="de" hreflang="de">Deutsch</a>
+      <a class="menu-de editions-nav" href="/de/commands#editions" lang="de" hreflang="de">Deutsch</a>
     </nav></details>
     <a class="top-install" href="/#install">Install</a>
   </div>
@@ -115,9 +119,9 @@
 <main id="main">
   <section class="sec" id="top">
     <div class="wrap">
-      <p class="eyebrow">34 commands &middot; Claude Code &middot; Codex CLI &middot; Cursor IDE &middot; Pi</p>
+      <p class="eyebrow">36 commands &middot; Claude Code &middot; Codex CLI &middot; Cursor IDE &middot; Pi</p>
       <h1 class="h-display">Which command helps me right now?</h1>
-      <p class="lede">Pick what you want to do. Each command below says when to use it, what you get, how to type it and what happens next.</p>
+      <p class="lede">Choose a task to find the command for your tool. This list follows GitHub and may include commands missing from your npm version.</p>
 
       <div class="tool-switch" id="tool-switch" hidden>
         <p class="tool-switch-label" id="tool-switch-h">Show commands for</p>
@@ -130,6 +134,8 @@
         <p class="tool-status" id="tool-status" role="status" aria-live="polite"></p>
       </div>
 
+      <p id="tool-hint">The cards list the exact commands for <a href="#typing-h">each tool</a>. In Claude Code, start with <code>/session-orchestrator:session feature</code>.</p>
+
       <h2 class="small" id="want-h">I want to &hellip;</h2>
       <ul class="tiles" aria-labelledby="want-h">
         <li><a class="tile" href="#clarify"><span class="tile-title">Clarify an idea</span><span class="tile-hint">/brainstorm, /grill, /deepen</span></a></li>
@@ -137,10 +143,10 @@
         <li><a class="tile" href="#plan-feature"><span class="tile-title">Plan a feature</span><span class="tile-hint">/plan feature</span></a></li>
         <li><a class="tile" href="#build"><span class="tile-title">Build</span><span class="tile-hint">/session, /go, /close</span></a></li>
         <li><a class="tile" href="#maintain"><span class="tile-title">Maintain</span><span class="tile-hint">/session housekeeping, /backlog</span></a></li>
-        <li><a class="tile" href="#investigate"><span class="tile-title">Investigate</span><span class="tile-hint">/discovery, /debug</span></a></li>
+        <li><a class="tile" href="#investigate"><span class="tile-title">Investigate</span><span class="tile-hint">/audit, /debug</span></a></li>
         <li><a class="tile" href="#testing"><span class="tile-title">Test</span><span class="tile-hint">/test, /ux-grill</span></a></li>
         <li><a class="tile" href="#look-back"><span class="tile-title">Look back</span><span class="tile-hint">/eval, /plan retro</span></a></li>
-        <li><a class="tile" href="#learn"><span class="tile-title">Learn</span><span class="tile-hint">/evolve, /reconcile</span></a></li>
+        <li><a class="tile" href="#learn-command"><span class="tile-title">Learn</span><span class="tile-hint">/learn, /reconcile</span></a></li>
         <li><a class="tile" href="#many-repos"><span class="tile-title">Run many repos</span><span class="tile-hint">/portfolio, /dispatcher</span></a></li>
       </ul>
 
@@ -155,15 +161,16 @@
             <tr><th scope="row">Tidy up?</th><td><a href="#session"><code>/session housekeeping</code></a></td></tr>
           </tbody>
         </table>
-        <p><b>Not sure how big it is?</b> Start with <code>/session feature</code>. If the plan it proposes looks bigger than you thought, start again with <code>/session deep</code>. On Codex you pick the same commands as skills, for example <code>$session-orchestrator:session feature</code>.</p>
+        <p><b>Not sure how big it is?</b> Start with <code>/session-orchestrator:session feature</code>. If the plan it proposes looks bigger than you thought, start again with <code>/session-orchestrator:session deep</code>. On Codex you pick the same commands as skills, for example <code>$session-orchestrator:session feature</code>.</p>
         <p class="rule-more">Running several sessions at once? The optional <a href="/lead">lead session</a> keeps them in line.</p>
       </aside>
 
       <h2 class="small" id="typing-h">How to type a command in your coding tool</h2>
+      <p class="small" id="editions">Claude Lite and the standalone Codex package include <code>debug</code>, <code>deepen</code>, <code>eli5</code> and <code>grill</code>. In Claude Code, use the installed plugin name, for example <code>/session-orchestrator-lite:debug</code>. In Codex, pick the skill from the intended plugin. For <code>session</code>, <code>go</code> and <code>close</code>, install the full plugin for <a href="/#install">Claude&nbsp;Code</a> or <a href="/?tool=codex#install">Codex</a>.</p>
       <table class="kv typing">
         <caption class="sr">How each coding tool runs a command</caption>
         <tbody>
-          <tr><th scope="row">Claude Code</th><td>Type <code>/name</code> in the chat. In headless <code>claude -p</code>, only <code>/session</code> and <code>/plan</code> need the long form, for example <code>/session-orchestrator:session deep</code>.</td></tr>
+          <tr><th scope="row">Claude Code</th><td>Use the plugin name in chat and with <code>claude -p</code>, for example <code>/session-orchestrator:session deep</code> or <code>/session-orchestrator:plan retro</code>. To investigate a project bug, use <code>/session-orchestrator:debug</code>. Claude Code uses <code>/debug</code> for its own diagnostics.</td></tr>
           <tr><th scope="row">Codex CLI</th><td>Pick the skill in the Codex chat: <code>$session-orchestrator:name</code>. It is not a shell command. Plain <code>/go</code> and <code>/close</code> do not work there, and Codex never starts <code>go</code> or <code>close</code> on its own.</td></tr>
           <tr><th scope="row">Cursor IDE</th><td>Type <code>/name</code>. Agents run one after another.</td></tr>
           <tr><th scope="row">Pi</th><td>Type <code>/name</code>. Each command is a prompt template.</td></tr>
@@ -176,23 +183,23 @@
   <div class="cmd-filter" id="cmd-filter-box" hidden>
     <label for="cmd-filter">Filter commands</label>
     <input type="search" id="cmd-filter" autocomplete="off" spellcheck="false" placeholder="for example: test, issues, commit" aria-describedby="cmd-count">
-    <p class="cmd-count" id="cmd-count" role="status" aria-live="polite">34 of 34 commands</p>
-    <p class="cmd-empty" id="cmd-empty" hidden>No command matches. Clear the field to see all 34.</p>
+    <p class="cmd-count" id="cmd-count" role="status" aria-live="polite">36 of 36 commands</p>
+    <p class="cmd-empty" id="cmd-empty" hidden>No command matches. Clear the field to see all 36.</p>
   </div>
 
   <section class="cmd-group" id="start-here" aria-labelledby="start-here-h">
     <h2 id="start-here-h">Start here</h2>
-    <p class="group-lede">Six commands are enough for your first sessions. Learn these and ignore the rest until you need them.</p>
+    <p class="group-lede">Start with these seven commands: <a href="#session"><code>/session</code></a>, <a href="#go"><code>/go</code></a>, <a href="#close"><code>/close</code></a>, <a href="#plan"><code>/plan</code></a>, <a href="#audit"><code>/audit</code></a>, <a href="#test"><code>/test</code></a>, <a href="#learn-command"><code>/learn</code></a>. All existing commands still work.</p>
     <div class="cmd-grid">
     <article class="cmd-card is-start" id="bootstrap" data-command="bootstrap">
       <h3><a class="cmd-name" href="#bootstrap"><code>/bootstrap</code></a> <span class="start-badge">Start here</span></h3>
       <dl class="cmd-facts">
       <dt>When</dt><dd>You use session-orchestrator in a repo for the first time.</dd>
       <dt>You get</dt><dd>A CLAUDE.md (AGENTS.md on Codex and Pi) with a Session Config and the minimum repo structure, committed. You see the created files and the commit hash.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/bootstrap [--upgrade &lt;tier&gt;]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:bootstrap</code></dd><dt>Cursor</dt><dd><code>/bootstrap</code></dd><dt>Pi</dt><dd><code>/bootstrap</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:bootstrap [--upgrade &lt;tier&gt;]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:bootstrap</code></dd><dt>Cursor</dt><dd><code>/bootstrap</code></dd><dt>Pi</dt><dd><code>/bootstrap</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-commits">Commits</span> <span class="asks">asks you first</span> <span class="touch-note">7 to 9 setup questions; <code>/bootstrap --fast --no-interview</code> skips them and uses sensible defaults</span></dd>
       <dt>Needs</dt><dd>A git repository.</dd>
-      <dt>Then</dt><dd>Run <code>/session feature</code> for your first session.</dd>
+      <dt>Then</dt><dd>Run <code>/session-orchestrator:session feature</code> for your first session.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/bootstrap/SKILL.md">Source: skills/bootstrap/SKILL.md</a></p>
     </article>
@@ -202,10 +209,10 @@
       <dt>When</dt><dd>You sit down to work on a repo and want to know what to do next.</dd>
       <dt>You get</dt><dd>It reads your repository (git state, issues, CI, environment) and proposes what to work on. Nothing changes until you agree.</dd>
       <dt>Modes</dt><dd><ul class="modes"><li><code>housekeeping</code> tidy up and maintain</li><li><code>feature</code> build one clear feature (best for a first session)</li><li><code>deep</code> big or unclear change: look first, then build (the default)</li><li><code>ultradeep</code> an optional, longer profile of deep for a named research question; not a fourth type</li></ul></dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session [housekeeping|feature|deep|ultradeep] [task]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:session deep</code></dd><dt>Cursor</dt><dd><code>/session deep</code></dd><dt>Pi</dt><dd><code>/session</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:session [housekeeping|feature|deep|ultradeep] [task]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:session deep</code></dd><dt>Cursor</dt><dd><code>/session deep</code></dd><dt>Pi</dt><dd><code>/session</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="asks">asks you first</span> <span class="touch-note">only its session notes (STATE.md, a plain file in your repo) and a lock so two sessions do not collide; code waits for /go</span></dd>
       <dt>Needs</dt><dd>/bootstrap done. With no session history, a bare /session first asks you for task and mode.</dd>
-      <dt>Then</dt><dd>Agree to the plan with <code>/go</code>.</dd>
+      <dt>Then</dt><dd>Agree to the plan with <code>/session-orchestrator:go</code>.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/commands/session.md">Source: commands/session.md</a></p>
     </article>
@@ -214,10 +221,10 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>You read the session plan and agree with it.</dd>
       <dt>You get</dt><dd>The agreed work, done in rounds. Each round is checked with your tests, and you get a progress summary.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/go [instructions]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:go</code></dd><dt>Cursor</dt><dd><code>/go</code></dd><dt>Pi</dt><dd><code>/go</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:go [instructions]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:go</code></dd><dt>Cursor</dt><dd><code>/go</code></dd><dt>Pi</dt><dd><code>/go</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="touch-note">edits code per the plan; with no plan it does nothing</span></dd>
       <dt>Needs</dt><dd>A plan from /session in this conversation, or the notes this session left when it paused (STATE.md).</dd>
-      <dt>Then</dt><dd>Run <code>/close</code> when the rounds are done.</dd>
+      <dt>Then</dt><dd>Run <code>/session-orchestrator:close</code> when the rounds are done.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/go/SKILL.md">Source: skills/go/SKILL.md</a></p>
     </article>
@@ -226,10 +233,10 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>The work of this session is done and you want to wrap it up.</dd>
       <dt>You get</dt><dd>The full check, a clean commit, issues for what is left, and a session summary.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/close</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:close</code></dd><dt>Cursor</dt><dd><code>/close</code></dd><dt>Pi</dt><dd><code>/close</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:close</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:close</code></dd><dt>Cursor</dt><dd><code>/close</code></dd><dt>Pi</dt><dd><code>/close</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-commits">Commits</span> <span class="touch-note">also opens issues and pushes if configured; refuses when another session is working in the same repo</span></dd>
       <dt>Needs</dt><dd>An active session of your own. Arguments are ignored.</dd>
-      <dt>Then</dt><dd>Start the next session with <code>/session</code>.</dd>
+      <dt>Then</dt><dd>Start the next session with <code>/session-orchestrator:session</code>.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/close/SKILL.md">Source: skills/close/SKILL.md</a></p>
     </article>
@@ -239,12 +246,12 @@
       <dt>When</dt><dd>You want to plan a new project or a feature, or look back at a finished phase.</dd>
       <dt>You get</dt><dd>A researched question round, then a PRD or retro document and prioritized issues.</dd>
       <dt>Modes</dt><dd><ul class="modes"><li><code>new</code> a new project: also creates the repo and commits</li><li><code>feature</code> one feature: PRD and issues</li><li><code>retro</code> look back at a finished phase</li></ul></dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/plan [new|feature|retro]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:plan feature</code></dd><dt>Cursor</dt><dd><code>/plan feature</code></dd><dt>Pi</dt><dd><code>/plan</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:plan [new|feature|retro]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:plan feature</code></dd><dt>Cursor</dt><dd><code>/plan feature</code></dd><dt>Pi</dt><dd><code>/plan</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-issues">Opens issues</span> <span class="asks">asks you first</span> <span class="touch-note">writes the PRD or retro; <code>new</code> also creates a repo and commits</span></dd>
       <dt>Needs</dt><dd>/bootstrap done. <code>/plan new</code> uses <code>plan-baseline-path</code> when configured, else the bundled templates; <code>feature</code> and <code>retro</code> never need it.</dd>
-      <dt>Which</dt><dd>Only an idea: <code>/brainstorm</code>. Scope known: <code>/plan feature</code>. Exactly clear: <code>/session feature</code>. The PRD lands in <code>docs/prd/</code> by default (<code>plan-prd-location</code>).</dd>
-      <dt>Example</dt><dd>Type <code>/plan feature</code>. Answer the first question (what to build) with your task, for example &ldquo;Add CSV export to the invoice list&rdquo;. The PRD is written to <code>docs/prd/YYYY-MM-DD-&lt;feature-name&gt;.md</code>.</dd>
-      <dt>Then</dt><dd>Optionally <code>/grill</code> the PRD, then <code>/session feature</code> to build it. To keep working until the criteria pass, <code>/plan</code> turns them into an acceptance contract you approve with the PRD and prints a <code>/goal</code> line for it.</dd>
+      <dt>Which</dt><dd>Only an idea: <code>/brainstorm</code>. Scope known: <code>/session-orchestrator:plan feature</code>. Exactly clear: <code>/session-orchestrator:session feature</code>. The PRD lands in <code>docs/prd/</code> by default (<code>plan-prd-location</code>).</dd>
+      <dt>Example</dt><dd>Type <code>/session-orchestrator:plan feature</code>. Answer the first question (what to build) with your task, for example &ldquo;Add CSV export to the invoice list&rdquo;. The PRD is written to <code>docs/prd/YYYY-MM-DD-&lt;feature-name&gt;.md</code>.</dd>
+      <dt>Then</dt><dd>Optionally <code>/grill</code> the PRD, then <code>/session-orchestrator:session feature</code> to build it. To keep working until the criteria pass, <code>/plan</code> turns them into an acceptance contract you approve with the PRD and prints a <code>/goal</code> line for it.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/plan/SKILL.md">Source: skills/plan/SKILL.md</a></p>
     </article>
@@ -254,10 +261,10 @@
       <dt>When</dt><dd>After a few sessions, you want to learn from what went well or badly.</dd>
       <dt>You get</dt><dd>Suggested lessons from your past sessions. You decide which ones to keep.</dd>
       <dt>Modes</dt><dd><ul class="modes"><li><code>analyze</code> suggest lessons (default)</li><li><code>review</code> edit stored lessons</li><li><code>list</code> show stored lessons</li><li><code>dialectic</code> update USER.md and AGENT.md, only with --apply</li></ul></dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/evolve analyze</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:evolve analyze</code></dd><dt>Cursor</dt><dd><code>/evolve analyze</code></dd><dt>Pi</dt><dd><code>/evolve</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:evolve analyze</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:evolve analyze</code></dd><dt>Cursor</dt><dd><code>/evolve analyze</code></dd><dt>Pi</dt><dd><code>/evolve</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="asks">asks you first</span> <span class="touch-note">stores a lesson only after you confirm it</span></dd>
       <dt>Needs</dt><dd>/bootstrap done, <code>persistence: true</code> in your Session Config, some session history.</dd>
-      <dt>Then</dt><dd>Run <code>/reconcile</code> to turn lessons into rules.</dd>
+      <dt>Then</dt><dd>Run <code>/session-orchestrator:reconcile</code> to turn lessons into rules.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/evolve/SKILL.md">Source: skills/evolve/SKILL.md</a></p>
     </article>
@@ -273,10 +280,10 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>You have a feature idea, but its scope or UX is still fuzzy.</dd>
       <dt>You get</dt><dd>A short question dialogue (3 to 5 rounds) and an approved design spec in docs/specs/.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/brainstorm [topic-slug]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:brainstorm export-to-csv</code></dd><dt>Cursor</dt><dd><code>/brainstorm export-to-csv</code></dd><dt>Pi</dt><dd><code>/brainstorm</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:brainstorm [topic-slug]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:brainstorm export-to-csv</code></dd><dt>Cursor</dt><dd><code>/brainstorm export-to-csv</code></dd><dt>Pi</dt><dd><code>/brainstorm</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="asks">asks you first</span> <span class="touch-note">writes only the spec; no code work until you approve the design</span></dd>
       <dt>Needs</dt><dd>/bootstrap done.</dd>
-      <dt>Then</dt><dd><code>/plan feature</code> with the spec, or <code>/write-executable-plan</code>.</dd>
+      <dt>Then</dt><dd><code>/session-orchestrator:plan feature</code> with the spec, or <code>/write-executable-plan</code>.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/brainstorm/SKILL.md">Source: skills/brainstorm/SKILL.md</a></p>
     </article>
@@ -285,10 +292,10 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>A plan or PRD feels settled and you want it attacked before anyone builds it.</dd>
       <dt>You get</dt><dd>Hard questions, one decision at a time, grounded in your code. Contradictions and weak assumptions show up.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/grill [file-or-topic]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:grill docs/prd/&lt;file&gt;.md</code></dd><dt>Cursor</dt><dd><code>/grill &lt;file&gt;</code></dd><dt>Pi</dt><dd><code>/grill</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:grill [file-or-topic]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:grill docs/prd/&lt;file&gt;.md</code></dd><dt>Cursor</dt><dd><code>/grill &lt;file&gt;</code></dd><dt>Pi</dt><dd><code>/grill</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="asks">asks you first</span> <span class="touch-note">mostly conversation; optionally writes a grill note in docs/specs/</span></dd>
       <dt>Needs</dt><dd>A plan in the conversation, or a file to grill.</dd>
-      <dt>Then</dt><dd><code>/plan feature</code> to write down the hardened plan.</dd>
+      <dt>Then</dt><dd><code>/session-orchestrator:plan feature</code> to write down the hardened plan.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/grill/SKILL.md">Source: skills/grill/SKILL.md</a></p>
     </article>
@@ -297,7 +304,7 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>A report, analysis, plan or audit should be done the way a professional would do it, without growing.</dd>
       <dt>You get</dt><dd>The same task rewritten with rawer inputs, sharper methods and an outside judge, and a stop before anything runs. Small edits and requests with &ldquo;only&rdquo; or &ldquo;quick&rdquo; pass through unchanged.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/deepen [task]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:deepen &lt;task&gt;</code></dd><dt>Cursor</dt><dd><code>/deepen</code></dd><dt>Pi</dt><dd><code>/deepen</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:deepen [task]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:deepen &lt;task&gt;</code></dd><dt>Cursor</dt><dd><code>/deepen</code></dd><dt>Pi</dt><dd><code>/deepen</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-read">Reads only</span> <span class="asks">asks you first</span> <span class="touch-note">reads until you confirm the rewrite; then it does the task you chose</span></dd>
       <dt>Needs</dt><dd>A task in the conversation or as argument.</dd>
       <dt>Then</dt><dd>Pick the rewrite, the original, or a narrower version.</dd>
@@ -317,10 +324,10 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>A product or a cleaned copy should move out of this repo into its own repo.</dd>
       <dt>You get</dt><dd>A guided extraction in 5 steps: target, sanitize check, copy with fresh git, freeze marker, remotes.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/spinout [--type venture|snapshot] [--dry-run]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:spinout</code></dd><dt>Cursor</dt><dd><code>/spinout</code></dd><dt>Pi</dt><dd><code>/spinout</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:spinout [--type venture|snapshot] [--dry-run]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:spinout</code></dd><dt>Cursor</dt><dd><code>/spinout</code></dd><dt>Pi</dt><dd><code>/spinout</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-commits">Commits</span> <span class="asks">asks you first</span> <span class="touch-note">creates a new repo and leaves a freeze marker in the source; --dry-run only prints the plan</span></dd>
       <dt>Needs</dt><dd>/bootstrap done. Know the destination path and account.</dd>
-      <dt>Then</dt><dd>Run <code>/bootstrap</code> in the new repo.</dd>
+      <dt>Then</dt><dd>Run <code>/session-orchestrator:bootstrap</code> in the new repo.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/spinout/SKILL.md">Source: skills/spinout/SKILL.md</a></p>
     </article>
@@ -329,7 +336,7 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>You want to check that session-orchestrator is set up correctly in this repo.</dd>
       <dt>You get</dt><dd>A score (healthy, warn or critical) and every category below 7 of 10.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/harness-audit</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:harness-audit</code></dd><dt>Cursor</dt><dd><code>/harness-audit</code></dd><dt>Pi</dt><dd><code>/harness-audit</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:harness-audit</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:harness-audit</code></dd><dt>Cursor</dt><dd><code>/harness-audit</code></dd><dt>Pi</dt><dd><code>/harness-audit</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="touch-note">appends one record to .orchestrator/metrics/audit.jsonl</span></dd>
       <dt>Needs</dt><dd>Nothing. Arguments are ignored.</dd>
       <dt>Then</dt><dd>Fix weak categories, for example with <code>/bootstrap --upgrade</code>.</dd>
@@ -349,7 +356,7 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>You have an approved PRD or design spec and want steps any agent can follow.</dd>
       <dt>You get</dt><dd>A plan in docs/plans/ with the files per task, complete code and exact check commands.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/write-executable-plan</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:write-executable-plan</code></dd><dt>Cursor</dt><dd><code>/write-executable-plan</code></dd><dt>Pi</dt><dd><code>/write-executable-plan</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:write-executable-plan</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:write-executable-plan</code></dd><dt>Cursor</dt><dd><code>/write-executable-plan</code></dd><dt>Pi</dt><dd><code>/write-executable-plan</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="touch-note">one plan file; rejects placeholders such as TBD or TODO</span></dd>
       <dt>Needs</dt><dd>/bootstrap done, and an approved PRD (from /plan feature) or spec (from /brainstorm).</dd>
       <dt>Then</dt><dd>Build it in <code>/session</code>.</dd>
@@ -369,7 +376,7 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>You want several full sessions to run on their own while you are away.</dd>
       <dt>You get</dt><dd>Repeated start, plan, build and close loops. 10 built-in stop conditions can end it; every run is logged in autopilot.jsonl.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/autopilot [--headless] [--max-sessions=N] [--max-hours=H] [--dry-run]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:autopilot</code></dd><dt>Cursor</dt><dd><code>/autopilot</code></dd><dt>Pi</dt><dd><code>/autopilot</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:autopilot [--headless] [--max-sessions=N] [--max-hours=H] [--dry-run]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:autopilot</code></dd><dt>Cursor</dt><dd><code>/autopilot</code></dd><dt>Pi</dt><dd><code>/autopilot</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-commits">Commits</span> <span class="touch-note">edits and commits like /go and /close; --dry-run does not execute</span></dd>
       <dt>Needs</dt><dd>Start it at the top level, never inside a running session. --headless needs <code>claude -p</code> login.</dd>
       <dt>Then</dt><dd>Read autopilot.jsonl and the session summaries.</dd>
@@ -389,10 +396,10 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>The code feels tangled and you want ideas that make it easier to test and navigate.</dd>
       <dt>You get</dt><dd>Proposed refactors that turn shallow modules into deep ones.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/architecture</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:architecture</code></dd><dt>Cursor</dt><dd><code>/architecture</code></dd><dt>Pi</dt><dd><code>/architecture</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:architecture</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:architecture</code></dd><dt>Cursor</dt><dd><code>/architecture</code></dd><dt>Pi</dt><dd><code>/architecture</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-read">Reads only</span> <span class="touch-note">proposes, edits nothing</span></dd>
       <dt>Needs</dt><dd>Works best with CONTEXT.md and docs/adr/. Without CONTEXT.md it first asks about your domain.</dd>
-      <dt>Then</dt><dd>Turn a proposal into <code>/plan feature</code> or a session task.</dd>
+      <dt>Then</dt><dd>Turn a proposal into <code>/session-orchestrator:plan feature</code> or a session task.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/architecture/SKILL.md">Source: skills/architecture/SKILL.md</a></p>
     </article>
@@ -401,7 +408,7 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>Agents keep asking back or guessing because issues lack labels, acceptance checks or a clear size.</dd>
       <dt>You get</dt><dd>A report on your open GitLab issues: labels against the repo's own taxonomy, readiness of <code>status:ready</code> issues, oversized issues, epics and dependencies on closed issues. Then proposed splits, epics, merges and fills.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/backlog [path | group/name]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:backlog</code></dd><dt>Cursor</dt><dd><code>/backlog</code></dd><dt>Pi</dt><dd><code>/backlog</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:backlog [path | group/name]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:backlog</code></dd><dt>Cursor</dt><dd><code>/backlog</code></dd><dt>Pi</dt><dd><code>/backlog</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-issues">Opens issues</span> <span class="asks">asks you first</span> <span class="touch-note">the check only reads; labels, comments and issues change only for proposals you approve</span></dd>
       <dt>Needs</dt><dd>A GitLab repository. GitHub is not supported yet.</dd>
       <dt>Then</dt><dd>Pick the ready issues up in <code>/session</code>.</dd>
@@ -413,7 +420,7 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>Claude's memory notes for this repo are stale, contradictory or too long.</dd>
       <dt>You get</dt><dd>A cleaned memory folder with MEMORY.md under 200 lines, or a proposal to apply later.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/memory-cleanup [--dry-run | --apply-pending]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:memory-cleanup</code></dd><dt>Cursor</dt><dd><code>/memory-cleanup</code></dd><dt>Pi</dt><dd><code>/memory-cleanup</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:memory-cleanup [--dry-run | --apply-pending]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:memory-cleanup</code></dd><dt>Cursor</dt><dd><code>/memory-cleanup</code></dd><dt>Pi</dt><dd><code>/memory-cleanup</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="asks">asks you first</span> <span class="touch-note">edits ~/.claude/projects/&lt;repo&gt;/memory/; --dry-run only writes a proposal</span></dd>
       <dt>Needs</dt><dd>An existing memory folder.</dd>
       <dt>Then</dt><dd>Keep working. Repeat every 5 or more sessions.</dd>
@@ -425,7 +432,7 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>You want to check how well a public website can be found: redirects, page metadata, JSON-LD, sitemaps, robots rules, crawler answers.</dd>
       <dt>You get</dt><dd>Errors, opportunities, passed checks and what could not be measured, each with its source URL. No SEO score, no ranking claims.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/public-audit [--manifest &lt;file&gt;] [--json] [--out &lt;file&gt;]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:public-audit</code></dd><dt>Cursor</dt><dd><code>/public-audit</code></dd><dt>Pi</dt><dd><code>/public-audit</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:public-audit [--manifest &lt;file&gt;] [--json] [--out &lt;file&gt;]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:public-audit</code></dd><dt>Cursor</dt><dd><code>/public-audit</code></dd><dt>Pi</dt><dd><code>/public-audit</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-read">Reads only</span> <span class="touch-note">at most 5 GET requests per host; writes a file only with --out</span></dd>
       <dt>Needs</dt><dd>A manifest naming the site and its pages (default <code>.orchestrator/public-audit.md</code>).</dd>
       <dt>Then</dt><dd>Fix the errors in the site's own repo. Search visibility and account data are not covered.</dd>
@@ -437,7 +444,7 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>You want to know whether a repo meets the baseline: config, CI, tests, security, docs.</dd>
       <dt>You get</dt><dd>A checklist report over 9 categories: pass, fail or warn.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/repo-audit</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:repo-audit</code></dd><dt>Cursor</dt><dd><code>/repo-audit</code></dd><dt>Pi</dt><dd><code>/repo-audit</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:repo-audit</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:repo-audit</code></dd><dt>Cursor</dt><dd><code>/repo-audit</code></dd><dt>Pi</dt><dd><code>/repo-audit</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="touch-note">report only, never fixes; writes a JSON file to .orchestrator/metrics/</span></dd>
       <dt>Needs</dt><dd>Nothing. Arguments are ignored.</dd>
       <dt>Then</dt><dd>Fix failing categories in <code>/session housekeeping</code>.</dd>
@@ -449,7 +456,7 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>You want to know which security mechanisms run in a repo, what its dependency advisories mean, whether its install settings are safe, or what steers the agent.</dd>
       <dt>You get</dt><dd>One table per mode. <code>status</code>: which security mechanisms run. <code>deps</code>: lockfile advisories ranked fix now, can wait or not reachable, each with a proposed fix. <code>posture</code>: script execution, release-age cooldown, floating tags, runtime floor, update automation, mirror protection. <code>agent-setup</code>: instruction files, settings, hooks, MCP servers, skills and plugins in the repo and on the host. <code>review</code> hands your changes to the security reviewer. Not a vulnerability scanner.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/security [status|deps|posture|agent-setup|review] [--ref &lt;commit&gt;]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:security</code></dd><dt>Cursor</dt><dd><code>/security</code></dd><dt>Pi</dt><dd><code>/security</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:security [status|deps|posture|agent-setup|review] [--ref &lt;commit&gt;]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:security</code></dd><dt>Cursor</dt><dd><code>/security</code></dd><dt>Pi</dt><dd><code>/security</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-read">Reads only</span> <span class="touch-note">proposes fixes, edits nothing; records one event</span></dd>
       <dt>Needs</dt><dd>Nothing. Without a mode it runs <code>status</code>.</dd>
       <dt>Then</dt><dd>Apply the proposed fixes you agree with, for example in <code>/session housekeeping</code>.</dd>
@@ -461,7 +468,7 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>Once a quarter, you want to find skills, agents or commands nobody uses any more.</dd>
       <dt>You get</dt><dd>Every item sorted into Active, Investigate, Demote or Retire.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/sunset-review [--kind skill|agent|command] [--window-days N]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:sunset-review</code></dd><dt>Cursor</dt><dd><code>/sunset-review</code></dd><dt>Pi</dt><dd><code>/sunset-review</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:sunset-review [--kind skill|agent|command] [--window-days N]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:sunset-review</code></dd><dt>Cursor</dt><dd><code>/sunset-review</code></dd><dt>Pi</dt><dd><code>/sunset-review</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="touch-note">writes a report; never deletes anything</span></dd>
       <dt>Needs</dt><dd>Usage records (default window 90 days).</dd>
       <dt>Then</dt><dd>Decide on the Retire and Demote candidates yourself.</dd>
@@ -475,12 +482,25 @@
     <h2 id="investigate-h">Investigate</h2>
     <p class="group-lede">Find problems and their causes before you fix anything.</p>
     <div class="cmd-grid">
+    <article class="cmd-card" id="audit" data-command="audit">
+      <h3><a class="cmd-name" href="#audit"><code>/audit</code></a></h3>
+      <dl class="cmd-facts">
+      <dt>When</dt><dd>You want to check one part of a project.</dd>
+      <dt>You get</dt><dd>Choose a mode or run <code>/session-orchestrator:audit</code> to see all five checks. Each uses the original command and its report paths.</dd>
+      <dt>Modes</dt><dd>Missing this shortcut? Look for the linked command in your tool.<ul class="modes"><li><code>code</code> <a href="#discovery"><code>/discovery</code></a></li><li><code>repo</code> <a href="#repo-audit"><code>/repo-audit</code></a></li><li><code>harness</code> <a href="#harness-audit"><code>/harness-audit</code></a></li><li><code>tests</code> <a href="#test-audit"><code>/test-audit</code></a></li><li><code>public</code> <a href="#public-audit"><code>/public-audit</code></a></li></ul></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:audit code ui</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:audit code ui</code></dd><dt>Cursor</dt><dd><code>/audit code ui</code></dd><dt>Pi</dt><dd><code>/audit code ui</code></dd></dl></dd>
+      <dt>Touches</dt><dd>Depends on the check. For example, <code>tests</code> can change test files.</dd>
+      <dt>Needs</dt><dd>The selected command’s inputs. Pass its arguments after the mode.</dd>
+      <dt>Then</dt><dd>Review the findings before planning fixes.</dd>
+      </dl>
+      <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/audit/SKILL.md">Source: skills/audit/SKILL.md</a></p>
+    </article>
     <article class="cmd-card" id="discovery" data-command="discovery">
       <h3><a class="cmd-name" href="#discovery"><code>/discovery</code></a></h3>
       <dl class="cmd-facts">
       <dt>When</dt><dd>You want a systematic hunt for quality problems and tech debt.</dd>
       <dt>You get</dt><dd>A list of findings you go through one by one. Confirmed ones become issues.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/discovery [all|code|infra|ui|arch|session|audit|vault|feature]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:discovery code</code></dd><dt>Cursor</dt><dd><code>/discovery code</code></dd><dt>Pi</dt><dd><code>/discovery</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:discovery [all|code|infra|ui|arch|session|audit|vault|feature]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:discovery code</code></dd><dt>Cursor</dt><dd><code>/discovery code</code></dd><dt>Pi</dt><dd><code>/discovery</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-issues">Opens issues</span> <span class="asks">asks you first</span> <span class="touch-note">looks without changing; opens issues only for findings you confirm</span></dd>
       <dt>Needs</dt><dd>/bootstrap done. --since and --full cannot be combined.</dd>
       <dt>Then</dt><dd>Pick the new issues up in <code>/session</code>.</dd>
@@ -492,7 +512,7 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>A test fails, the build breaks, or something behaves unexpectedly.</dd>
       <dt>You get</dt><dd>A root-cause investigation in 4 steps, written down before any fix is proposed.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/debug [bug-or-issue]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:debug &quot;test timeout in CI&quot;</code></dd><dt>Cursor</dt><dd><code>/debug &lt;bug&gt;</code></dd><dt>Pi</dt><dd><code>/debug</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:debug [bug-or-issue]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:debug &quot;test timeout in CI&quot;</code></dd><dt>Cursor</dt><dd><code>/debug &lt;bug&gt;</code></dd><dt>Pi</dt><dd><code>/debug</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="asks">asks you first</span> <span class="touch-note">writes a debug note in .orchestrator/debug/ first</span></dd>
       <dt>Needs</dt><dd>/bootstrap done. Without an argument it picks a likely bug and confirms it with you.</dd>
       <dt>Then</dt><dd>Fix it in a session, pointing to the debug note.</dd>
@@ -511,10 +531,11 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>You want to check that a web or macOS app really works for a user.</dd>
       <dt>You get</dt><dd>Driven test runs with screenshots, a UX verdict, and a report matched against your open issues.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/test [scope|profile] [--dry-run]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:test smoke</code></dd><dt>Cursor</dt><dd><code>/test smoke</code></dd><dt>Pi</dt><dd><code>/test</code></dd></dl></dd>
-      <dt>Touches</dt><dd><span class="touch touch-issues">Opens issues</span> <span class="touch-note">writes test artifacts and a report; --dry-run only prints the plan</span></dd>
-      <dt>Needs</dt><dd>A runnable target: Playwright for web, Peekaboo for macOS.</dd>
-      <dt>Then</dt><dd>Fix findings in a session or with <code>/debug</code>.</dd>
+      <dt>Modes</dt><dd><ul class="modes"><li><code>e2e</code> run the usual profile (default)</li><li><code>ux</code> review a local web app with <a href="#ux-grill"><code>/ux-grill</code></a></li></ul> A profile named <code>e2e</code> or <code>ux</code> takes priority. Flags such as <code>--dry-run</code> also keep <code>/test ux</code> in profile mode. Use <code>/ux-grill</code> for UX or <code>/test smoke</code> for the <code>smoke</code> profile.</dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:test [e2e] [scope|profile] [--dry-run]</code> <code>/test ux [url|manifest]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:test smoke</code></dd><dt>Cursor</dt><dd><code>/test smoke</code></dd><dt>Pi</dt><dd><code>/test</code></dd></dl></dd>
+      <dt>Touches</dt><dd><span class="touch touch-issues">Opens issues</span> <span class="touch-note"><code>/test e2e --dry-run</code> prints the test plan. <code>/ux-grill</code> asks before opening issues.</span></dd>
+      <dt>Needs</dt><dd>For end-to-end runs, Playwright for web or Peekaboo for macOS. For UX, a local web app and agent-browser.</dd>
+      <dt>Then</dt><dd>Fix findings in a session or with <a href="#debug"><code>/debug</code></a>.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/test/SKILL.md">Source: skills/test/SKILL.md</a></p>
     </article>
@@ -523,10 +544,10 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>You wonder whether a test is worth writing, or your test suite has grown too big.</dd>
       <dt>You get</dt><dd>A verdict on a new test (gate), or a smaller suite where every delete or merge carries evidence.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/test-audit [gate|audit|campaign] [scope]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:test-audit audit tests/lib</code></dd><dt>Cursor</dt><dd><code>/test-audit audit &lt;scope&gt;</code></dd><dt>Pi</dt><dd><code>/test-audit</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:test-audit [gate|audit|campaign] [scope]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:test-audit audit tests/lib</code></dd><dt>Cursor</dt><dd><code>/test-audit audit &lt;scope&gt;</code></dd><dt>Pi</dt><dd><code>/test-audit</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="touch-note">audit and campaign change tests under a coverage guard; gate only judges</span></dd>
       <dt>Needs</dt><dd>A test suite. A missing scope is asked once.</dd>
-      <dt>Then</dt><dd>Run your full tests and commit with <code>/close</code>.</dd>
+      <dt>Then</dt><dd>Run your full tests and commit with <code>/session-orchestrator:close</code>.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/test-audit/SKILL.md">Source: skills/test-audit/SKILL.md</a></p>
     </article>
@@ -535,7 +556,7 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>A web app runs locally and you want its UX checked the same way every time.</dd>
       <dt>You get</dt><dd>Measured checks per route and screen size, then a walk through each user journey with screenshots.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/ux-grill [loopback-url | manifest-path]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:ux-grill http://127.0.0.1:3100</code></dd><dt>Cursor</dt><dd><code>/ux-grill &lt;url&gt;</code></dd><dt>Pi</dt><dd><code>/ux-grill</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:ux-grill [loopback-url | manifest-path]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:ux-grill http://127.0.0.1:3100</code></dd><dt>Cursor</dt><dd><code>/ux-grill &lt;url&gt;</code></dd><dt>Pi</dt><dd><code>/ux-grill</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-issues">Opens issues</span> <span class="asks">asks you first</span> <span class="touch-note">writes measurements; never commits or edits product code</span></dd>
       <dt>Needs</dt><dd>The app running on a local URL, and agent-browser installed.</dd>
       <dt>Then</dt><dd>Fix the issues, then run it again to compare.</dd>
@@ -555,10 +576,10 @@
       <dl class="cmd-facts">
       <dt>When</dt><dd>You want an honest score of how well the last session followed its process.</dd>
       <dt>You get</dt><dd>A score per dimension against a fixed rubric (no single total), and an optional HTML report.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/eval [--session &lt;id&gt;] [--no-write]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:eval</code></dd><dt>Cursor</dt><dd><code>/eval</code></dd><dt>Pi</dt><dd><code>/eval</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:eval [--session &lt;id&gt;] [--no-write]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:eval</code></dd><dt>Cursor</dt><dd><code>/eval</code></dd><dt>Pi</dt><dd><code>/eval</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="touch-note">appends to .orchestrator/metrics/eval.jsonl unless --no-write</span></dd>
       <dt>Needs</dt><dd>At least one finished session.</dd>
-      <dt>Then</dt><dd>Run <code>/evolve</code> to learn from the weak dimensions.</dd>
+      <dt>Then</dt><dd>Run <code>/session-orchestrator:evolve</code> to learn from the weak dimensions.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/eval/SKILL.md">Source: skills/eval/SKILL.md</a></p>
     </article>
@@ -609,15 +630,28 @@ expires-at: 2027-01-12</code></pre></li>
       </div>
     <p class="group-also">First: <a href="#evolve-command"><code>/evolve</code></a> in Start here.</p>
     <div class="cmd-grid">
+    <article class="cmd-card" id="learn-command" data-command="learn">
+      <h3><a class="cmd-name" href="#learn-command"><code>/learn</code></a></h3>
+      <dl class="cmd-facts">
+      <dt>When</dt><dd>You want to learn from past sessions or review a project phase.</dd>
+      <dt>You get</dt><dd>Suggested lessons by default, draft rules or the command for a retrospective.</dd>
+      <dt>Modes</dt><dd>Missing this shortcut? Look for the linked command in your tool.<ul class="modes"><li><code>analyze</code> <a href="#evolve-command"><code>/evolve analyze</code></a> (default)</li><li><code>rules</code> <a href="#reconcile"><code>/reconcile</code></a></li><li><code>retro</code> points to <a href="#plan"><code>/plan retro</code></a>. Run it yourself to start the retrospective.</li></ul></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:learn rules --dry-run</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:learn rules --dry-run</code></dd><dt>Cursor</dt><dd><code>/learn rules --dry-run</code></dd><dt>Pi</dt><dd><code>/learn rules --dry-run</code></dd></dl></dd>
+      <dt>Touches</dt><dd>You can save lessons or write rules. <code>/learn retro</code> only gives instructions and opens no issues.</dd>
+      <dt>Needs</dt><dd>Session history for analysis, approved lessons for rules.</dd>
+      <dt>Then</dt><dd>Preview rules with <code>/session-orchestrator:learn rules --dry-run</code> before approving them.</dd>
+      </dl>
+      <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/learn/SKILL.md">Source: skills/learn/SKILL.md</a></p>
+    </article>
     <article class="cmd-card" id="reconcile" data-command="reconcile">
       <h3><a class="cmd-name" href="#reconcile"><code>/reconcile</code></a></h3>
       <dl class="cmd-facts">
       <dt>When</dt><dd>You have approved lessons and want the strong ones to become rules.</dd>
       <dt>You get</dt><dd>Proposed rules in .claude/rules/, four at a time. Your agents read them next time.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/reconcile [--dry-run]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:reconcile</code></dd><dt>Cursor</dt><dd><code>/reconcile</code></dd><dt>Pi</dt><dd><code>/reconcile</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:reconcile [--dry-run]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:reconcile</code></dd><dt>Cursor</dt><dd><code>/reconcile</code></dd><dt>Pi</dt><dd><code>/reconcile</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="asks">asks you first</span> <span class="touch-note">writes only the rules you approve; --dry-run writes nothing</span></dd>
       <dt>Needs</dt><dd>Stored lessons from <code>/evolve</code>.</dd>
-      <dt>Then</dt><dd>Commit the new rules with <code>/close</code>.</dd>
+      <dt>Then</dt><dd>Commit the new rules with <code>/session-orchestrator:close</code>.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/reconcile/SKILL.md">Source: skills/reconcile/SKILL.md</a></p>
     </article>
@@ -633,7 +667,7 @@ expires-at: 2027-01-12</code></pre></li>
       <dl class="cmd-facts">
       <dt>When</dt><dd>You run many repos and want one overview of their issues, MRs and staleness.</dd>
       <dt>You get</dt><dd>One dashboard file in your notes folder (the vault set in your Session Config): 01-projects/_PORTFOLIO.md.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/portfolio [--dry-run] [--repo &lt;name&gt;]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:portfolio</code></dd><dt>Cursor</dt><dd><code>/portfolio</code></dd><dt>Pi</dt><dd><code>/portfolio</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:portfolio [--dry-run] [--repo &lt;name&gt;]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:portfolio</code></dd><dt>Cursor</dt><dd><code>/portfolio</code></dd><dt>Pi</dt><dd><code>/portfolio</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="touch-note">writes the dashboard; --dry-run prints the diff only</span></dd>
       <dt>Needs</dt><dd><code>gitlab-portfolio.enabled: true</code> and a vault folder in your Session Config; glab or gh logged in.</dd>
       <dt>Then</dt><dd>Pick a repo, or ask <code>/dispatcher</code>.</dd>
@@ -645,10 +679,10 @@ expires-at: 2027-01-12</code></pre></li>
       <dl class="cmd-facts">
       <dt>When</dt><dd>One repo is done and you want to know which repo is most worth working on next.</dd>
       <dt>You get</dt><dd>A ranking of free repos and one recommendation. Once you confirm, it claims that repo and hands over to /session.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/dispatcher [--dry-run] [--repo &lt;name&gt;]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:dispatcher</code></dd><dt>Cursor</dt><dd><code>/dispatcher</code></dd><dt>Pi</dt><dd><code>/dispatcher</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:dispatcher [--dry-run] [--repo &lt;name&gt;]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:dispatcher</code></dd><dt>Cursor</dt><dd><code>/dispatcher</code></dd><dt>Pi</dt><dd><code>/dispatcher</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="asks">asks you first</span> <span class="touch-note">reads only until you confirm; then it takes that repo's session lock</span></dd>
       <dt>Needs</dt><dd>Several repos under one folder.</dd>
-      <dt>Then</dt><dd>Run the suggested <code>/session</code> in the chosen repo.</dd>
+      <dt>Then</dt><dd>Run the suggested <code>/session-orchestrator:session</code> in the chosen repo.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/dispatcher/SKILL.md">Source: skills/dispatcher/SKILL.md</a></p>
     </article>
@@ -664,7 +698,7 @@ expires-at: 2027-01-12</code></pre></li>
       <dl class="cmd-facts">
       <dt>When</dt><dd>You want a text or file reviewed by several expert or buyer personas at once.</dd>
       <dt>You get</dt><dd>One verdict per persona, merged into a final verdict.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/persona-panel &lt;target&gt; [--mode voting|hard-gate|summary]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:persona-panel docs/landing.md</code></dd><dt>Cursor</dt><dd><code>/persona-panel &lt;target&gt;</code></dd><dt>Pi</dt><dd><code>/persona-panel</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:persona-panel &lt;target&gt; [--mode voting|hard-gate|summary]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:persona-panel docs/landing.md</code></dd><dt>Cursor</dt><dd><code>/persona-panel &lt;target&gt;</code></dd><dt>Pi</dt><dd><code>/persona-panel</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="touch-note">writes a result file to .orchestrator/persona-panel/; --dry-run writes nothing</span></dd>
       <dt>Needs</dt><dd>A target inside the project, and persona files in .claude/personas/.</dd>
       <dt>Then</dt><dd>Revise the target based on the verdicts.</dd>
@@ -676,7 +710,7 @@ expires-at: 2027-01-12</code></pre></li>
       <dl class="cmd-facts">
       <dt>When</dt><dd>The last answer was too technical or too long.</dd>
       <dt>You get</dt><dd>The same facts in plain words, in your language, with nothing dropped.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/eli5 [topic]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:eli5</code></dd><dt>Cursor</dt><dd><code>/eli5</code></dd><dt>Pi</dt><dd><code>/eli5</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:eli5 [topic]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:eli5</code></dd><dt>Cursor</dt><dd><code>/eli5</code></dd><dt>Pi</dt><dd><code>/eli5</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-read">Reads only</span> <span class="touch-note">only rewrites text in the chat</span></dd>
       <dt>Needs</dt><dd>Nothing.</dd>
       <dt>Then</dt><dd>Act on the now clear answer.</dd>
@@ -688,7 +722,7 @@ expires-at: 2027-01-12</code></pre></li>
       <dl class="cmd-facts">
       <dt>When</dt><dd>You maintain this package and want to cut a new version.</dd>
       <dt>You get</dt><dd>The release steps in their required order, with the conditions that stop a release.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/release [X.Y.Z]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:release X.Y.Z</code></dd><dt>Cursor</dt><dd><code>/release</code></dd><dt>Pi</dt><dd><code>/release</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:release [X.Y.Z]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:release X.Y.Z</code></dd><dt>Cursor</dt><dd><code>/release</code></dd><dt>Pi</dt><dd><code>/release</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-publishes">Publishes</span> <span class="touch-note">publishes to npm; that cannot be undone</span></dd>
       <dt>Needs</dt><dd>A clean main branch level with origin, a current GitHub mirror, a CHANGELOG entry, and all checks of <code>release.mjs --check</code> green.</dd>
       <dt>Then</dt><dd>Verify with <code>npm view session-orchestrator versions</code>.</dd>
@@ -700,7 +734,7 @@ expires-at: 2027-01-12</code></pre></li>
       <dl class="cmd-facts">
       <dt>When</dt><dd>During a long session you want the session notes (STATE.md), CI and events visible side by side.</dd>
       <dt>You get</dt><dd>A tmux layout with 4 panes to watch. The chat stays in your terminal.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/tmux-layout [--layout debug]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:tmux-layout</code></dd><dt>Cursor</dt><dd><code>/tmux-layout</code></dd><dt>Pi</dt><dd><code>/tmux-layout</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:tmux-layout [--layout debug]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:tmux-layout</code></dd><dt>Cursor</dt><dd><code>/tmux-layout</code></dd><dt>Pi</dt><dd><code>/tmux-layout</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-read">Reads only</span> <span class="touch-note">opens panes for watching only</span></dd>
       <dt>Needs</dt><dd>tmux installed. This skill is opt-in (status: proposed).</dd>
       <dt>Then</dt><dd>Keep working in the chat.</dd>
@@ -712,7 +746,7 @@ expires-at: 2027-01-12</code></pre></li>
       <dl class="cmd-facts">
       <dt>When</dt><dd>The templates-first check blocks a gh or glab create, but you already read the template.</dd>
       <dt>You get</dt><dd>Issue or MR creation passes for the rest of this session.</dd>
-      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/templates-ack [reason]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:templates-ack</code> (has no effect on Codex)</dd><dt>Cursor</dt><dd><code>/templates-ack</code></dd><dt>Pi</dt><dd><code>/templates-ack</code></dd></dl></dd>
+      <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:templates-ack [reason]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:templates-ack</code> (has no effect on Codex)</dd><dt>Cursor</dt><dd><code>/templates-ack</code></dd><dt>Pi</dt><dd><code>/templates-ack</code></dd></dl></dd>
       <dt>Touches</dt><dd><span class="touch touch-files">Changes files</span> <span class="touch-note">writes one acknowledgement file in .orchestrator/runtime/</span></dd>
       <dt>Needs</dt><dd>A Claude Code session. Without one it is refused.</dd>
       <dt>Then</dt><dd>Run the gh or glab create command again.</dd>
@@ -742,10 +776,13 @@ expires-at: 2027-01-12</code></pre></li>
     </details>
     <details class="bg-detail">
       <summary>2 MCP tools</summary>
-      <p>Optional tools your coding tool can call. They are not slash commands.</p>
+      <p>The full plugin reads the current Git project locally. The <a href="/mcp">hosted docs server</a> has separate tools. Your client may send results to its model.</p>
       <dl class="mcp">
-        <dt><code>session_config</code></dt><dd>Reads the Session Config from CLAUDE.md or AGENTS.md.</dd>
-        <dt><code>session_metrics</code></dt><dd>Reads the last five session records from .orchestrator/metrics/sessions.jsonl.</dd>
+        <dt><code>session_config</code></dt><dd>Reads the Session Config from CLAUDE.md or AGENTS.md. It may contain private settings.</dd>
+        <dt><code>session_metrics</code></dt><dd>Shows up to five measured sessions. Check <code>view</code> in <code>tools/list</code> on this connection.
+          If it lists <code>trends</code>, use <code>{"view":"trends"}</code> for a table. For counts, use <code>{"view":"summary"}</code> only if it lists <code>summary</code>.
+          Skip the call if neither is listed or the schema is stale. Older servers can ignore your choice and return private records.
+          Never retry without <code>view</code>. The default is <code>full</code>.</dd>
       </dl>
     </details>
   </section>
@@ -782,7 +819,7 @@ expires-at: 2027-01-12</code></pre></li>
 <!-- Vercel Web Analytics, same-origin; see the comment on /guide and /datenschutz Punkt 04. -->
 <script>window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };</script>
 <script src="/_vercel/insights/script.js" defer></script>
-<script src="/assets/commands.js?v=20261113" defer></script>
+<script src="/assets/commands.js?v=20261220" defer></script>
 <script src="/assets/ui.js?v=20261118" defer></script>
 </body>
 </html>

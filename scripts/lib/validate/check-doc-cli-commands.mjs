@@ -278,24 +278,30 @@ function clampSnippet(text) {
 }
 
 /**
+ * Is `bin` startable by probeHelp? POSIX: the `command -v` builtin through `sh`
+ * (no external `which`), the name passed as a positional argument. Windows:
+ * cmd.exe has no `command`; commandOnPath asks the same lookup the shell-free
+ * launcher uses, so a `.cmd`-only install lands in `skipped` (#1743).
+ */
+export function docCliAvailable(bin, { win32 = process.platform === 'win32', env = process.env, exists } = {}) {
+  if (win32) return commandOnPath(bin, { platform: 'win32', env, ...(exists ? { exists } : {}) });
+  return spawnSync('sh', ['-c', 'command -v "$1"', 'sh', bin], { stdio: 'ignore' }).status === 0;
+}
+
+/**
  * Census the documentation corpus for dead `gh`/`glab` commands.
  *
  * @param {string} pluginRoot absolute plugin root
+ * @param {{win32?: boolean, env?: NodeJS.ProcessEnv, exists?: (file: string) => boolean}} [lookup]
  * @returns {{ok: boolean, skipped: string[], summary: object, findings: object[], toolError: boolean}}
  */
-export function inspectDocCliCommands(pluginRoot) {
+export function inspectDocCliCommands(pluginRoot, lookup) {
   /** @type {{kind: string, file: string, line: number, channel: string, command: string, message: string}[]} */
   const findings = [];
   /** @type {string[]} */
   const skipped = [];
 
-  // POSIX: the `command -v` builtin through `sh` (no external `which`), the
-  // name passed as a positional argument, never spliced into the line.
-  // Windows: cmd.exe has no `command`, so the old shell probe reported both
-  // CLIs missing there (#1743).
-  const available = BINS.filter((bin) => (process.platform === 'win32'
-    ? commandOnPath(bin)
-    : spawnSync('sh', ['-c', 'command -v "$1"', 'sh', bin], { stdio: 'ignore' }).status === 0));
+  const available = BINS.filter((bin) => docCliAvailable(bin, lookup));
   for (const bin of BINS) {
     if (!available.includes(bin)) skipped.push(bin);
   }

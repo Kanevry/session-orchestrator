@@ -76,12 +76,14 @@ Dropping a pair re-proposes its learning.
 - learning-id: `f100ef22-a6f4-481a-a0b2-39b8bc11ca14`  <!-- markers only (swept 2026-10-02) -->
 - learning-key: `proven-pattern/a-refute-briefed-review-panel-finds-machine-made-contradictions-a-green-gate-cannot`
 - learning-id: `a5c39859-3565-4d04-a412-9b918f1f10b5`  <!-- markers only (a prose→code migration can mint a new contradiction + tautological fixture) -->
+- vault-note: `40-learnings/session-orchestrator/a-refute-briefed-review-panel-finds-machine-made-contradictions-a-green-gate-cannot.md`
 - learning-key: `proven-pattern/widerlegungsauftrag-im-review-panel-1-high-8-med-in-eigenem-wellen-code-bei-gruenem-full-gate`
 - learning-id: `8666f264-4705-4696-8b3a-2e312d269716`  <!-- markers only (folded: § Das REFUTE-Panel fand 5 HIGH + 7 MED bei 18021 gruenen Tests — zwei davon Regressionen derselben Session) -->
 - learning-key: `proven-pattern/ein-externes-modell-als-zweitgutachter-prueft-das-artefakt-ein-claude-panel-den-tree-codex-fand-den-p1-den-vier-claude-reviewer-nicht-sahen`
 - learning-id: `7485603f-c174-41cb-b42f-a8fea9465d0c`  <!-- markers only (substance: expired 2026-12-05, prose swept 2026-12-06) -->
 - learning-key: `proven-pattern/discovery-welle-widerlegte-3-von-16-issue-praemissen-vor-dem-ersten-edit`
 - learning-id: `lrn-mtrngrpt-0`
+- vault-note: `40-learnings/session-orchestrator/discovery-welle-widerlegte-3-von-16-issue-praemissen-vor-dem-ersten-edit.md`
 - learning-key: `anti-pattern/der-agenten-rueckgabewert-ist-die-letzte-nachricht-ein-psa-006-nachtrag-verdraengt-den-report`
 - learning-id: `9a89d77c-8837-46e9-8a3e-3c55c399f561`
 - learning-key: `anti-pattern/return-typ-eines-deep-importierbaren-moduls-in-einem-patch-release-aendern-kein-exports-map`
@@ -90,10 +92,13 @@ Dropping a pair re-proposes its learning.
 - learning-id: `467042df-c0a5-445a-bf45-f052e5b89192`
 - learning-key: `anti-pattern/ein-review-panel-im-frischen-worktree-prueft-den-alten-code-die-session-arbeit-liegt-uncommittet-im-hauptbaum`
 - learning-id: `aab4289b-c8de-4a20-bf7a-c14915160fcf`  <!-- markers only (substance: expired 2026-11-04, prose swept 2026-11-01) -->
+- vault-note: `40-learnings/session-orchestrator/ein-review-panel-im-frischen-worktree-prueft-den-alten-code-die-session-arbeit-liegt-uncommittet-im-hauptbaum.md`
 - learning-key: `proven-pattern/a-discovery-census-overturned-the-filter-an-issue-proposed-before-anyone-built-it`
 - learning-id: `9f90d1a7-a800-405b-8f4d-140fd35ee73d`  <!-- markers only (folded: § Discovery-Welle widerlegte 3 von 16 Issue-Praemissen vor dem ersten Edit) -->
 - learning-key: `proven-pattern/das-refute-panel-fand-5-high-7-med-bei-18021-gruenen-tests-zwei-davon-regressionen-derselben-session`
 - learning-id: `ea6d396f-239a-4519-847d-d48871c56e31`
+- vault-note: `40-learnings/session-orchestrator/das-refute-panel-fand-5-high-7-med-bei-18021-gruenen-tests-zwei-davon-regressionen-derselben-session.md`
 - learning-key: `proven-pattern/agenten-die-den-auftrag-messen-statt-ihn-auszufuehren-verhindern-den-teureren-fehler`
 - learning-id: `775a866b-03e9-4590-aad6-231d32da8989`
+- vault-note: `40-learnings/session-orchestrator/agenten-die-den-auftrag-messen-statt-ihn-auszufuehren-verhindern-den-teureren-fehler.md`
 - generated-by: reconciliation-engine (Epic #693 FA2 / #695), consolidated by hand 2026-09-06

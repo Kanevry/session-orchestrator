@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KI-Code-Review für GitLab (Pilot) · Session Orchestrator</title>
+<meta name="description" content="KI-Code-Review für GitLab-Merge-Requests auf den eigenen Runnern, mit eigenem API-Schlüssel. Pilot für drei Teams ab Jänner 2027.">
+<meta name="robots" content="index,follow">
+<link rel="canonical" href="https://session-orchestrator.com/gitlab-review">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Session Orchestrator">
+<meta property="og:url" content="https://session-orchestrator.com/gitlab-review">
+<meta property="og:title" content="KI-Code-Review für GitLab (Pilot) · Session Orchestrator">
+<meta property="og:description" content="KI-Code-Review für GitLab-Merge-Requests auf den eigenen Runnern, mit eigenem API-Schlüssel. Pilot für drei Teams ab Jänner 2027.">
+<meta property="og:image" content="https://session-orchestrator.com/de/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Session Orchestrator: Aus deiner Aufgabe wird geprüfte Arbeit. Die Befehle /session, /go und /close neben einer illustrierten Agentenwerkstatt unter menschlicher Leitung.">
+<meta property="og:locale" content="de_AT">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="KI-Code-Review für GitLab (Pilot) · Session Orchestrator">
+<meta name="twitter:description" content="KI-Code-Review für GitLab-Merge-Requests auf den eigenen Runnern, mit eigenem API-Schlüssel. Pilot für drei Teams ab Jänner 2027.">
+<meta name="twitter:image" content="https://session-orchestrator.com/de/og.png">
+<meta name="twitter:image:alt" content="Session Orchestrator: Aus deiner Aufgabe wird geprüfte Arbeit. Die Befehle /session, /go und /close neben einer illustrierten Agentenwerkstatt unter menschlicher Leitung.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebPage",
+  "@id": "https://session-orchestrator.com/gitlab-review",
+  "url": "https://session-orchestrator.com/gitlab-review",
+  "name": "KI-Code-Review für GitLab (Pilot) · Session Orchestrator",
+  "inLanguage": "de",
+  "isPartOf": {
+    "@id": "https://session-orchestrator.com/#website"
+  }
+}
+</script>
+<link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
+<link rel="preload" as="font" type="font/woff2" href="/fonts/space-grotesk-latin.woff2" crossorigin>
+<link rel="preload" as="font" type="font/woff2" href="/fonts/source-sans-3-var.woff2" crossorigin>
+<link rel="preload" as="font" type="font/woff2" href="/fonts/ibm-plex-mono-400.woff2" crossorigin>
+<link rel="stylesheet" href="/assets/site.css?v=20261220-3">
+</head>
+<body>
+<a class="skip" href="#main">Zum Inhalt springen</a>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/de"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.25.0</span></span></a>
+    <nav class="nav" aria-label="Hauptnavigation"><a href="/guide#how-it-works" hreflang="en">Ablauf</a><a href="/de/commands">Befehle</a><a href="/de#install">Installieren</a><a href="/guide" hreflang="en">Anleitung</a><a href="/lead" hreflang="en">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a></nav>
+    <details class="nav-menu"><summary>Menü</summary><nav class="nav" aria-label="Mobile Navigation"><a href="/guide#how-it-works" hreflang="en">Ablauf</a><a href="/de/commands">Befehle</a><a href="/de#install">Installieren</a><a href="/guide" hreflang="en">Anleitung</a><a href="/lead" hreflang="en">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a></nav></details>
+  </div>
+</header>
+
+
+<main id="main">
+
+  <section class="sec" id="top">
+    <div class="wrap">
+      <p class="eyebrow">Pilot ab Jänner 2027</p>
+      <h1>KI-Code-Review für GitLab. In deiner CI, mit deinem Schlüssel.</h1>
+      <p class="lede">Ein KI-Modell prüft in deinen Merge Requests die Dateien, für die du Prüfer angelegt hast, und meldet Befunde mit Datei und Zeile. Dazu kommt eine Freigabe-Empfehlung nach festen Regeln. Die Prüfung läuft auf deinen eigenen GitLab-Runnern. Dein Code geht nur an den Modellanbieter, dessen API-Schlüssel du hinterlegst.</p>
+      <p><a class="btn btn-primary" href="#pilot">Zum Pilot</a></p>
+      <p class="small muted">Für Entwicklungsteams im DACH-Raum mit GitLab, auch self-managed. Den Pilot richte ich im Jänner mit drei Teams ein.</p>
+    </div>
+  </section>
+
+  <section class="sec" id="ablauf" aria-labelledby="h-ablauf">
+    <div class="wrap">
+      <p class="eyebrow"><span class="num">01</span> / Ablauf</p>
+      <h2 id="h-ablauf">So funktioniert es</h2>
+      <div class="install-body">
+      <ol>
+        <li><strong>Prüfer als Markdown im Repo.</strong> Jede Prüfung ist eine kurze Datei im Repo, zum Beispiel „Fehlerbehandlung“ oder „Migrationen“. Sie legt per Pfadmuster fest, welche Dateien geprüft werden und welche außen vor bleiben, und liegt versioniert im Repo.</li>
+        <li><strong>Ein CI-Job in der Merge-Request-Pipeline.</strong> Der Job läuft auf deinem Runner mit deinem API-Schlüssel. Im Pilot ist das ein OpenAI-Schlüssel, weitere Anbieter prüfe ich gemeinsam mit dir.</li>
+        <li><strong>Befunde und eine Empfehlung.</strong> Die Befunde stehen mit Datei und Zeile als Notiz am Merge Request, dazu die Empfehlung „würde freigeben“ oder „braucht einen Menschen“. Sie folgt festen Regeln und ist an Commit, Regeln und Prüfer gebunden. Der Job lässt die Pipeline nicht scheitern und merged nie selbst.</li>
+      </ol>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec" id="warum" aria-labelledby="h-warum">
+    <div class="wrap">
+      <p class="eyebrow"><span class="num">02</span> / Warum so</p>
+      <h2 id="h-warum">Was anders ist</h2>
+      <div class="install-body">
+      <div class="card">
+        <p><strong>GitLab zuerst.</strong> Gebaut für GitLab-Merge-Requests, auch auf GitLab self-managed. Nötig ist ein Docker-Runner mit Zugang zu den Debian-Paketquellen, npm, GitHub und deinem Modellanbieter. Sperrt dein Netz einen davon, kläre ich das im Vorgespräch.</p>
+        <p><strong>Dein Schlüssel.</strong> Du bringst deinen API-Schlüssel mit. Ich verkaufe keine Tokens und schlage nichts auf dein Modell auf.</p>
+        <p><strong>Nachvollziehbar.</strong> Die Freigabe-Empfehlung folgt Regeln, die im Repo stehen. Gleiche Befunde und gleiche Regeln ergeben dieselbe Empfehlung.</p>
+        <p><strong>Kein Datenweg über mich.</strong> Die Prüfung läuft bei dir, das Werkzeug schickt deinen Code nicht an mich. Die Einrichtung geht auf Wunsch an einem Test-Repo ohne Produktivdaten. Ob für die Begleitung ein Vertrag zur Auftragsverarbeitung nötig ist, kläre ich vor dem Start.</p>
+      </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec" id="pilot" aria-labelledby="h-pilot">
+    <div class="wrap">
+      <p class="eyebrow"><span class="num">03</span> / Pilot</p>
+      <h2 id="h-pilot">Der Pilot</h2>
+      <p><strong>390 € einmalig (Einrichtung und 30 Tage Begleitung), danach 99 € im Monat je Team bis 10 Entwickler; keine Umsatzsteuer (Kleinunternehmerregelung)</strong></p>
+      <p class="small muted">Stand Dezember 2026: Die Kette ist in einer GitLab-CI gemessen, mit einem Ersatz statt des Modells. Ein erster echter Modelllauf in der CI steht noch aus.</p>
+      <ul>
+        <li>Gemeinsame Einrichtung in deinem GitLab, etwa zwei Stunden per Videocall</li>
+        <li>Drei Prüfer, auf deine Codebasis zugeschnitten</li>
+        <li>30 Tage Begleitung, danach ein gemeinsamer Rückblick: Welche Befunde waren echt?</li>
+        <li>Jederzeit beendbar. Was im Repo liegt, gehört dir.</li>
+      </ul>
+      <p><a class="btn btn-primary" href="/impressum#kontakt">Vorgespräch anfragen</a></p>
+      <p class="small muted">Ein Vorgespräch von 20 Minuten klärt, ob der Pilot zu deinem Team passt. Per Mail, die Adresse steht im Impressum. Betreff: „Pilotplatz KI-Code-Review“.</p>
+    </div>
+  </section>
+
+  <section class="sec" id="agenten" aria-labelledby="h-agenten">
+    <div class="wrap">
+      <p class="eyebrow"><span class="num">04</span> / Ausblick</p>
+      <h2 id="h-agenten">Als Nächstes: Coding-Agenten auf EU-Servern</h2>
+      <p>Issue rein, Draft-Merge-Request raus: Ein Coding-Agent bearbeitet ein Issue auf einer eigenen Maschine in einem EU-Rechenzentrum und legt das Ergebnis als Draft-MR zur Prüfung vor. Ein Mensch entscheidet, was gemergt wird. Wenn dich das interessiert, schreib es in deine Anfrage. Gebaut wird es erst, wenn genug Teams es wollen.</p>
+    </div>
+  </section>
+
+  <section class="sec" id="fragen" aria-labelledby="h-fragen">
+    <div class="wrap">
+      <p class="eyebrow"><span class="num">05</span> / Fragen</p>
+      <h2 id="h-fragen">Häufige Fragen</h2>
+      <div class="faq">
+      <details class="faq-item"><summary>Wo läuft mein Code?</summary><p>Auf deinen GitLab-Runnern. Für die Prüfung gehen der Diff und die Dateien, die das Modell zum Verständnis liest, an den Modellanbieter, dessen Schlüssel du hinterlegst. Für diesen Datenweg gilt dein Vertrag mit dem Anbieter.</p></details>
+      <details class="faq-item"><summary>Welche Modelle gehen?</summary><p>Im Pilot sind OpenAI-Modelle mit deinem API-Schlüssel vorgesehen. Ein erster echter Modelllauf in der CI steht noch aus. Braucht dein Team einen anderen oder europäischen Anbieter, kläre ich im Vorgespräch, ob das im Pilot geht.</p></details>
+      <details class="faq-item"><summary>Merged das Werkzeug selbst?</summary><p>Nein. Es empfiehlt nur, die Entscheidung bleibt bei deinem Team.</p></details>
+      <details class="faq-item"><summary>Was kostet das Modell?</summary><p>Das rechnet dein Anbieter direkt mit dir ab. An Tokens verdiene ich nichts.</p></details>
+      <details class="faq-item"><summary>Woher kommen die Befunde?</summary><p>Von einem KI-Modell. Die Notiz am Merge Request sagt das auch dazu.</p></details>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <div class="cols">
+      <div>
+        <h2 class="small">Projekt</h2>
+        <ul class="stack">
+          <li><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a></li>
+          <li><a href="https://www.npmjs.com/package/session-orchestrator">npm</a></li>
+          <li><a href="/guide">Guide</a></li>
+          <li><a href="/llms.txt">llms.txt</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2 class="small">Rechtliches</h2>
+        <ul class="stack">
+          <li><a href="/impressum">Impressum</a></li>
+          <li><a href="/datenschutz">Datenschutz</a></li>
+          <li><a href="/trust" hreflang="en">Sicherheit (Englisch)</a></li>
+          <li>MIT-Lizenz</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<!-- Vercel Web Analytics. Beides same-origin: das Skript liegt unter
+     /_vercel/insights/script.js auf dieser Domain, der Beacon geht an
+     /_vercel/insights/view, deshalb traegt die CSP in vercel.json
+     (script-src 'self'; connect-src 'self') das ohne neuen Origin, und die
+     Zusage "keine Verbindungen zu Dritt-Servern" in /datenschutz bleibt wahr.
+     Der window.va-Stub ist die Warteschlange aus dem offiziellen HTML-Snippet;
+     er haelt Parity mit @vercel/analytics, das ihn ebenfalls immer setzt.
+     Deklariert in /datenschutz Punkt 04. Cookielos, kein localStorage. -->
+<script>window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };</script>
+<script src="/_vercel/insights/script.js" defer></script>
+<script src="/assets/ui.js?v=20261118" defer></script>
+</body>
+</html>

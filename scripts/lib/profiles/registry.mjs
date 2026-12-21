@@ -15,7 +15,9 @@
  *   ProfileRegistryError
  */
 
+import { constants, lstatSync, statSync } from 'node:fs';
 import fsPromises from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { profileEntrySchema, profileRegistrySchema } from './schema.mjs';
 
 // ---------------------------------------------------------------------------
@@ -48,6 +50,21 @@ export class ProfileRegistryError extends Error {
 // loadProfiles
 // ---------------------------------------------------------------------------
 
+// Only a confirmed absence allows a default rubric or shortcut. ENOENT can
+// also mean a dangling link at the file or an ancestor. Linked worktree
+// directories are fine if the closest existing component is a directory.
+function confirmedAbsent(file) {
+  try {
+    for (let path = file; ; path = dirname(path)) {
+      const entry = lstatSync(path, { throwIfNoEntry: false });
+      if (entry) return path !== file && statSync(path).isDirectory();
+      if (path === dirname(path)) return false;
+    }
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Load and validate the profiles registry from disk.
  *
@@ -60,13 +77,23 @@ export class ProfileRegistryError extends Error {
  */
 export async function loadProfiles({ profilesPath, fs: fsImpl } = {}) {
   const filePath = profilesPath ?? DEFAULT_PROFILES_PATH;
-  const fsRead = fsImpl ?? fsPromises;
 
   let raw;
   try {
-    raw = await fsRead.readFile(filePath, 'utf8');
+    if (fsImpl) raw = await fsImpl.readFile(filePath, 'utf8');
+    else {
+      // Check and read the same handle. A FIFO must not block profile selection.
+      const handle = await fsPromises.open(filePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+      try {
+        if (!(await handle.stat()).isFile()) throw new Error('Expected a regular file');
+        raw = await handle.readFile('utf8');
+      } finally {
+        await handle.close();
+      }
+    }
   } catch (err) {
-    const code = err && err.code === 'ENOENT' ? 'FILE_NOT_FOUND' : 'PARSE_ERROR';
+    const missing = err?.code === 'ENOENT' && (!!fsImpl || typeof filePath !== 'string' || confirmedAbsent(filePath));
+    const code = missing ? 'FILE_NOT_FOUND' : 'PARSE_ERROR';
     return {
       ok: false,
       error: new ProfileRegistryError(code, `Cannot read profiles file '${filePath}': ${err.message}`),

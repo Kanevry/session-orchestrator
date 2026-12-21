@@ -51,6 +51,8 @@ export const REFRESH_CLI = fileURLToPath(new URL('../../security-pulse-refresh.m
  *   - HTTPS_PROXY, HTTP_PROXY, NO_PROXY (+ lower case via case-insensitivity),
  *     NODE_USE_ENV_PROXY: proxy routing for node's https and git.
  *   - LANG, LC_ALL: locale (gitEnv() pins them anyway; harmless).
+ *   - BUN_OPTIONS: set by hooks/run-node.sh. When the hooks run on Bun, a child
+ *     without it reads `.env` and `bunfig.toml` of its cwd, the project (#2516).
  * @type {ReadonlySet<string>}
  */
 const CHILD_ENV_NAMES = new Set([
@@ -62,6 +64,7 @@ const CHILD_ENV_NAMES = new Set([
   'NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
   'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'NODE_USE_ENV_PROXY',
   'LANG', 'LC_ALL',
+  'BUN_OPTIONS',
 ]);
 
 /**

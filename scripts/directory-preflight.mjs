@@ -21,8 +21,9 @@ export const HELP = `Usage: node scripts/directory-preflight.mjs [options]
 
 Measures the curated public snapshot of a source commit (the tree the policy in
 .orchestrator/policy/public-export.json publishes) against the mechanical rules of the
-Claude plugin directory scan: file count, text files over 256 KiB, binaries the validator
-does not inspect, an MCP server declared in .mcp.json and inline, line-ending rules
+Claude plugin directory scan: portable paths, file count, files of 5 MiB or more, text
+files of 256 KiB or more, binaries the validator does not inspect, an MCP server
+declared in .mcp.json and inline, line-ending rules
 without eol=lf, package.json beside a lockfile. The index and the working tree stay
 untouched; building the snapshot tree writes unreferenced tree objects, as the export does.
 

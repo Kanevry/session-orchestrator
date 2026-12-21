@@ -10,6 +10,7 @@
  */
 
 import { join } from 'node:path';
+import { configEditTarget } from '../config/edit-target.mjs';
 import { createInterface } from 'node:readline';
 import {
   buildPolicyObject,
@@ -143,9 +144,24 @@ function _recordWriteResult(result, outcome, filePath, errorReason) {
  * @param {{written: string[], skipped: string[], errors: Array<{path:string,reason:string}>}} result
  */
 function _writeArtifacts(repoRoot, config, existingConfig, dryRun, result) {
-  // Write policy file (writePolicyFile handles its own idempotency via JSON diff)
+  // Check both destinations before changing either artifact.
+  const configFile = resolveConfigFile(repoRoot);
   const policyPath = join(repoRoot, '.orchestrator', 'policy', 'ecosystem.json');
+  if (configFile) {
+    let path = configFile;
+    try {
+      const instruction = configEditTarget(configFile);
+      path = policyPath;
+      const policy = configEditTarget(policyPath, repoRoot, { create: true });
+      if (instruction.path === policy.path) throw new Error('conflicting config targets');
+    } catch {
+      result.errors.push({ path, reason: 'unsafe, conflicting or inaccessible config target' });
+      return;
+    }
+  }
+
   _recordWriteResult(result, writePolicyFile(repoRoot, config, dryRun), policyPath, 'failed to write policy file');
+  if (result.errors.length) return;
 
   // Write Session Config block.
   // Pass overwrite=true only when the config has actually changed relative to existing —
@@ -153,7 +169,6 @@ function _writeArtifacts(repoRoot, config, existingConfig, dryRun, result) {
   const configChanged =
     existingConfig !== null &&
     JSON.stringify(buildPolicyObject(existingConfig)) !== JSON.stringify(buildPolicyObject(config));
-  const configFile = resolveConfigFile(repoRoot);
   if (configFile) {
     _recordWriteResult(
       result,

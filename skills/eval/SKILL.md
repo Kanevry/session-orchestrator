@@ -171,18 +171,22 @@ a defect.
 
 ## Phase 3: Judge Overlay (ONLY when `eval.judge != off`)
 
-The judge runs **coordinator-side** — `AskUserQuestion` and the `Agent` tool are
-not available inside a dispatched subagent, so the judge is dispatched from the
-coordinator thread using the read-only agent `session-orchestrator:eval-judge`
-(model = `eval.judge`). Reference the API; do not reimplement scoring here:
+Only the coordinator can dispatch the read-only judge (model `eval.judge`).
+On Claude Code resolve `pluginManifest` and check `eval-judge` per
+`skills/_shared/platform-tools.md` § Agent Dispatch Pattern. If unavailable,
+skip the advisory overlay and retain the deterministic scores.
 
 ```javascript
 import { runEvalJudge, mergeJudgeDimensions } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/eval/judge.mjs';
 import { appendEvalRecord } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/eval/sink.mjs';
 import { resolveLedgerPath } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/ledger-path.mjs';
 
-// dispatchAgent = the coordinator's Agent-tool dispatch closure targeting
-// subagent_type 'session-orchestrator:eval-judge'.
+const dispatchAgent = ({ model, prompt }) => Agent({
+  description: 'Review session evidence',
+  subagent_type: `${pluginManifest.name}:eval-judge`,
+  model,
+  prompt,
+});
 const { status, dimensions } = await runEvalJudge({
   dispatchAgent,
   record,                       // the deterministic record from Phase 2

@@ -319,20 +319,12 @@ function collectSessionEvents(events, { sessionId, semanticSessionId }) {
       if (!Number.isNaN(ts)) {
         // Dated record: ordinary latest-wins.
         if (shapeTs === null || ts >= shapeTs) {
-          if (shapeUndated) {
-            // A dated record outranks an undated one unconditionally. The
-            // undated readings were never orderable, so they are DISCARDED
-            // rather than merged — otherwise a profile read off an undated
-            // record would survive into a dated win it never belonged to.
-            shapeSessionType = null;
-            shapeSessionProfile = null;
-            shapeUndated = false;
-          }
-          shapeTs = shapeTs === null ? ts : Math.max(shapeTs, ts);
-          if (typeof ev.session_type === 'string') shapeSessionType = ev.session_type;
-          // Absent is not empty: the emitter OMITS the key when there is no
-          // profile, so only a present string may overwrite a previous reading.
-          if (typeof ev.session_profile === 'string') shapeSessionProfile = ev.session_profile;
+          // A plan replaces both readings. The emitter omits the profile
+          // when a session switches from ultradeep to an ordinary plan.
+          shapeUndated = false;
+          shapeTs = ts;
+          shapeSessionType = typeof ev.session_type === 'string' ? ev.session_type : null;
+          shapeSessionProfile = typeof ev.session_profile === 'string' ? ev.session_profile : null;
         }
       } else if (shapeTs === null && !shapeUndated) {
         // Undated record: usable only while NO dated record has been seen, and
@@ -433,17 +425,18 @@ export const REQUIRED_EVENTS_WINDOW_DAYS = null;
  *
  * @param {string} eventsPath
  * @param {string} id
- * @param {number|null} deadlineMs — epoch ms the scan must end by; `null` = unbounded
+ * @param {number|null} deadlineMs — deadline in ms on `clock`; `null` = unbounded
+ * @param {() => number} clock — same clock that set the deadline
  * @returns {{records: Array<object>, lostFields: string[]}|null} `null` when the
  *   deadline had passed before the scan or cut it short, or a recoverable cut
  *   lies in the session's window — a partial history is never handed on as a
  *   whole one. `lostFields` names the record fields a PERMANENTLY pruned archive
  *   inside the window may have changed (see {@link windowGapVerdict}).
  */
-function recordsMentioning(eventsPath, id, deadlineMs) {
+function recordsMentioning(eventsPath, id, deadlineMs, clock) {
   let budgetMs;
   if (deadlineMs !== null) {
-    budgetMs = deadlineMs - Date.now();
+    budgetMs = deadlineMs - clock();
     if (!(budgetMs > 0)) return null;
   }
   const newestFirst = [];
@@ -547,7 +540,7 @@ function windowGapVerdict(gaps, records) {
  * sources took 1.17-1.20 s, active reads included, at load average ~20; the
  * review measured +0.80-0.87 s for the scans alone at 60 MB and load ~7. That
  * does not fit the 10 s SessionStart hook unbounded, so a caller may pass
- * `deadlineMs`: ONE epoch-ms deadline shared by every candidate of a run. A
+ * `deadlineMs`: ONE deadline on `clock` shared by every candidate of a run. A
  * scan the deadline skipped or cut returns `historyUnread: true` instead of a
  * partial answer, and the caller defers the candidate — never the active-file
  * answer, which for such a candidate is a record dated NOW (see above) that the
@@ -563,10 +556,11 @@ function windowGapVerdict(gaps, records) {
  * @param {Function} readFileSync
  * @param {string} eventsPath
  * @param {{ sessionId: string|null, semanticSessionId: string|null }} ids
- * @param {number|null} [deadlineMs=null] — shared scan deadline (epoch ms); `null` = unbounded
+ * @param {number|null} [deadlineMs=null] — shared scan deadline in ms on `clock`, or null
+ * @param {() => number} [clock=Date.now] — reused for both the bridge and the history scan
  * @returns {ReturnType<typeof collectSessionEvents> & { historyUnread?: true, historyLostFields?: string[] }}
  */
-function gatherSessionEvents(readFileSync, eventsPath, ids, deadlineMs = null) {
+function gatherSessionEvents(readFileSync, eventsPath, ids, deadlineMs = null, clock = Date.now) {
   const gathered = collectSessionEvents(readJsonlSafe(readFileSync, eventsPath), ids);
   if (gathered.startedAt !== null) return gathered;
   try {
@@ -575,14 +569,14 @@ function gatherSessionEvents(readFileSync, eventsPath, ids, deadlineMs = null) {
     if (uuid === null) {
       const label = ids.semanticSessionId || ids.sessionId;
       if (!label) return gathered;
-      const bridge = recordsMentioning(eventsPath, label, deadlineMs);
+      const bridge = recordsMentioning(eventsPath, label, deadlineMs, clock);
       if (bridge === null) return { ...gathered, historyUnread: true };
       bridgeLost = bridge.lostFields;
       const bridged = collectSessionEvents(bridge.records, ids).uuids;
       if (bridged.size !== 1) return gathered;
       [uuid] = bridged;
     }
-    const history = recordsMentioning(eventsPath, uuid, deadlineMs);
+    const history = recordsMentioning(eventsPath, uuid, deadlineMs, clock);
     if (history === null) return { ...gathered, historyUnread: true };
     // Empty only when the scan found no source at all — e.g. a reader seam the
     // filesystem does not back; the active answer stands.
@@ -1117,6 +1111,7 @@ function checkAlreadyRecorded(readFileSync, sessionsPath, { recordId, sessionId 
  *   historical migration CLI only — `hooks/on-session-end.mjs` must NEVER
  *   pass this (a hook-time foreign lock is by definition a real, active
  *   session, not stale history).
+ * @param {boolean} [args.piOpenOnly=false] — paired Pi shutdown with no agent or tool activity.
  * @param {boolean} [args.ownSessionIsEnding=false]
  *   #1376 — the caller IS the session this candidate names, and it is tearing
  *   itself down right now. An OWN lock that is still live means "this session
@@ -1138,10 +1133,13 @@ function checkAlreadyRecorded(readFileSync, sessionsPath, { recordId, sessionId 
  *   regardless of `relaxDeadByAge`. Corresponds to the CLI's
  *   `--assume-dead-before <ISO>` flag.
  * @param {number|null} [args.archiveScanDeadlineMs=null]
- *   #1498 — epoch ms by which a scan of the ROTATED ledger must end; one value
+ *   #1498 — deadline in ms on `archiveScanClock` for the ROTATED ledger; one value
  *   shared by every candidate of a run (see `gatherSessionEvents`). A candidate
  *   whose history the deadline left unread returns `skipped-history-unread`
  *   and is retried by the next run. `null` (CLI, SessionEnd) = unbounded.
+ * @param {() => number} [args.archiveScanClock=Date.now]
+ *   Epoch ms for existing callers. SessionStart passes its monotonic clock
+ *   alongside the deadline (#2463). Record timestamps still use `now`.
  * @param {object}  [args.deps]                   DI overrides (fs, appendJsonl, readLock, …)
  * @returns {Promise<object>}
  */
@@ -1153,8 +1151,10 @@ export async function backfillAbandonedSession({
   dryRun = false,
   relaxDeadByAge = false,
   ownSessionIsEnding = false,
+  piOpenOnly = false,
   assumeDeadBeforeMs = null,
   archiveScanDeadlineMs = null,
+  archiveScanClock = Date.now,
   deps = {},
 } = {}) {
   const {
@@ -1217,12 +1217,22 @@ export async function backfillAbandonedSession({
 
       // -- Read events (needed to synthesize, and to bridge UUID→semantic) ----
       const gathered = gatherSessionEvents(
-        readFileSync, eventsPath, { sessionId, semanticSessionId }, archiveScanDeadlineMs,
+        readFileSync, eventsPath, { sessionId, semanticSessionId }, archiveScanDeadlineMs, archiveScanClock,
       );
       // Deferred, never answered from the active file alone: for this candidate
       // that answer is a record dated NOW, which the dedupe keeps forever.
       if (gathered.historyUnread) {
         return { action: 'skipped-history-unread', sessionId: recordId ?? sessionId };
+      }
+
+      // Pi observes an opening with no agent or tool activity in this specific
+      // process. Require its own start and no conflicting work evidence. This
+      // read-only verdict must survive even a peer's live lock (#1975).
+      if (piOpenOnly === true && gathered.platform === 'pi' && gathered.uuids.has(sessionId)
+        && gathered.startedAt && !gathered.historyLostFields?.length
+        && Object.values(gathered.workCounts).every((count) => count === 0)) {
+        const skills = skillCallsFor(readFileSync, repoRoot, gathered);
+        if (skills.readable && skills.n === 0) return { action: NO_RUN_ACTION, sessionId: recordId };
       }
 
       // -- Resolve a deferred id from the lock bridge or a synthetic mint ------

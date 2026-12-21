@@ -52,7 +52,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 
-import { writeJsonAtomicSync } from './io.mjs';
+import { sleepSync, writeJsonAtomicSync } from './io.mjs';
 import { hostnamesMatch, lockHostCandidate, stableHostname } from './host-identity.mjs';
 
 // ---------------------------------------------------------------------------
@@ -601,23 +601,6 @@ function releaseGuardedFileLock(lockPath, holder) {
   } catch (err) {
     if (err.code === 'ENOENT') return { ok: false, reason: 'not-found' };
     return { ok: false, reason: 'fs-error', error: err?.message ?? String(err), code: err?.code };
-  }
-}
-
-/**
- * Synchronous busy-wait sleep via Atomics.wait on a throwaway buffer — a
- * portable, CPU-cheap sleep used by the `sync` variant of withFileLock (the
- * agent-status no-throw hot path that must not leak async timers). Falls back
- * to a tight spin if SharedArrayBuffer is unavailable.
- * @param {number} ms
- */
-function sleepSync(ms) {
-  const end = performance.now() + ms;
-  try {
-    const sab = new Int32Array(new SharedArrayBuffer(4));
-    Atomics.wait(sab, 0, 0, ms);
-  } catch {
-    while (performance.now() < end) { /* spin */ }
   }
 }
 

@@ -50,7 +50,7 @@ SUBCOMMANDS
   status     show the resolved consent posture, anon-ID presence, and queue stats
   enable     grant consent (persisted to ~/.config/session-orchestrator/telemetry.json)
   disable    deny consent (persisted; subsequent sessions send nothing)
-  show       preview the exact usage-ping payload — never mints an ID, never sends
+  show       preview current local usage — never mints an ID, never sends
 
 OPTIONS
   --json     emit machine-readable JSON on stdout
@@ -183,7 +183,7 @@ function runShow(json) {
 /** Internal detached-child entry: run one flush, swallow everything, exit 0. */
 async function runFlush() {
   try {
-    await flush();
+    await flush({ daily: true });
   } catch {
     // never-throw contract; the detached child produces no user-facing output.
   }

@@ -173,6 +173,39 @@ export function gateTimeoutEnvelope({ variant, timeoutMs, run }) {
  *   leftover_group?: {pgid: number, signals: string[], survivors: number[]}}|{}}
  *   `survivors` are the pids, same as {@link gateTimeoutEnvelope}.
  */
+/**
+ * `duration_seconds` of one spawned check, from {@link runCheck}'s monotonic
+ * `durationMs`, kept to the millisecond so a fast lint never rounds to 0
+ * (#2392). Absent for a skipped or stubbed check: it ran nothing.
+ *
+ * @param {{durationMs?: number}} result
+ * @returns {{duration_seconds?: number}}
+ */
+export function commandDurationField(result) {
+  const ms = result?.durationMs;
+  return Number.isFinite(ms) && ms >= 0 ? { duration_seconds: Math.round(ms) / 1000 } : {};
+}
+
+/**
+ * Per-check run times out of a gate envelope, for the `gate_durations` field of
+ * `orchestrator.quality_gate.*` (#2392). Shared by `run-quality-gate.mjs` and
+ * the remote pre-push gate, so both ledgers carry one shape. Only a positive
+ * `duration_seconds` of a check that ran is taken; a skipped or stubbed check
+ * has none, and "not measured" is an absent key, never 0.
+ *
+ * @param {object|null} envelope parsed gate stdout
+ * @returns {Record<string, number>|null} `null` when no check carries one
+ */
+export function gateDurationsFromEnvelope(envelope) {
+  if (envelope === null || typeof envelope !== 'object') return null;
+  const out = {};
+  for (const name of ['typecheck', 'test', 'lint']) {
+    const sec = envelope[name]?.duration_seconds;
+    if (Number.isFinite(sec) && sec > 0 && !envelope.stubbed?.[name]) out[name] = sec;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 export function commandKillFields(result) {
   if (typeof result?.timedOut !== 'boolean') return {};
   return {
@@ -505,7 +538,9 @@ export async function runCheck(cmd, opts = {}) {
 
   // Reported in every returned shape below, so a consumer never has to ask a
   // second question to learn whether the group is actually gone.
-  const groupFields = { killSignals: run.killSignals, survivors: run.survivors,
+  // `durationMs` is spawnInGroup's monotonic run time (#2392, #2266): a wall
+  // clock step on win-wsl once made a gate's run time negative.
+  const groupFields = { durationMs: run.durationMs, killSignals: run.killSignals, survivors: run.survivors,
     ...(run.survivors === null ? { error: run.error, ok: false } : {}),
     ...(run.leftoverGroup ? { leftoverGroup: run.leftoverGroup } : {}) };
   // #1704: a group reaped after a NORMAL exit is named in the output of the

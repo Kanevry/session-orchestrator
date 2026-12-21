@@ -67,6 +67,7 @@ import { fileURLToPath } from 'node:url';
 import { basename, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { resolveInstructionFile } from './common.mjs';
+import { detectPlatform, resolveConfigFile } from './platform.mjs';
 import { isSessionConfigHeading } from './config/section-extractor.mjs';
 import { isMainModule } from './is-main-module.mjs';
 
@@ -302,7 +303,7 @@ export function lintClaudeMd(opts = {}) {
 
 /**
  * Banner wrapper — session-start Phase 4 convention (#878 FA2b). Resolves
- * the repo's CLAUDE.md/AGENTS.md via `resolveInstructionFile` and lints it
+ * the active host's instruction file via `resolveInstructionFile` and lints it
  * via `lintClaudeMd()` in **warn-only** mode: this probe NEVER gates
  * session-start — its exit code is never evaluated as a pass/fail signal,
  * only its violation list is rendered (mirrors `checkInstructionBudget` /
@@ -332,7 +333,7 @@ export function lintClaudeMd(opts = {}) {
  *     → `../../.claude/plugins/…` (private, 98 chars)
  *   repoRoot on a tmp/other volume, plugin under the home dir
  *     → `../../../../Users/<name>/.claude/…` (LEAKS, and longer)
- * and it is cwd-bound, which contradicts the `--repo-root` echo whose whole
+ * and it is cwd-bound, which contradicts the `--file` hint whose whole
  * purpose is cwd-independence. `$HOME` collapse is unconditional, cwd-free, and
  * leaks nothing in either case.
  *
@@ -355,7 +356,9 @@ export function checkClaudeMdBudgetLint(opts = {}) {
 
   let filePath;
   try {
-    const instructionFile = resolveInstructionFile(repoRoot);
+    const root = resolve(repoRoot);
+    const prefer = resolveConfigFile(detectPlatform(root)) === 'AGENTS.md' ? 'agents' : 'claude';
+    const instructionFile = resolveInstructionFile(root, { prefer });
     if (!instructionFile) return null;
     filePath = instructionFile.path;
   } catch {
@@ -386,18 +389,24 @@ export function checkClaudeMdBudgetLint(opts = {}) {
   // scan, no "not resolvable" case to handle — see plugin-update-banner.mjs's
   // module docstring for why guessing a plugin root from an env var is the
   // WRONG move here: `$CLAUDE_PLUGIN_ROOT` can name a checkout that differs
-  // from the code that is actually loaded and running). `repoRoot` is echoed
-  // back too, so the copied command re-lints the exact file this banner
-  // reports on regardless of the operator's cwd when they paste it.
+  // from the code that is actually loaded and running). Pin the measured file via --file.
+  // The standalone CLI otherwise prefers CLAUDE.md even on Codex and Pi.
   // PRIVACY (2026-09-11): the same message line already redacts `filePath` via
   // `basename()`, while `__filename` and `repoRoot` went out verbatim — both
   // CP1-shaped (`/Users/<name>/…`) on a personal host. The banner's route into
   // public view is copy-paste into an issue or an agent report, the documented
   // "agent reports carry private slugs" class. `homeCollapsed()` keeps the
   // command EXECUTABLE (so #1302 stays closed) while dropping the username.
-  const message =
-    `⚠ CLAUDE.md budget lint: ${result.violations.length} violation(s) (${ruleNames}) in ${basename(filePath)} — ` +
-    `run \`node "${homeCollapsed(__filename)}" --repo-root "${homeCollapsed(repoRoot)}" --mode warn\` for details.`;
+  const file = basename(filePath);
+  // Only the $HOME prefix that we generate should expand. If a path needs
+  // shell-specific quoting, keep it out of the copyable hint.
+  const plainPaths = [__filename, filePath].every(
+    (p) => !/["`$!\r\n]/.test(p) && (sep !== '/' || !p.includes('\\')),
+  );
+  const hint = plainPaths
+    ? `run \`node "${homeCollapsed(__filename)}" --file "${homeCollapsed(filePath)}" --mode warn\` for details.`
+    : `run the budget linter from the project root with \`--file ${file} --mode warn\` for details.`;
+  const message = `⚠ ${file} budget lint: ${result.violations.length} violation(s) (${ruleNames}) in ${file} — ${hint}`;
 
   return { severity: 'warn', message };
 }
@@ -544,10 +553,9 @@ function main() {
 // ---------------------------------------------------------------------------
 
 /*
- * AGENTS.md is the canonical project-instruction file on every platform.
- * Claude Code reads AGENTS.md alone from v2.1.277 on; when BOTH files exist it
- * loads only CLAUDE.md, so an AGENTS.md that differs from it never reaches the
- * model there. The probe reports the states the operator can fix:
+ * Under the default project settings Claude Code selects CLAUDE.md when
+ * both files exist. It can expand imports and users can override the default.
+ * Session Config readers do not expand those imports. Report only file facts:
  *
  *   - both present, contents differ → `state: 'differ'`      (warn, rate-limited per content)
  *   - CLAUDE.md is a pure `@AGENTS.md` pointer → `state: 'pointer'` (warn, rate-limited
@@ -577,20 +585,10 @@ function readBufferOrNull(p) {
   }
 }
 
-/**
- * Is CLAUDE.md a pure import pointer to AGENTS.md? First non-empty line is
- * `@AGENTS.md` (or `@./AGENTS.md`) and the file carries no Session Config of
- * its own. Mirror of `isPointerOnly()` in skills/claude-md-drift-check/checker.mjs,
- * opposite direction.
- *
- * @param {Buffer} claude
- * @returns {boolean}
- */
+// A baseline may prepend an import to existing project instructions.
+// Any content besides the import belongs in the comparison.
 function isAgentsPointer(claude) {
-  const text = claude.toString('utf8');
-  const first = text.split(/\r?\n/).find((l) => l.trim() !== '');
-  if (!first || !/^@(?:\.\/)?AGENTS\.md\s*$/.test(first.trim())) return false;
-  return !/^##\s+Session Config\b/m.test(text);
+  return /^@(?:\.\/)?AGENTS\.md$/.test(claude.toString('utf8').trim());
 }
 
 /**
@@ -619,16 +617,14 @@ export function checkInstructionFile({ repoRoot } = {}) {
     if (!claude || !agents || claude.equals(agents)) return null;
     const contentHash = createHash('sha256').update(claude).update('\0').update(agents).digest('hex').slice(0, 16);
     if (isAgentsPointer(claude)) {
-      // Claude Code follows the import, but our own readers (resolveInstructionFile,
-      // parse-config) take the non-empty CLAUDE.md first and find no Session Config.
       return {
         severity: 'warn',
         state: 'pointer',
         contentHash,
         message:
-          '⚠ instruction-file: CLAUDE.md only imports AGENTS.md — Claude Code follows the import, but '
-          + 'session-orchestrator reads CLAUDE.md first when both exist and finds no Session Config there. '
-          + 'Delete CLAUDE.md. Repeats at most once per 7 days while the files stay unchanged.',
+          '⚠ instruction-file: CLAUDE.md only imports AGENTS.md. On Claude and Cursor, the default '
+          + 'Session Config reader finds no Session Config in that file. Check which tools rely on the import. '
+          + 'Repeats at most once per 7 days while the files stay unchanged.',
       };
     }
     return {
@@ -637,8 +633,8 @@ export function checkInstructionFile({ repoRoot } = {}) {
       contentHash,
       message:
         `⚠ instruction-file: ${basename(found.path)} and ${basename(found.other)} differ — `
-        + 'Claude Code loads only CLAUDE.md when both exist, so AGENTS.md is ignored there. '
-        + 'Consolidate the content into AGENTS.md and delete CLAUDE.md. '
+        + 'by default Claude Code loads only CLAUDE.md directly when both exist. '
+        + 'Check imports and preserve project-specific instructions when reconciling the two files. '
         + 'Repeats at most once per 7 days while the files stay unchanged.',
     };
   }

@@ -15,6 +15,8 @@
     { "path": "assets/", "reason": "Images and media the README and the site reference.", "issue": "#1594" },
     { "path": "bin/session-orchestrator.mjs", "reason": "The session-orchestrator command of the npm package; package.json names it under bin, and the trusted publish workflow packs from this snapshot.", "issue": "#2194" },
     { "path": "commands/", "reason": "Slash commands the plugin registers.", "issue": "#1594" },
+    { "path": "deepseek/commands.mjs", "reason": "Registers the Session Orchestrator commands in DeepSeek Harness.", "issue": "#2250" },
+    { "path": "deepseek/cordis.patch.yml", "reason": "Bundle patch that package.json declares for DeepSeek Harness installs.", "issue": "#2250" },
     { "path": "docs/", "reason": "Public documentation; README links and images under docs/img/ resolve here.", "issue": "#1594" },
     { "path": "evals/", "reason": "Eval rubrics and fixtures the shipped eval skill reads.", "issue": "#1594" },
     { "path": "hooks/", "reason": "Plugin hooks every installer wires into the host harness.", "issue": "#1594" },
@@ -46,6 +48,7 @@
     { "path": "vercel.json", "reason": "Vercel configuration for the site deployed from GitHub main.", "issue": "#1594" }
   ],
   "exclude": [
+    { "path": "scripts/ci/assert-coverage-green.mjs", "reason": "Repository CI only. Its Vitest configuration is absent from the public tree.", "issue": "#1594" },
     { "path": "docs/audits/", "reason": "Audit reports may quote third-party and employer material that is not ours to publish.", "issue": "#1631" },
     { "path": ".orchestrator/peers/", "reason": "Per-user peer preference cards; host-local working data, not product source.", "issue": "#1594" },
     { "path": ".vault.yaml", "reason": "Private knowledge-vault registration; meaningful only to the owner's vault tooling.", "issue": "#1594" },

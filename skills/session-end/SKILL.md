@@ -46,30 +46,40 @@ For session-end specifically: the preamble is DETECTION-ONLY. The lock-release p
 
 ## Phase 0.6: Skill-Invocation Self-Report (#724, C4)
 
-> Emit an L1 skill-invocation record for `session-end` itself. The PreToolUse `Skill`-matcher hook only captures skills dispatched via the `Skill` tool — a **prose-invoked** skill like this one is invisible to it (verified gap: zero `session-end` rows in `skill-invocations.jsonl` despite many closed sessions). This self-report closes that gap so L2/L3 skill-health has a `session-end` selection signal. Best-effort, try/catch-silent — it never blocks the close.
+> Skip the self-report when the native `Skill` tool invoked `session-end`. The `PreToolUse` hook owns that selection. Recording it here too counts one invocation twice. Apply this rule to each invocation separately.
+>
+> If you read this file directly to run `session-end`, run the block below once. It supplies the selection that the `Skill` hook cannot see. A failed report never blocks the close.
 
-```javascript
+Run from the project root. Keep the here-document quoted so the plugin path is data, even when it contains an apostrophe or a dollar sign.
+
+```bash
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import { pathToFileURL } from "node:url";
 try {
-  const { pathToFileURL } = await import('node:url');
-  const { appendSkillInvocation, DEFAULT_SKILL_INVOCATIONS_PATH } =
-    await import(pathToFileURL('${CLAUDE_PLUGIN_ROOT}/scripts/lib/skill-invocations-schema.mjs').href);
-  const { resolveLedgerPath } =
-    await import(pathToFileURL('${CLAUDE_PLUGIN_ROOT}/scripts/lib/ledger-path.mjs').href);
-  // In a linked worktree the main checkout's ledger when it is gitignored there,
-  // so the record survives the worktree (#1722).
-  await appendSkillInvocation(resolveLedgerPath(DEFAULT_SKILL_INVOCATIONS_PATH, process.cwd()), {
+  const root = readFileSync(0, "utf8").replace(/\r?\n$/, "");
+  if (!isAbsolute(root)) process.exit(0);
+  const lib = pathToFileURL(root + "/scripts/lib/");
+  const { appendSkillInvocation, defaultSkillInvocationsPath } =
+    await import(new URL("skill-invocations-schema.mjs", lib));
+  const { readProcessLocalSessionIds } = await import(new URL("session-identity/own-session.mjs", lib));
+  await appendSkillInvocation(defaultSkillInvocationsPath(process.cwd()), {
     timestamp: new Date().toISOString(),
-    event: 'selected',
-    skill: 'session-orchestrator:session-end',
-    session_id: sessionId ?? null,   // from session.lock `session_id`, when available
+    event: "selected",
+    skill: "session-orchestrator:session-end",
+    session_id: readProcessLocalSessionIds()[0] ?? null, // Never borrow a shared lock or STATE.md.
     phase: null,
   });
-} catch { /* self-report is advisory — never block the close */ }
+} catch { /* advisory only */ }
+' <<'SO_PLUGIN_ROOT'
+${CLAUDE_PLUGIN_ROOT}
+SO_PLUGIN_ROOT
 ```
 
 ## Phase 1: Plan Verification
 
-> Always runs, first. Reads back the agreed plan and dispositions every item: 1.1 Done (verify with evidence) + 1.1a File-Level Grounding + 1.1b External Acceptance (open `[Abnahme]` issues, closed only on oracle evidence), 1.2 / 1.3 / 1.4 which COLLECT carryover candidates and file nothing (#769), 1.5 Discovery Scan, 1.6 Safety Review + 1.6.6 "What Not To Retry", then **1.65 Handover Alignment Gate** — the only place `[Carryover]` filing is authorized to originate, fail-open to "everything carries" — followed by 1.7 Metrics Collection, 1.8 Session Review, and 1.9 / 1.10 Mission-Status classification + breakdown. Full procedure: [`plan-verification.md`](plan-verification.md).
+> Always runs, first. Reads back the agreed plan and dispositions every item: 1.1 Done (verify with evidence; an acceptance contract of the session's PRD is checked once with `acceptance-contract.mjs verify`, #2468) + 1.1a File-Level Grounding + 1.1b External Acceptance (open `[Abnahme]` issues, closed only on oracle evidence), 1.2 / 1.3 / 1.4 which COLLECT carryover candidates and file nothing (#769), 1.5 Discovery Scan, 1.6 Safety Review + 1.6.6 "What Not To Retry", then **1.65 Handover Alignment Gate** — the only place `[Carryover]` filing is authorized to originate, fail-open to "everything carries" — followed by 1.7 Metrics Collection, 1.8 Session Review, and 1.9 / 1.10 Mission-Status classification + breakdown. Full procedure: [`plan-verification.md`](plan-verification.md).
 
 ## Phase 2: Quality Gate
 
@@ -148,7 +158,7 @@ Emit ONE event per filed issue (note: event-name segments use underscores, never
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/scripts/emit-event.mjs" --type orchestrator.broken_window.filed --payload \
-  "$(node -e "process.stdout.write(JSON.stringify({source:'<2.0a|2.3|2.5|1.8|wave-override>', issue:<IID>, due:'<YYYY-MM-DD>'}))")"
+  '{"source":"<2.0a|2.3|2.5|1.8|wave-override>","issue":<IID>,"due":"<YYYY-MM-DD>"}'
 ```
 
 Non-blocking: a filing failure is a WARN, never blocks the close (same fail-open

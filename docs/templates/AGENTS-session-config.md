@@ -35,14 +35,20 @@ discovery-confidence-threshold: 60
 
 ## Available Commands
 
-These commands are available when the Session Orchestrator plugin is installed:
+Start with these seven entry points when the Session Orchestrator plugin is installed.
 
 - `/session [housekeeping|feature|deep]` — Start a development session with project analysis
 - `/go` — Execute the agreed session plan in waves with parallel agents
 - `/close` — End session with verification, quality gates, and commits
 - `/plan [new|feature|retro]` — Plan a project, feature, or retrospective
-- `/discovery [scope]` — Run quality probes to detect issues
-- `/evolve [analyze|review|list]` — Extract and manage cross-session learnings
+- `/audit [code|repo|harness|tests|public]` — Choose a quality check
+- `/test [e2e|ux]` — Run end-to-end tests or review a web app's UX
+- `/learn [analyze|rules|retro]` — Find lessons, propose rules or point to `/plan retro`
+
+All existing commands still work, including these two.
+
+- `/discovery [scope]` — Run quality probes to detect issues (also via `/audit code`)
+- `/evolve [analyze|review|list]` — Extract and manage cross-session learnings (also via `/learn` for analysis)
 
 ## Platform Notes
 

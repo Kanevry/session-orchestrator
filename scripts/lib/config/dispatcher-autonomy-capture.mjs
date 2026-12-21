@@ -36,7 +36,8 @@
  *   - `skills/session-start/SKILL.md`  (Phase 1.1  — migration capture)
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { configEditTarget } from './edit-target.mjs';
 
 import { hasBlockHeader } from './block-header.mjs';
 import { preprocessBlockLinesNoDash } from './block-preprocess.mjs';
@@ -258,9 +259,10 @@ export function writeDispatcherAutonomyBlock({ claudeMdPath, autonomy, confidenc
     return { written: false, error: 'writeDispatcherAutonomyBlock requires a claudeMdPath' };
   }
 
-  let content;
+  let content, target;
   try {
-    content = readFileSync(claudeMdPath, 'utf8');
+    target = configEditTarget(claudeMdPath);
+    content = readFileSync(target.path, 'utf8');
   } catch (err) {
     return { written: false, error: `read failed: ${err && err.message ? err.message : String(err)}` };
   }
@@ -277,7 +279,7 @@ export function writeDispatcherAutonomyBlock({ claudeMdPath, autonomy, confidenc
   const next = `${content}${separator}${block}`;
 
   try {
-    writeFileSync(claudeMdPath, next, 'utf8');
+    target.write(next);
   } catch (err) {
     return { written: false, error: `write failed: ${err && err.message ? err.message : String(err)}` };
   }

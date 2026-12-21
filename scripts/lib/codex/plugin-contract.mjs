@@ -563,7 +563,7 @@ function validateSessionStartSurface(groups, expectedBaseVersion, errors) {
 }
 
 function sessionStartBannerText(version) {
-  return `🎯 Session Orchestrator v${version} — /session [housekeeping|feature|deep] | /plan [new|feature|retro] | /discovery [scope] | /evolve [analyze|review|list]`;
+  return `🎯 Session Orchestrator v${version} — Codex skills: $session-orchestrator:session [housekeeping|feature|deep] · $session-orchestrator:go · $session-orchestrator:close`;
 }
 
 function sessionStartBannerCommand(version) {

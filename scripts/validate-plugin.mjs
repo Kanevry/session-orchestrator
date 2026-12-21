@@ -19,7 +19,7 @@
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { die, requireJq } from './lib/common.mjs';
+import { die } from './lib/common.mjs';
 import { spawnSync as rawSpawnSync } from './lib/native-command.mjs';
 
 // #2385: under CI the vitest globalSetup ran this validator past its 120 s
@@ -44,13 +44,6 @@ function spawnSync(command, args, options) {
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const VALIDATE_DIR = path.join(SCRIPT_DIR, 'lib', 'validate');
 const DRIFT_CHECKER = path.join(SCRIPT_DIR, '..', 'skills', 'claude-md-drift-check', 'checker.mjs');
-
-// Require jq (same gate as validate-plugin.sh's require_jq)
-try {
-  requireJq();
-} catch (/** @type {unknown} */ e) {
-  die(/** @type {Error} */ (e).message);
-}
 
 // Resolve plugin root
 let PLUGIN_ROOT;

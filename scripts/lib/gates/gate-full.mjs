@@ -17,6 +17,7 @@ import {
   extractFailedTestCases,
   extractTimeoutOnlyFailedFiles,
   collectDebugArtifacts,
+  commandDurationField,
   commandKillFields,
   SHELL_SAFE_FILE_NAME,
 } from './gate-helpers.mjs';
@@ -327,7 +328,7 @@ const output = {
   // Each command object also carries its INNER kill ladder (`timed_out`,
   // `kill_signals`, `survivors` pids) when `runCheck` spawned it — omitted for
   // skip/stub (#1457). `run-quality-gate.mjs` joins them into its event.
-  typecheck: { status: tcResult.status, error_count: tcErrorCount, ...commandKillFields(tcResult) },
+  typecheck: { status: tcResult.status, error_count: tcErrorCount, ...commandDurationField(tcResult), ...commandKillFields(tcResult) },
   // `failed` is published explicitly (#967 item 1) rather than left to be
   // re-derived as `total - passed` downstream: the derivation and the parse can
   // disagree, and only an explicit third number lets a consumer check
@@ -345,13 +346,16 @@ const output = {
     // read just passed/failed/total, so the stdout JSON contract stays one
     // document and the test-case triple keeps `total === passed + failed`.
     ...fileFields,
+    // The first, parallel run's time; a serial re-run (#1673) is not in it,
+    // and quality-pulse leaves runs with a `rerun` out of its trend.
+    ...commandDurationField(testResult),
     ...commandKillFields(testResult),
     ...(rerun ? { rerun } : {}),
     ...(rerunSkipped ? { rerun_skipped: rerunSkipped } : {}),
     // Present only when it is true — a clean run carries no such key.
     ...(failedDespitePass ? { failed_despite_pass: true } : {}),
   },
-  lint: { status: lintResult.status, warnings: lintWarnings, ...commandKillFields(lintResult) },
+  lint: { status: lintResult.status, warnings: lintWarnings, ...commandDurationField(lintResult), ...commandKillFields(lintResult) },
   debug_artifacts: debugArtifacts,
   stubbed,
 };

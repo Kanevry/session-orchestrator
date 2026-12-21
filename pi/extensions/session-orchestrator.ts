@@ -1,7 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { deliverPiWarnings, runPiHookEvent } from "../../scripts/lib/pi-hook-bridge.mjs";
+import { deliverPiWarnings, notePiAgentStart, runPiHookEvent } from "../../scripts/lib/pi-hook-bridge.mjs";
 
 const EXTENSION_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(EXTENSION_DIR, "../..");
@@ -67,6 +67,7 @@ export default function sessionOrchestratorPiExtension(pi: {
       /* Pi can start the run even when its prompt options cannot be updated. */
     }
   });
+  pi.on("agent_start", (_event, ctx) => notePiAgentStart(ctx));
   pi.on("session_start", async (event, ctx) => dispatch("session_start", event, ctx));
   pi.on("session_shutdown", async (event, ctx) => dispatch("session_shutdown", event, ctx));
   pi.on("tool_call", async (event, ctx) => dispatch("tool_call", event, ctx));

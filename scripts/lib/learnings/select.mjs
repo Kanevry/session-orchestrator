@@ -122,7 +122,7 @@
  *      is DROPPED (and `truncated` set), never emitted half-rendered.
  *   4. Deterministic: same inputs → same ordering. Ties break by
  *      **score DESC, then `created_at` DESC, then `id` ASC**.
- *   5. Expired and sub-floor entries are never selected.
+ *   5. Expired, sub-floor and insufficiently corroborated entries are never selected.
  */
 
 import { readFileSync, readdirSync } from 'node:fs';
@@ -130,6 +130,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { affinity } from './affinity.mjs';
+import { normalizeEvidenceSessionId, visitSessionAliases } from './schema.mjs';
 import {
   INSIGHT_MAX_BYTES,
   TITLE_MAX_BYTES,
@@ -140,7 +141,9 @@ import { extractProvenance } from '../validate/check-learning-provenance.mjs';
 import {
   DECAY_DEFAULTS,
   effectiveScore,
+  isActiveLearning,
   surfaceTopN,
+  surfaceLearningEntries,
   surfaceLearningsText,
   withVisibleInboxText,
 } from './surface.mjs';
@@ -242,23 +245,6 @@ function _isRecord(v) {
 /** Positive integer option, else the fallback. `0` is a legal cap (select none). */
 function _capOpt(v, fallback) {
   return Number.isInteger(v) && v >= 0 ? v : fallback;
-}
-
-/**
- * The active gate: confidence strictly above the floor, and not expired.
- *
- * Deliberately re-stated rather than imported: `surfaceTopN` inlines this filter
- * and exports no predicate, and {@link selectLearnings} must hold contract
- * point 5 for callers that hand it raw entries. Idempotent on the
- * {@link selectLearningsFromFile} path, where `surfaceTopN` already applied it.
- */
-function _isActive(entry, nowMs, confidenceFloor) {
-  if (typeof entry.confidence !== 'number' || entry.confidence <= confidenceFloor) return false;
-  if (typeof entry.expires_at === 'string') {
-    const expiresMs = Date.parse(entry.expires_at);
-    if (Number.isFinite(expiresMs) && expiresMs <= nowMs) return false;
-  }
-  return true;
 }
 
 /**
@@ -439,6 +425,103 @@ function _sliceCodePoints(str, maxUnits) {
   return out;
 }
 
+// Strip dangerous invisibles before collapsing the remaining whitespace.
+function clean(v, maxBytes) {
+  return typeof v === 'string' && v !== ''
+    ? sanitizeProse(v, { field: 'learnings-index', maxBytes }).replace(/\s+/g, ' ').trim()
+    : '';
+}
+
+// Match whole IDs even for short labels such as "s42". A one-letter test
+// session must not match that letter in the middle of an ordinary word.
+function mentionsId(text, raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  const id = raw.trim().toLowerCase();
+  for (let i = text.indexOf(id); i !== -1; i = text.indexOf(id, i + 1)) {
+    if (!/[\p{L}\p{N}]/u.test(text.charAt(i - 1) + text.charAt(i + id.length))) return true;
+  }
+  return false;
+}
+
+// A note can quote an alias of a different (even expired) record. Index
+// identifiers by their last word so a large cap need not scan every ID per
+// note. Punctuation-only aliases share the empty key.
+function privateIdMatcher(entries) {
+  const words = (value) => value.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const buckets = new Map();
+  function add(raw) {
+    const id = normalizeEvidenceSessionId(raw);
+    if (!id) return;
+    const key = words(id).at(-1) ?? '';
+    if (!buckets.has(key)) buckets.set(key, new Set());
+    buckets.get(key).add(id);
+  }
+  for (const entry of entries) {
+    add(entry.id);
+    visitSessionAliases(entry, add);
+  }
+  return (prose) => {
+    for (const key of new Set(['', ...words(prose)])) {
+      for (const id of buckets.get(key) ?? []) if (mentionsId(prose, id)) return true;
+    }
+    return false;
+  };
+}
+
+/**
+ * Local project intelligence (#88). Phase 7.5 consumes type + subject, while
+ * planning needs the insight. Never fall back to an internal ID for missing prose.
+ * @param {{entries: object[], malformed: number, inboxUnavailable: boolean}} snapshot
+ * @param {number} [topN]
+ * @param {number} [now] Epoch milliseconds
+ * @param {{enabled?: boolean, halfLifeDays?: number, floorFactor?: number}} [decay] Banner ranking only.
+ */
+export function projectIntelligence(snapshot, topN = 15, now = Date.now(), decay = { enabled: false }) {
+  if (!Number.isSafeInteger(topN) || topN < 0) throw new RangeError('Invalid projection cap');
+  const { entries, malformed, inboxUnavailable } = snapshot;
+  const repeatsId = topN > 0 ? privateIdMatcher(entries) : null;
+  const valid = entries.filter(({ confidence }) => Number.isFinite(confidence) && confidence >= 0 && confidence <= 1);
+  const active = surfaceLearningEntries(valid, Infinity, { now, decay });
+  const health = {
+    active: active.length, high: 0, medium: 0, low: 0, surfaced: 0, suppressed: 0,
+    oldest: null, malformed: malformed + entries.length - valid.length, rejected: 0, inboxUnavailable,
+  };
+  const learnings = [];
+  let oldest = Infinity;
+  for (const [i, entry] of active.entries()) {
+    const { confidence } = entry;
+    if (confidence >= 0.7) health.high++;
+    else if (confidence >= 0.5) health.medium++;
+    else health.low++;
+    if (i >= topN) continue;
+    try {
+      const type = clean(entry.type, TITLE_MAX_BYTES);
+      const subject = clean(entry.subject, TITLE_MAX_BYTES);
+      const text = clean(entry.insight, INSIGHT_MAX_BYTES);
+      // A producer can also echo a private identifier in prose. Omit the
+      // affected note, including matches in a session alias or confirmation.
+      const prose = [type, subject, text].join('\n').toLowerCase();
+      const own = [entry.id, entry.source_session, entry.session_id, entry.raw_session_id];
+      if ((!subject && !text) || repeatsId(prose) || own.some((id) => mentionsId(prose, id))) {
+        health.rejected++;
+        continue;
+      }
+      const insight = text.length > 320 ? _sliceCodePoints(text, 319) + '…' : text;
+      learnings.push({ type, subject, insight, confidence });
+    } catch {
+      // A rejected wrapper costs one slot. Never print the offending value.
+      health.rejected++;
+      continue;
+    }
+    const created = typeof entry.created_at === 'string' ? Date.parse(entry.created_at) : NaN;
+    if (Number.isFinite(created)) oldest = Math.min(oldest, created);
+  }
+  if (Number.isFinite(oldest)) health.oldest = new Date(oldest).toISOString();
+  health.surfaced = learnings.length;
+  health.suppressed = health.active - health.surfaced;
+  return { health, learnings };
+}
+
 /**
  * Render ONE learning as a single index line: sanitised, whitespace-collapsed
  * and capped.
@@ -469,15 +552,6 @@ export function renderIndexLine(entry, opts = {}) {
   if (!_isRecord(entry)) return '';
   const maxLineChars = _capOpt(opts.maxLineChars, LEARNINGS_INDEX_MAX_LINE_CHARS);
   if (maxLineChars <= 0) return '';
-
-  // Sanitise BEFORE collapsing whitespace: stripping a zero-width character can
-  // leave adjacent spaces, and the collapse then normalises them away.
-  const clean = (v, maxBytes) =>
-    typeof v === 'string' && v !== ''
-      ? sanitizeProse(v, { field: 'learnings-index', maxBytes })
-          .replace(/\s+/g, ' ')
-          .trim()
-      : '';
 
   const type = clean(entry.type, TITLE_MAX_BYTES);
   const subject = clean(entry.subject, TITLE_MAX_BYTES);
@@ -584,7 +658,7 @@ export function selectLearnings(entries, scope, opts = {}) {
 
     for (const entry of entries) {
       if (!_isRecord(entry)) continue;
-      if (!_isActive(entry, nowMs, confidenceFloor)) continue;
+      if (!isActiveLearning(entry, nowMs, confidenceFloor)) continue;
       candidates++;
 
       // #1019 — BEFORE the split caps below, never after. This entry already

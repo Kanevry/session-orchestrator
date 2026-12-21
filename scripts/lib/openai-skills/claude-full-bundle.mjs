@@ -4,10 +4,10 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 import { build, formatMessages } from 'esbuild';
 
+import { TEXT_BYTE_LIMIT } from '../directory-preflight.mjs';
 import { assertSafeOutDir } from './package.mjs';
 
 export const CLAUDE_FULL_PROBE_DIR = join('.orchestrator', 'tmp', 'claude-full-probe');
-const MAX_TEXT_BYTES = 256 * 1024;
 
 const ROOT_RESOLVED = Symbol('root-resolved');
 // A bare package name: no relative/absolute path, no `#` subpath import, no
@@ -118,7 +118,7 @@ export async function bundleClaudeFull({ repoRoot: sourceRoot, outDir: destinati
     chunk_files: files.length - entry_files,
     total_files: files.length,
     max_bytes: sizes[0] ?? null,
-    over_256_kib: sizes.filter(({ bytes }) => bytes > MAX_TEXT_BYTES),
+    over_256_kib: sizes.filter(({ bytes }) => bytes >= TEXT_BYTE_LIMIT),
     total_bytes: files.reduce((total, { bytes }) => total + bytes, 0),
     runtime_assets,
     warnings: {

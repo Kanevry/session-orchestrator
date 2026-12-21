@@ -35,6 +35,11 @@
       "maxLength": 4096,
       "description": "What was reviewed — file path, PRD ID, MR URL, etc."
     },
+    "source": {
+      "type": "string",
+      "enum": ["repo", "plugin-presets"],
+      "description": "Catalog used by /persona-panel. Optional for existing sidecars and wave gates."
+    },
     "mode": {
       "type": "string",
       "enum": ["voting-quorum", "hard-gate-threshold", "coordinator-summary"],

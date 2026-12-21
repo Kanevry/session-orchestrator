@@ -86,10 +86,13 @@ Dropping a pair re-proposes its learning.
 - learning-id: `agent-md-description-must-be-inline-string`  <!-- markers only (folded: § A line-regex frontmatter validator is blind to unparseable YAML and mis-measures block scalars) -->
 - learning-key: `anti-pattern/ein-rot-vor-dem-fix-beweis-zeigt-nur-dass-der-test-rot-war-nicht-warum`
 - learning-id: `98341ce5-f6e8-437a-84bd-f117c6d13606`
+- vault-note: `40-learnings/session-orchestrator/ein-rot-vor-dem-fix-beweis-zeigt-nur-dass-der-test-rot-war-nicht-warum.md`
 - learning-key: `anti-pattern/eine-assertion-gegen-das-heutige-datum-im-blockierenden-gate-ist-eine-zeitbombe-ohne-reparaturpfad`
 - learning-id: `3fc1e9fe-0a62-4ea6-a3dc-0f94b2998a2c`
+- vault-note: `40-learnings/session-orchestrator/eine-assertion-gegen-das-heutige-datum-im-blockierenden-gate-ist-eine-zeitbombe-ohne-reparaturpfad.md`
 - learning-key: `anti-pattern/ein-abgebrochener-agent-hinterlaesst-eine-mutation-die-sauber-importiert-syntax-plus-import-beweist-nichts`
 - learning-id: `91ecd6d7-ff5d-4a05-b2c0-d5542c6c55c7`
+- vault-note: `40-learnings/session-orchestrator/ein-abgebrochener-agent-hinterlaesst-eine-mutation-die-sauber-importiert-syntax-plus-import-beweist-nichts.md`
 - learning-key: `recurring-issue/fixture-nutzt-eine-git-option-die-neuer-ist-als-das-ci-image-lokal-und-auf-m5-gr-n-in-der-ci-rot`
 - learning-id: `d3a1f6c2-7b44-4e0a-9c11-2f8e38a10001`
 - generated-by: reconciliation-engine (Epic #693 FA2 / #695), consolidated by hand 2026-09-06

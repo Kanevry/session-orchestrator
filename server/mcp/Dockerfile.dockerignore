@@ -2,9 +2,14 @@
 # is the repository root; without this file `COPY . .` in the corpus stage would
 # carry .env files, the git history and private documents into the build cache.
 *
-!server/mcp/
+!server/mcp/build-corpus.mjs
+!server/mcp/pages.mjs
+!server/mcp/rate-limit.mjs
+!server/mcp/server.mjs
+!server/mcp/tools.mjs
 !scripts/lib/config/template-keys.mjs
 !scripts/lib/config/section-extractor.mjs
+!scripts/lib/config/block-header.mjs
 !.orchestrator/policy/public-export.json
 !package.json
 !README.md
@@ -16,5 +21,3 @@
 !docs/components.md
 !docs/telemetry.md
 !skills/*/SKILL.md
-server/mcp/corpus.json
-server/mcp/.env

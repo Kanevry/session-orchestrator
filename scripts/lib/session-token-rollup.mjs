@@ -97,8 +97,9 @@
  * schema_version 1 (#1487 Pkt 1 — v1 has no priceable buckets). A phantom stop
  * (#939, no start record) is no agent and no candidate. A record whose four token buckets
  * are all 0 is priced at $0 whatever its model, and never turns a null total into
- * a number on its own. A record whose turns span several models carries
- * `models_usage` (#1470) and is priced part by part. `cost_records_priced` /
+ * a number on its own. Mixed models (#1470) and prompt-length tiers (#2494)
+ * use `models_usage` for pricing each part. A missing required tier leaves
+ * the record unpriced. `cost_records_priced` /
  * `cost_records_total` say how much of the session the estimate covers; with
  * nothing to price (total 0) the cost is null as well.
  *
@@ -119,8 +120,9 @@
  * @module session-token-rollup
  */
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { readJsonlFile } from './io.mjs';
 import { costUsd } from './telemetry/pricing.mjs';
 import { resolveLedgerPath } from './ledger-path.mjs';
 
@@ -205,11 +207,9 @@ function isLaterStop(candidate, current) {
 }
 
 /**
- * USD cost of one v2 record, or null when it cannot be priced. A record whose
- * token-bearing turns span several models carries `models_usage` (#1470): each
- * part is priced at its own model's rates, and one unknown part leaves the whole
- * record unpriced. Without that field the record's single `model` prices all
- * four buckets.
+ * Price each `models_usage` part by model (#1470) and prompt tier (#2494).
+ * One unknown price leaves the whole record unpriced. Without parts, only
+ * flat rates apply, so older Haiku 5.5 records still return null.
  * @param {object} record
  * @returns {number|null}
  */
@@ -222,9 +222,13 @@ function recordCostUsd(record) {
   for (const part of parts) {
     const cost = costUsd({
       model: part?.model,
+      promptTier: part?.prompt_tier,
       tokenInputUncached: part?.token_input_uncached,
       tokenCacheRead: part?.token_cache_read,
       tokenCacheCreation: part?.token_cache_creation,
+      // #2436 — the 1-hour share; absent on records written before it or without
+      // the transcript split, which then price every write at the 5-minute rate.
+      tokenCacheCreation1h: part?.token_cache_creation_1h,
       tokenOutput: part?.token_output,
     });
     if (cost === null) return null;
@@ -235,7 +239,7 @@ function recordCostUsd(record) {
 
 /**
  * @typedef {Object} TokenRollupResult
- * @property {'invalid-key'|'ledger-absent'|'ledger-empty'|'unmatched'|'matched'} match_status - Distinguishes absent telemetry from an unmatched key (#1027 Nachtrag 7).
+ * @property {'invalid-key'|'ledger-absent'|'ledger-empty'|'unmatched'|'outside-window'|'matched'} match_status - Distinguishes absent telemetry from an unmatched key (#1027 Nachtrag 7).
  * @property {number|null} ledger_records - Count of parsed non-null, non-array objects; null when the ledger was not read (#1027 Nachtrag 7).
  * @property {number|null} total_token_input  - Sum of token_input over one v2 token-bearing record per agent (its last stop that carried tokens — § One record per agent); null when none had a non-null value.
  * @property {number|null} total_token_output - Sum of token_output over the same one record per agent; null when none had a non-null value.
@@ -252,6 +256,77 @@ function recordCostUsd(record) {
  * @property {2}            _token_schema      - The token contract these totals were computed under.
  */
 
+// A native session ID can survive /close. A second close with the same ID
+// establishes distinct windows. A replay of this exact close does not.
+// Use the raw history here: even a superseded row can supply a boundary.
+function recordsForClose(records, parentSessionId, close) {
+  const all = { matched: records };
+  if (!close || records.length === 0) return all;
+  const { file, sessionId, startedAt, completedAt } = close;
+  const stat = statSync(file, { throwIfNoEntry: false });
+  if (!stat) return all;
+  if (!stat.isFile()) throw new Error('sessions ledger is not a regular file');
+
+  const other = readJsonlFile(file, { skipInvalid: true }).filter(row =>
+    (row?.raw_session_id || row?.session_id) === parentSessionId &&
+    !(row.session_id === sessionId && row.started_at === startedAt &&
+      (row.completed_at ?? row.ended_at) === completedAt));
+  if (!other.length) return all;
+
+  const time = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(value)
+    ? Date.parse(value) : NaN;
+  const start = time(startedAt);
+  const end = time(completedAt);
+  const ambiguous = () => { throw new Error('ambiguous token window for a reused session ID'); };
+  if (!(start < end)) ambiguous();
+  let after = -Infinity;
+  for (const row of other) {
+    const from = time(row.started_at);
+    const through = time(row.completed_at ?? row.ended_at);
+    if (row.started_at !== undefined && row.started_at !== null && !(from <= through)) ambiguous();
+    if (through <= start) after = Math.max(after, through);
+    else if (!(from >= end && through > end)) ambiguous();
+  }
+
+  // At a shared boundary the earlier close owns a stop, the next owns a
+  // start. Order lifecycle evidence by time, even when hooks wrote it late.
+  const matched = [];
+  const previous = new Set();
+  const starts = new Map();
+  const spanning = new Set();
+  const events = [];
+  for (const row of records) {
+    const at = time(row.timestamp);
+    if (Number.isFinite(at)) events.push({ row, at });
+    else if (row.event === 'start' || isTokenBearing(row) || isStartedWithoutTranscript(row)) ambiguous();
+  }
+  for (const { row, at } of events.sort((a, b) => a.at - b.at)) {
+    const id = row.agent_id;
+    if (row.event === 'start') starts.set(id, at);
+    if (at < start || (at === after && row.event !== 'start')) {
+      if (isTokenBearing(row)) previous.add(id);
+      continue;
+    }
+    const began = starts.get(id);
+    if (at > end) {
+      // A late stop confirms the agent ran. Its tokens cross the close, so
+      // retain the unpriced candidate without importing the later total.
+      if (began >= start && began <= end && (isTokenBearing(row) || isStartedWithoutTranscript(row))) {
+        spanning.add(id);
+      }
+      continue;
+    }
+    if (isTokenBearing(row)) {
+      // Repeated stops report running totals. A restart of the same ID
+      // cannot tell us whether the old transcript was reset.
+      const duration = row.duration_ms;
+      if (previous.has(id) || began < start || (Number.isFinite(duration) && at - duration < start)) ambiguous();
+    }
+    matched.push(row);
+  }
+  return { matched, spanning };
+}
+
 /**
  * Aggregate token usage from subagents.jsonl for a single session.
  *
@@ -259,10 +334,13 @@ function recordCostUsd(record) {
  * @param {string} opts.parentSessionId  - The UUID to filter on (`parent_session_id` field in JSONL).
  * @param {string} [opts.subagentsPath]  - Absolute or cwd-relative path to subagents.jsonl.
  *   Defaults to `.orchestrator/metrics/subagents.jsonl`.
+ * @param {{file:string,sessionId:string,startedAt:string,completedAt:string}} [opts.close]
+ *   A session close may bound a reused UUID. Unscoped readers keep the full UUID history.
  * @returns {TokenRollupResult}
  */
 export function rollupSessionTokens({
   parentSessionId,
+  close,
   subagentsPath = resolveLedgerPath(DEFAULT_SUBAGENTS_PATH, process.cwd()),
 }) {
   /** @type {TokenRollupResult} */
@@ -304,7 +382,7 @@ export function rollupSessionTokens({
 
   // Parse JSONL — skip malformed lines, filter to parentSessionId.
   const lines = raw.split('\n');
-  const matched = [];
+  const candidates = [];
   let ledgerRecords = 0;
   for (const line of lines) {
     const trimmed = line.trim();
@@ -319,14 +397,15 @@ export function rollupSessionTokens({
     if (record === null || typeof record !== 'object' || Array.isArray(record)) continue;
     ledgerRecords += 1;
     if (record.parent_session_id === parentSessionId) {
-      matched.push(record);
+      candidates.push(record);
     }
   }
 
+  const { matched, spanning } = recordsForClose(candidates, parentSessionId, close);
   if (matched.length === 0) {
     return {
       ...ZERO,
-      match_status: ledgerRecords === 0 ? 'ledger-empty' : 'unmatched',
+      match_status: ledgerRecords === 0 ? 'ledger-empty' : candidates.length ? 'outside-window' : 'unmatched',
       ledger_records: ledgerRecords,
     };
   }
@@ -356,7 +435,7 @@ export function rollupSessionTokens({
   // (measured 2026-10-01: 4 agents in one fleet session, `workflow-subagent`
   // found:false first, then found:true) and must not null a known cost. A record
   // without an agent_id cannot be joined to another and stands alone.
-  const maybeUnpriced = new Set();
+  const maybeUnpriced = new Set(spanning);
   let unkeyedUnpriced = 0;
   const addMaybeUnpriced = (record) => {
     if (record.agent_id === undefined || record.agent_id === null) unkeyedUnpriced += 1;
@@ -430,6 +509,8 @@ export function rollupSessionTokens({
     // unpriced agent poisons the SESSION total — a cost covering some of the
     // agents reads as covering all of them.
     costTotal += 1;
+    // Its in-window stop remains a known lower bound, but it ran past the close.
+    if (spanning?.has(key)) continue;
     if (last !== lastWithTokens) {
       // #1474 — the agent's last read of its own transcript yielded no tokens:
       // it exceeded the hook's MAX_TRANSCRIPT_BYTES and was not read, it held no

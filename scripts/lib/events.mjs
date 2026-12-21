@@ -63,6 +63,7 @@ import { readLock } from './session-lock.mjs';
 import { resolveStateMdWriteTarget } from './state-md/frontmatter-mutators.mjs';
 import {
   classifyManifestSession,
+  manifestSessionBinding,
   readProcessLocalSessionIds,
 } from './session-identity/own-session.mjs';
 import {
@@ -349,9 +350,10 @@ function waveScopePath(root) {
  *
  * @param {string} root
  * @param {{session_id?: string, semantic_session_id?: string}} attribution
+ * @param {{session_id?: string, semantic_session_id?: string}} payload - caller's binding
  * @returns {{wave?: number}}
  */
-function waveForRecord(root, attribution) {
+function waveForRecord(root, attribution, payload) {
   let scope;
   try {
     const file = waveScopePath(root);
@@ -363,13 +365,26 @@ function waveForRecord(root, attribution) {
   // The ledger's `wave` is numeric in 1876 of 1876 live records; a manifest
   // carrying `"wave": "3"` used to write the STRING through verbatim and split
   // every downstream group-by. Wave numbering starts at one.
-  const waveNum = Number(scope?.wave);
+  if (typeof scope?.wave !== 'number' && typeof scope?.wave !== 'string') return {};
+  const waveNum = Number(scope.wave);
   if (!Number.isInteger(waveNum) || waveNum <= 0) return {};
 
-  const ownIds = new Set([
-    ...readProcessLocalSessionIds(),
-    ...[attribution.session_id, attribution.semantic_session_id].filter(Boolean),
-  ]);
+  const nativeIds = readProcessLocalSessionIds();
+  // A reused semantic label is weaker than a raw binding. The scope guard
+  // intentionally accepts any matching key. Telemetry must not borrow a
+  // peer's wave when a raw id is present, even under the legacy spelling.
+  const hasRaw = scope.session_id !== undefined || scope.session !== undefined;
+  if (hasRaw && !nativeIds.includes(manifestSessionBinding(scope).session_id)) return {};
+  // For a label-only manifest, compare only a lock-confirmed label. A label
+  // spelled like our raw id is not evidence that the manifest is ours.
+  const ownIds = new Set(hasRaw ? nativeIds : [attribution.semantic_session_id].filter(Boolean));
+  // SessionStart can supply a raw ID from stdin while the environment and
+  // manifest still agree on a different run. Never borrow that run's wave.
+  if (payload.session_id !== undefined && !nativeIds.includes(payload.session_id)) return {};
+  // A label alone is weaker than a native id. Only a lock confirmed by this
+  // process can establish the mapping. Never copy either id into the record.
+  if (payload.session_id === undefined && payload.semantic_session_id !== undefined &&
+      sessionAttribution(root).semantic_session_id !== payload.semantic_session_id) return {};
   const { verdict } = classifyManifestSession(scope, ownIds);
   return verdict === 'own' ? { wave: waveNum } : {};
 }
@@ -444,14 +459,17 @@ export async function emitEvent(type, payload = {}, opts = {}) {
     Object.assign(correlation, attributionForRecord(attributionRoot));
   }
   // `wave: null` is a producer saying "no own wave known from MY lookup" (#2218).
-  // Two producers pass it: `hooks/_lib/own-wave.mjs` (agent stop/start) and
+  // Producers that pass it: `hooks/_lib/own-wave.mjs` (agent stop/start),
   // `scripts/lib/wave-transcript-tail.mjs` `readWaveNumber()` (stagnation_detected,
-  // null when the manifest is unbound or its wave is not a number). The fill
+  // null when the manifest is unbound or its wave is not a number), and since
+  // #2493 `hooks/on-stop.mjs` `readWaveNumber()` (turn.stopped / session.stopped)
+  // and `hooks/pre-bash-memory-propose-audit.mjs` `resolveWave()`
+  // (memory.propose_invoked). The fill
   // stamps only a wave it proves as OWN, which then replaces the null; a number
   // from the caller still wins.
   const fillWave = payload.wave === undefined || payload.wave === null;
   if (fillWave) {
-    Object.assign(correlation, waveForRecord(attributionRoot, correlation));
+    Object.assign(correlation, waveForRecord(attributionRoot, correlation, payload));
   }
   const filledWave = fillWave && correlation.wave !== undefined ? { wave: correlation.wave } : {};
 

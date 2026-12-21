@@ -32,9 +32,11 @@
  *   file_paths:            string[] | undefined            (repo-relative scope paths;
  *                                                           canonical rename of legacy `files`)
  *   updated_at:            ISO 8601 string | undefined      (canonical rename of legacy `last_seen`)
- *   evidence_sessions:     string[] | undefined            (OPTIONAL corroborating session ids;
- *                                                           a documented array field — never
- *                                                           collapsed into source_session)
+ *   evidence_sessions:     string[] | undefined            (optional corroborating session IDs)
+ *     When present, surfacing requires three distinct nonempty IDs after trimming
+ *     and lowercasing (#2437). Invalid lists, including `unknown` and `evolve-YYYY-MM-DD`
+ *     source labels, stay hidden. An absent field preserves legacy visibility.
+ *     `source_session` never supplies an implicit confirmation.
  *
  * Producer-dialect normalization (Epic #723 B2 — {@link normalizeDialects}):
  *   Legacy producers emitted `files`, a duplicate `session_id`, `last_seen`,
@@ -54,8 +56,142 @@ import { randomUUID } from 'node:crypto';
 
 export const VALID_SCOPES = Object.freeze(['local', 'private', 'public']);
 
-/** Current anonymization ruleset version. Bump when C3 redaction rules change. */
-export const CURRENT_ANONYMIZATION_VERSION = 1;
+/**
+ * Visit raw aliases before projection or export can drop their provenance.
+ * They are privacy hints only and never increase the session evidence count.
+ * @param {object} row
+ * @param {(value: unknown) => void} add
+ */
+export function visitSessionAliases(row, add) {
+  function collect(sample) {
+    add(sample?.session);
+    add(sample?.session_id);
+    add(sample?.raw_session_id);
+  }
+  add(row.source_session);
+  collect(row);
+  for (const list of [row.sessions, row.evidence_sessions]) {
+    if (Array.isArray(list)) list.forEach((value) => add(value));
+  }
+  if (Array.isArray(row.samples)) row.samples.forEach(collect);
+  // A detector can store samples solely in the evidence suffix.
+  const marker = ', samples=';
+  const at = typeof row.evidence === 'string' ? row.evidence.indexOf(marker) : -1;
+  if (at < 0) return;
+  let samples;
+  try {
+    samples = JSON.parse(row.evidence.slice(at + marker.length));
+  } catch {
+    // Do not log malformed private evidence.
+    return;
+  }
+  if (Array.isArray(samples)) samples.forEach(collect);
+}
+
+/** Same identity rule for recording and surfacing session evidence (#2437). */
+export function normalizeEvidenceSessionId(raw) {
+  if (typeof raw !== 'string') return null;
+  const id = raw.trim().toLowerCase();
+  if (!id || /[\s\p{Cc}\p{Cf}]/u.test(id)) return null;
+  // /evolve permits these as source_session labels for unattributed or aggregate data.
+  if (id === 'unknown' || /^evolve-\d{4}-\d{2}-\d{2}$/.test(id)) return null;
+  return id;
+}
+
+/** Apply before ranking or stripping private session IDs for public export (#2437). */
+export function hasSufficientSessionEvidence(entry) {
+  if (!Object.hasOwn(entry, 'evidence_sessions')) return true;
+  if (!Array.isArray(entry.evidence_sessions)) return false;
+  const sessions = new Set();
+  for (const raw of entry.evidence_sessions) {
+    const id = normalizeEvidenceSessionId(raw);
+    if (!id) return false;
+    sessions.add(id);
+  }
+  return sessions.size >= 3;
+}
+
+/** A masking error must stop a rewrite, never demote a valid line to malformed. */
+export class SessionMaskError extends RangeError {}
+
+// Only use identifiers attached to this learning. A historical public twin
+// may have lost its provenance, while the private row still supplies it.
+export function sessionMask(rows) {
+  const ids = new Set();
+  const lengths = new Set();
+  function add(value) {
+    // Even a legacy source label that cannot count as a session can be quoted.
+    const id = normalizeEvidenceSessionId(value) ??
+      (typeof value === 'string' && /\s/u.test(value.trim()) ? value.trim().toLowerCase() : null);
+    if (!id || id === '<redacted>') return;
+    ids.add(id);
+    // U+0130 can also arrive as the lowercased sequence "i" + U+0307.
+    const extra = id.match(/i\u0307/g)?.length ?? 0;
+    for (let n = id.length - extra; n <= id.length; n++) lengths.add(n);
+  }
+  for (const row of rows) visitSessionAliases(row, add);
+  if (!ids.size) return (text) => text;
+  // The number and length of v1 labels are unbounded. A generated regex
+  // can fail to compile and would put its private pattern in the CLI error.
+  const sizes = [...lengths].sort((a, b) => b - a);
+  // Bound candidate checks and total substring work per learning, including
+  // punctuation-heavy text with many distinct label lengths. Never truncate.
+  let remaining = 4 * 1024 * 1024;
+  const marker = '[redacted-session]';
+  return (text, { identifier = false } = {}) => {
+    if (typeof text !== 'string') return text;
+    if (identifier && ids.has(text.trim().toLowerCase())) return marker;
+    // Compound ids can include a private session as a delimited component.
+    // Keep counters such as learning-3 and ordinary hyphenated detector text.
+    const starts = identifier ? /(?<![\p{L}\p{M}\p{N}])\S/gu : /(?<![\p{L}\p{M}\p{N}_]-?)\S/gu;
+    const continues = identifier ? /^[\p{L}\p{M}\p{N}]/u : /^-?[\p{L}\p{M}\p{N}_]/u;
+    // Preserve hyphenated detector names (oom-kill, macos-arm64) and markers.
+    let out = '', next = 0;
+    for (const { index } of text.matchAll(starts)) {
+      if (index < next) continue;
+      const size = sizes.find((n) => {
+        const end = index + n;
+        remaining -= end > text.length ? 1 : n;
+        if (remaining < 0) throw new SessionMaskError('Hardware export exceeded the session masking limit');
+        if (end > text.length || continues.test(text.slice(end))) return false;
+        const candidate = text.slice(index, end).toLowerCase();
+        return ids.has(candidate) && !(identifier && /^\d+$/.test(candidate));
+      });
+      const skip = text.startsWith(marker, index) ? marker.length : 0;
+      if (!size && !skip) continue;
+      out += text.slice(next, index) + marker;
+      next = index + Math.max(size ?? 0, skip);
+    }
+    return out + text.slice(next);
+  };
+}
+
+// A generic writer can ingest this public row from the inbox, then hide
+// its only copy of the original evidence. Mask the quoted labels while the
+// reader still has them, before dropping the field. No host or env reads.
+function protectLegacyHardware(row) {
+  const mask = sessionMask([row]);
+  function text(value) {
+    if (typeof value !== 'string') return value;
+    const safe = mask(value);
+    // A replacement in an address or path can defeat whole-span redaction
+    // later. Suppress the affected field rather than exposing the remainder.
+    if (safe !== value && /[@/\\<>]|\.(?:local|lan|home|internal|corp)\b/iu.test(value)) {
+      return '[redacted-session]';
+    }
+    return safe;
+  }
+  for (const key of ['subject', 'insight', 'host_class']) {
+    if (Object.hasOwn(row, key)) row[key] = text(row[key]);
+  }
+  if (typeof row.evidence === 'string') {
+    row.evidence = row.evidence.split(/(occurrences=\d+)/)
+      .map((part, i) => i % 2 ? part : text(part)).join('');
+  }
+}
+
+/** C3 v3 also masks copies of known session labels in hardware text (#2437). */
+export const CURRENT_ANONYMIZATION_VERSION = 3;
 
 /**
  * Type capability registry (Epic #723 I1, issue #733 Teil b) — the single
@@ -357,6 +493,10 @@ export function validateLearning(entry, { legacyTolerant = false } = {}) {
       'scope=public requires host_class to be set (otherwise the entry cannot be grouped on export)'
     );
   }
+  if (scope === 'public' && Object.hasOwn(entry, 'evidence_sessions') &&
+      (!Array.isArray(entry.evidence_sessions) || entry.evidence_sessions.length > 0)) {
+    throw new ValidationError('scope=public cannot contain private evidence_sessions');
+  }
 
   const normalized = {
     ...entry,
@@ -382,6 +522,8 @@ export function validateLearning(entry, { legacyTolerant = false } = {}) {
 
 /** Module-level dedupe set for session_id↔source_session conflict warnings. */
 const _warnedSessionIdConflict = new Set();
+// Export warnings share an anonymous key, separate from ordinary per-id diagnostics.
+const EXPORT_WARNING = Symbol('hardware export');
 
 /**
  * Normalize known producer DIALECTS to the canonical schema shape. Deliberately
@@ -424,11 +566,11 @@ const _warnedSessionIdConflict = new Set();
  *   - `evidence` may legally be an array in some legacy records — NOT coerced.
  *
  * @param {object} entry — raw record (possibly a producer dialect shape)
- * @param {{ reserializeTimestamps?: boolean }} [opts] — when false, timestamp
+ * @param {{ reserializeTimestamps?: boolean, redactDiagnostics?: boolean }} [opts] — when false, timestamp
  *        fields are left byte-exact (used by migrateLegacyLearning).
  * @returns {object} record with dialects normalized (schema_version untouched)
  */
-export function normalizeDialects(entry, { reserializeTimestamps = true } = {}) {
+export function normalizeDialects(entry, { reserializeTimestamps = true, redactDiagnostics = false } = {}) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
 
   const out = { ...entry };
@@ -458,11 +600,13 @@ export function normalizeDialects(entry, { reserializeTimestamps = true } = {}) 
       delete out.session_id;
     } else if (hasSource && out.session_id !== out.source_session) {
       // Genuine conflict: source_session wins; keep BOTH; warn once per id.
-      const warnKey = out.id ?? '<unknown>';
+      const warnKey = redactDiagnostics ? EXPORT_WARNING : out.id ?? '<unknown>';
       if (!_warnedSessionIdConflict.has(warnKey)) {
         _warnedSessionIdConflict.add(warnKey);
         console.error(
-          `[learnings] WARN: session_id (${out.session_id}) conflicts with source_session (${out.source_session}) (id=${warnKey}); source_session wins, keeping both`
+          redactDiagnostics
+            ? '[learnings] WARN: session_id conflicts with source_session. Keeping both fields.'
+            : `[learnings] WARN: session_id (${out.session_id}) conflicts with source_session (${out.source_session}) (id=${warnKey}); source_session wins, keeping both`
         );
       }
     }
@@ -725,30 +869,34 @@ const _warnedMissingRequiredKeys = new Set();
 /**
  * Normalize a learning entry read from disk. Applies defaults for the
  * extended fields so callers can treat legacy and new entries uniformly.
- * Does NOT throw — a malformed entry is passed through unchanged.
+ * Ordinary reads never throw on a masking limit. Instead, withhold the row
+ * from public surfaces. The explicit hardware export refuses before writing.
  *
  * @param {object} entry
+ * @param {{redactDiagnostics?: boolean, strictHardwareMask?: boolean}} [options] Export-only checks.
  * @returns {object} entry with scope/host_class/anonymized defaulted
  */
-export function normalizeLearning(entry) {
+export function normalizeLearning(entry, { redactDiagnostics = false, strictHardwareMask = false } = {}) {
   if (!entry || typeof entry !== 'object') return entry;
 
   // Normalize producer dialects (files→file_paths, session_id/last_seen/
   // next_review reconciliation, timestamp re-serialization) so every reader
   // sees the canonical scope key. schema_version behaviour is UNCHANGED:
   // normalizeDialects never touches it, and a missing version still reads as 0.
-  const d = normalizeDialects(entry);
+  const d = normalizeDialects(entry, { redactDiagnostics });
 
   let schemaVersion;
   if ('schema_version' in d && d.schema_version !== undefined) {
     schemaVersion = d.schema_version;
   } else {
     schemaVersion = 0;
-    const warnKey = d.id ?? '<unknown>';
+    const warnKey = redactDiagnostics ? EXPORT_WARNING : d.id ?? '<unknown>';
     if (!_warnedMissingSchemaVersion.has(warnKey)) {
       _warnedMissingSchemaVersion.add(warnKey);
       console.error(
-        `[learnings] WARN: record missing schema_version (id=${warnKey}); treating as schema_version=0 (pre-versioning legacy)`
+        redactDiagnostics
+          ? '[learnings] WARN: record missing schema_version. Treating as version 0.'
+          : `[learnings] WARN: record missing schema_version (id=${warnKey}); treating as schema_version=0 (pre-versioning legacy)`
       );
     }
   }
@@ -756,20 +904,45 @@ export function normalizeLearning(entry) {
   const missing = LEGACY_REQUIRED_FIELDS.filter((f) => !(f in d));
   if (missing.length > 0) {
     const warnId = d.id ?? '<unknown>';
-    const warnKey = `${warnId}|${missing.join(',')}`;
+    const fields = missing.join(', ');
+    const warnKey = redactDiagnostics ? EXPORT_WARNING : `${warnId}|${fields}`;
     if (!_warnedMissingRequiredKeys.has(warnKey)) {
       _warnedMissingRequiredKeys.add(warnKey);
       console.error(
-        `[learnings] WARN: record missing required legacy field(s) [${missing.join(', ')}] (id=${warnId}); passing through unchanged`
+        redactDiagnostics
+          ? '[learnings] WARN: record missing required legacy fields.'
+          : `[learnings] WARN: record missing required legacy field(s) [${fields}] (id=${warnId}); passing through unchanged`
       );
     }
   }
 
-  return {
+  const normalized = {
     ...d,
     schema_version: schemaVersion,
     scope: d.scope ?? 'local',
     host_class: d.host_class ?? null,
     anonymized: d.anonymized ?? false,
   };
+  // A v1 public twin can predate the privacy check. Keep old stores readable
+  // and rewritable without making an under-confirmed row look like legacy data.
+  if (normalized.scope === 'public' && Object.hasOwn(normalized, 'evidence_sessions')) {
+    if (hasSufficientSessionEvidence(normalized)) {
+      if (normalized.type === 'hardware-pattern') {
+        try {
+          protectLegacyHardware(normalized);
+        } catch (error) {
+          if (!(error instanceof SessionMaskError) || strictHardwareMask) throw error;
+          // A generic reader must not lose the row or publish unmasked text.
+          const { id, type, scope, confidence, created_at, expires_at, schema_version, anonymized, anonymization_version } = normalized;
+          return {
+            id, type, scope, confidence, created_at, expires_at, schema_version, anonymized, anonymization_version,
+            host_class: '<redacted>', subject: '<redacted>', insight: '<redacted>', evidence: '<redacted>',
+            source_session: '<redacted>', evidence_sessions: [],
+          };
+        }
+      }
+      delete normalized.evidence_sessions;
+    } else normalized.evidence_sessions = [];
+  }
+  return normalized;
 }

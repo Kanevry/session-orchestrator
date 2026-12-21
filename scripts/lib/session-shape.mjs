@@ -466,6 +466,28 @@ function readConfigKey(config, key) {
   return /** @type {Record<string, unknown>} */ (config)[key];
 }
 
+// When a peer holds the lock, accept a native process UUID only if this
+// checkout's start marker confirms it. Never take the peer's display name.
+async function confirmedPlanSession(repoRoot) {
+  const { readProcessLocalSessionIds } = await import('./session-identity/own-session.mjs');
+  const [raw] = readProcessLocalSessionIds();
+  if (!raw || !(await import('./session-identity/uuid.mjs')).UUID_RE.test(raw)) return;
+  const { join } = await import('node:path');
+  const { openNoFollow } = await import('./no-follow-open.mjs');
+  const file = await openNoFollow(join(repoRoot, '.orchestrator', 'current-session.json'));
+  try {
+    // A project-controlled FIFO or oversized marker must not stall planning.
+    const stat = await file.stat();
+    if (!stat.isFile() || !stat.size || stat.size > 64 * 1024) return;
+    const bytes = Buffer.alloc(stat.size + 1);
+    const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
+    if (bytesRead !== stat.size) return;
+    if (JSON.parse(bytes.toString('utf8', 0, bytesRead))?.session_id === raw) return raw;
+  } finally {
+    await file.close();
+  }
+}
+
 /**
  * Append the shape record. Best-effort in the strict sense — it can never
  * change, delay past its own await, or throw into the shape.
@@ -510,7 +532,12 @@ async function _emitShapeResolved(repoRoot, shape, taskCount) {
 
   try {
     const { emitEvent, sessionAttribution } = await import('./events.mjs');
-    await emitEvent(SESSION_SHAPE_EVENT, { ...payload, ...sessionAttribution(repoRoot) }, { repoRoot });
+    const local = sessionAttribution(repoRoot);
+    if (!local.session_id) {
+      const confirmed = await confirmedPlanSession(repoRoot).catch(() => undefined);
+      if (confirmed) local.session_id = confirmed;
+    }
+    await emitEvent(SESSION_SHAPE_EVENT, { ...payload, ...local }, { repoRoot, webhookPayload: payload });
   } catch {
     // Best-effort telemetry — the shape is authoritative whether or not the
     // ledger accepted the record.

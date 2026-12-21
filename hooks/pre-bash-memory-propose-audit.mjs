@@ -12,7 +12,8 @@
  *   G2 — non-empty command string (else → exit 0)
  *   G3 — regex match /\bnode\b.*\bmemory-propose\.mjs\b/i (no match → exit 0)
  *   G4 — resolve session_id (from stdin payload or .orchestrator/current-session.json)
- *   G5 — resolve wave (from the active wave-scope.json `wave` field, default 0)
+ *   G5 — resolve wave (from this session's own wave-scope.json `wave` field;
+ *        null when unknown, never 0 — HR-105, #2493)
  *   G6 — derive a NON-REVERSIBLE argv summary: keyed host-local HMAC command_hash
  *        (`hmac:<16hex>`, hooks/_lib/command-hash.mjs, #1880) + known flag
  *        NAMES + raw length. The command text itself never leaves this process.
@@ -184,23 +185,28 @@ async function resolveSessionId(input, projectDir) {
 
 /**
  * Resolve the current wave number from THIS session's wave-scope.json.
- * Returns 0 when the file is absent or unparseable — and when the only
- * manifest is a peer's (#1504): its number is not this session's wave.
+ * Returns `null` — an unknown wave, never 0 (HR-105, #2493) — when the file is
+ * absent, holds no positive safe integer, or is unparseable, and when the only manifest is a
+ * peer's (#1504): its number is not this session's wave. `emitEvent`'s
+ * envelope fill may still replace that `null` with a wave it proves as own
+ * (`scripts/lib/events.mjs`), the same contract `hooks/_lib/own-wave.mjs` uses.
  *
  * @param {string} projectDir  the session root (`resolveSessionRoot`)
  * @param {Set<string>} ownIds  this process's own session ids
- * @returns {Promise<number>}
+ * @returns {Promise<number|null>}
  */
 async function resolveWave(projectDir, ownIds) {
   const { path: waveFile } = findOwnScopeFile(projectDir, ownIds, classifyManifestSession);
-  if (!waveFile || !existsSync(waveFile)) return 0;
+  if (!waveFile || !existsSync(waveFile)) return null;
   try {
     const raw = await readFile(waveFile, 'utf8');
     const data = JSON.parse(raw);
     const wave = data?.wave;
-    return typeof wave === 'number' ? wave : 0;
+    // Same guard as hooks/_lib/own-wave.mjs: waves are 1-indexed, so a 0,
+    // negative or fractional `wave` on disk is no known wave either.
+    return Number.isSafeInteger(wave) && wave > 0 ? wave : null;
   } catch {
-    return 0;
+    return null;
   }
 }
 

@@ -44,6 +44,7 @@ import readline from 'node:readline';
 import { readEventsWithRotations } from './events.mjs';
 import { resolveLedgerPath } from './ledger-path.mjs';
 import { resolveEventsLedgerRoot } from './platform.mjs';
+import { waveAgentCount } from './session-schema/filters.mjs';
 
 /**
  * Events-ledger window for the #1401 census (`events-retention-banner.mjs`):
@@ -288,6 +289,8 @@ export function buildSessionTree({ selector, subagentRows, eventRows, sessionRow
       if (a.wave === null) {
         a.wave = e.wave;
         a.wave_source = 'events';
+      } else if (a.wave !== e.wave) {
+        disagreeing.add(a);
       }
     } else {
       appendAtWave(unresolved, e.wave, { session_id: e.session_id, scope_id: e.scope_id, attempt: e.attempt });
@@ -324,6 +327,8 @@ export function buildSessionTree({ selector, subagentRows, eventRows, sessionRow
   const waves = [...waveNums].sort((x, y) => x - y).map((n) => {
     const members = all.filter((a) => a.wave === n);
     const rec = recorded.get(n) ?? null;
+    // Use the same dispatch aliases as /evolve. A plan or completion alone
+    // provides no started count, and recorded counts never create agent rows.
     const done = waveCompleted.get(n) ?? null;
     return {
       wave: n,
@@ -333,7 +338,7 @@ export function buildSessionTree({ selector, subagentRows, eventRows, sessionRow
       unresolved_redispatches: unresolved.get(n) ?? [],
       recorded: rec || done
         ? {
-            agent_count: Number.isInteger(rec?.agent_count) ? rec.agent_count : null,
+            agent_count: waveAgentCount(rec),
             files_changed: pick(Number.isInteger(rec?.files_changed) ? rec.files_changed : null,
               Number.isInteger(done?.files_changed) ? done.files_changed : null),
           }

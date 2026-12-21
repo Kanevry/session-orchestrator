@@ -44,7 +44,13 @@
 
 import path from 'node:path';
 
-import { thresholdMet } from './threshold.mjs';
+import { parseThreshold, thresholdMet } from './threshold.mjs';
+
+/** Default only for voting after persona selection and the panel cap. */
+export function majorityThreshold(total) {
+  if (!Number.isInteger(total)) throw new TypeError('panel size must be an integer');
+  return parseThreshold(`${Math.floor(total / 2) + 1}-of-${total}`);
+}
 
 /**
  * Allowed consolidation modes. Exported for input validation by callers.

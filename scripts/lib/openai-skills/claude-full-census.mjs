@@ -4,6 +4,7 @@ import { join, posix, relative, resolve, sep } from 'node:path';
 
 import { parse } from '@babel/parser';
 
+import { TEXT_BYTE_LIMIT } from '../directory-preflight.mjs';
 import { execFileSync } from '../native-command.mjs';
 import { listRepoFiles } from '../validate/repo-files.mjs';
 import { CLAUDE_MANIFEST_PATH, CLAUDE_MCP_PATH } from './package.mjs';
@@ -26,6 +27,9 @@ const ROOTED_PATH = String.raw`(?:["']?${CLAUDE_ROOT}["']?)/${ENTRY_PATH}`;
 const IMPORT_PATH = String.raw`(?:${CLAUDE_ROOT}/|(?:\.\.?/)+)?${ENTRY_PATH}`;
 const EXECUTABLE_FORMS = [
   ['node', new RegExp(String.raw`(?<![\w.-])node\s+(?:--[\w-]+(?:=[^\s]+)?\s+)*(${ROOTED_PATH})`, 'dg')],
+  // Read a script path literally, including spaces, quotes and dollar signs (#2258).
+  // Capture the path last, as instructionReferences needs its offset in the source.
+  ['script-heredoc', new RegExp(String.raw`^[ \t]*IFS= read -r [A-Za-z_]\w* <<'([A-Za-z_]\w*)'\r?\n(${CLAUDE_ROOT}/${ENTRY_PATH})\r?\n\1[ \t]*\r?$`, 'dgm')],
   ['quoted-root', new RegExp(String.raw`("${CLAUDE_ROOT}"/${ENTRY_PATH})`, 'dg')],
   // `bash "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh"` and the Windows-safe
   // `import(pathToFileURL('${CLAUDE_PLUGIN_ROOT}/scripts/lib/x.mjs').href)` run
@@ -35,13 +39,10 @@ const EXECUTABLE_FORMS = [
   ['import()', new RegExp(String.raw`(?<![\w$.])import\s*\(\s*(['"\x60])(${IMPORT_PATH})\1\s*(?=[,)])`, 'dg')],
   ['from', new RegExp(String.raw`\bfrom\s+(['"])(${IMPORT_PATH})\1`, 'dg')],
   ['import', new RegExp(String.raw`\bimport\s+(['"])(${IMPORT_PATH})\1`, 'dg')],
-];
-// Bootstrap passes PLUGIN_ROOT to inline Node scripts. Its template literal
-// needs a real file even when a bundled probe imports the same module (#2453).
-const OUTPUT_FORMS = [...EXECUTABLE_FORMS,
+  // Runners pass PLUGIN_ROOT to inline Node scripts. Count the same literal
+  // import in the standalone census and in the published edition (#2453).
   ['pathToFileURL', new RegExp(String.raw`\bpathToFileURL\(\s*\x60(\$\{process\.env\.PLUGIN_ROOT\}/${ENTRY_PATH})\x60`, 'dg')],
 ];
-const MAX_TEXT_BYTES = 256 * 1024;
 
 function* manifestCommands(node) {
   if (!node || typeof node !== 'object') return;
@@ -67,7 +68,7 @@ function lineAt(body, index) {
 
 // BV-004: recognition follows literal syntax. Hook output and token placeholders
 // are handled in wave 3 of #2299.
-export function instructionReferences(body, patterns = OUTPUT_FORMS) {
+export function instructionReferences(body, patterns = EXECUTABLE_FORMS) {
   const forms = new Map();
   for (const [form, pattern] of patterns) {
     for (const match of body.matchAll(pattern)) {
@@ -81,7 +82,7 @@ export function instructionReferences(body, patterns = OUTPUT_FORMS) {
 }
 
 function scanInstructions(file, body, entries, { proseOnly, relativeImports, bundledSkills, hookPaths }) {
-  const forms = instructionReferences(body, bundledSkills ? OUTPUT_FORMS : EXECUTABLE_FORMS);
+  const forms = instructionReferences(body);
   // Skip only the import declaration at this offset. The same file can also
   // load that path at run time, and export-from has the same textual form.
   const imports = new Set();
@@ -201,7 +202,7 @@ export function measureClosures(entries, files, read) {
     file_count: allFiles.size,
     files: [...allFiles].sort(),
     by_entry: sizes,
-    over_256_kib: sizes.filter(({ closure_bytes }) => closure_bytes > MAX_TEXT_BYTES),
+    over_256_kib: sizes.filter(({ closure_bytes }) => closure_bytes >= TEXT_BYTE_LIMIT),
     top_10: sizes.slice(0, 10),
   };
 }

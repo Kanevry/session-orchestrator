@@ -22,27 +22,26 @@ not N times the slowest.
 
 ## Quick Start
 
+In a bootstrapped project, skip to step 3 to try the bundled panel. If
+`.claude/personas/` is missing or empty, `/persona-panel` uses `pm-lens`,
+`designer-lens` and `engineer-lens` directly from the plugin. Follow steps 1 and 2
+only to create your own catalog. A project catalog replaces the entire preset panel.
+
 ### 1. Create the catalog directory
 
 ```bash
 mkdir -p .claude/personas
 ```
 
-### 2. Copy a starter template
+### 2. Copy a bundled preset
 
-Templates ship with the plugin at `templates/personas/`. Copy one as a starting point:
+From the active plugin installation, open `skills/persona-panel/presets/`.
+Copy one of `pm-lens.md`, `designer-lens.md` or `engineer-lens.md` into the empty
+project catalog. Keep any existing catalog intact. A local catalog with a single
+file selects just that reviewer.
 
-```bash
-# Claude Code has no `plugin dir` subcommand. Take the `installPath` of the enabled
-# `session-orchestrator@kanevry` entry from `claude plugin list --json`
-# (a `find` over the cache can hit an old version directory).
-SO_DIR="/absolute/installPath/from/the/list"
-cp "$SO_DIR/templates/personas/klima-physicist.v1.md" \
-   .claude/personas/klima-physicist.md
-```
-
-Edit the file: update `name`, `role`, `evaluation_criteria`, and the `## Mission` body section
-to match your reviewer's perspective.
+Edit the copy to match the review. Keep the file stem and `name` aligned.
+Update `role`, `evaluation_criteria` and the `## Mission` section.
 
 ### 3. Confirm the catalog loads
 
@@ -105,16 +104,15 @@ Dissenting: none
 Sidecar: .orchestrator/persona-panel/2026-05-20T14-30-00Z-a1b2c3d4.json
 ```
 
-**Sidecar excerpt:**
+**Sidecar excerpt** (the complete record also includes the invocations and outputs)
 
 ```json
 {
+  "schema_version": 1,
+  "iso_timestamp": "2026-05-20T14-30-00Z",
   "run_id": "a1b2c3d4",
   "target": "/abs/path/docs/research/wfk-2.1.5.md",
-  "personas_invoked": [
-    { "name": "klima-physicist", "version": "2", "model": "opus", ... },
-    { "name": "klima-ai-expert",  "version": "1", "model": "opus", ... }
-  ],
+  "source": "repo",
   "consolidation": {
     "mode_used": "voting-quorum",
     "final_verdict": "PROCEED",
@@ -122,7 +120,7 @@ Sidecar: .orchestrator/persona-panel/2026-05-20T14-30-00Z-a1b2c3d4.json
     "threshold": "2-of-2",
     "threshold_met": true,
     "dissenting_personas": [],
-    "tie_break_applied": false
+    "tie_break_applied": true
   }
 }
 ```
@@ -231,7 +229,7 @@ and recommendations from the compliance persona so the issue can be addressed sp
   buyer-p2-kanzlei.md
 ```
 
-Each file is a Markdown document with YAML frontmatter. All six frontmatter fields are required.
+Each file is a Markdown document with YAML frontmatter. All eight fields below are required.
 
 ### Persona file structure
 
@@ -345,7 +343,9 @@ The `--threshold` flag accepts:
 - `all` — equivalent to `N-of-N`. Default for `hard-gate`.
 - `any` — first PASS is sufficient. Unusual; use with care.
 
-Default when omitted: `all`.
+Voting defaults to a strict majority of the dispatched panel, for example two of the
+three plugin presets. A tie misses that threshold. Use `--quorum <M>` to specify a pass
+count. The hard gate defaults to `all`.
 
 ---
 
@@ -371,9 +371,13 @@ session-end.
 
 ## Security Notes
 
-**Per-repo catalog only.** The `.claude/personas/` directory is per-repo and never stored in
-the plugin. This is intentional: climate-research repos need physicists; SaaS repos need buyer
-personas; compliance repos need auditors. A plugin-central catalog would block that diversity.
+**Catalog selection.** Keep project-specific personas in the project's `.claude/personas/`.
+The panel never merges catalogs or searches personal profiles for reviewers. Only
+`/persona-panel` can fall back to the three bundled presets. Wave gates and explicit
+catalog paths always use the requested catalog. If all visible Markdown persona files
+have invalid filenames, the panel stops before fallback. Rename them to `<name>.md`
+using 1–64 lowercase ASCII letters, digits or hyphens. `README.md` and hidden files
+do not count as personas.
 
 **Flat output_contract schemas.** The `output_contract` in each persona's YAML frontmatter must
 be a flat inline JSON Schema Draft 2020-12 object. The keywords `$ref`, `$defs`, `allOf`, and

@@ -4,7 +4,7 @@
  * Part of Session Orchestrator v3.0.0 (originally parse-config.sh in v2).
  *
  * Usage: node scripts/parse-config.mjs [--json] [path/to/CLAUDE.md|AGENTS.md]
- *   If no path given, walks up from cwd to find project root and uses its CLAUDE.md (or AGENTS.md).
+ *   If no path given, walks up from cwd and uses the instruction file for the active platform.
  *
  * Output: Single JSON object to stdout with ALL config fields (defaults applied).
  *   `--json` is an explicit NO-OP alias for that default — accepted because
@@ -34,6 +34,8 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname, resolve, parse as parsePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveCliConfigPath } from './lib/common.mjs';
+import { detectPlatform, resolveConfigFile as platformConfigFile } from './lib/platform.mjs';
 import { parseSessionConfig } from './lib/config.mjs';
 import { collectUnparsableLines, collectTopLevelKeyLines } from './lib/config/section-extractor.mjs';
 import { knownTemplateKeys } from './lib/config/template-keys.mjs';
@@ -83,24 +85,8 @@ function resolveConfigFile(argPath) {
   }
 
   const projectRoot = findProjectRoot(process.cwd());
-  const soConfigFile = process.env.SO_CONFIG_FILE;
-
-  if (soConfigFile) {
-    const candidate = join(projectRoot, soConfigFile);
-    if (existsSync(candidate)) {
-      return candidate;
-    }
-  }
-
-  const claudeMd = join(projectRoot, 'CLAUDE.md');
-  if (existsSync(claudeMd)) {
-    return claudeMd;
-  }
-
-  const agentsMd = join(projectRoot, 'AGENTS.md');
-  if (existsSync(agentsMd)) {
-    return agentsMd;
-  }
+  const file = resolveCliConfigPath(projectRoot, platformConfigFile(detectPlatform(projectRoot)));
+  if (file) return file;
 
   process.stderr.write('parse-config.mjs: CLAUDE.md or AGENTS.md required\n');
   process.exit(1);
@@ -125,8 +111,9 @@ Options:
   --json     No-op alias for the default output (stdout is always JSON).
   --help     Show this help and exit 0.
 
-Without a path, walks up from cwd to the project root and uses its CLAUDE.md,
-falling back to AGENTS.md. Exit codes: 0 success, 1 error (message on stderr).
+Without a path, use SO_CONFIG_FILE or the first non-empty instruction file.
+Codex and Pi prefer AGENTS.md. Claude and Cursor prefer CLAUDE.md.
+Exit codes: 0 success, 1 error (message on stderr).
 `;
 
 let argPath = null;

@@ -1,5 +1,5 @@
 {
-  "$comment": "Messaging SSOT (#2472). Every public one-liner, title and author field is checked against `canon` by scripts/lib/validate/check-messaging-parity.mjs. Rules are per surface, not blanket equality: titles are intentionally shorter than the tagline. Rule kinds: equals | startsWith | contains (canon = dotted canon key), mentionsAll (canon = canon list key), maxLength (value = N). Locators: a JSON pointer for JSON files, or one of html:title, html:meta-description, md:first-bold-line, llms:blockquote. Canon decided 2026-12-14 in #2472 (the decision record is internal and not shipped). Composition: manifest description = tagline + ' ' + platformsLine; Codex longDescription = subline + ' ' + flow + ' ' + platformsLine; site meta description = subline; llms blockquote = tagline + ' ' + subline. platformsShort exists because the German title has to drop 'CLI' to stay within 70 characters.",
+  "$comment": "Messaging SSOT (#2472). Every public one-liner, title and author field is checked against `canon` by scripts/lib/validate/check-messaging-parity.mjs. Rules are per surface, not blanket equality: titles are intentionally shorter than the tagline. Rule kinds: equals | startsWith | contains (canon = dotted canon key), mentionsAll (canon = canon list key), maxLength (value = N). Locators: a JSON pointer for JSON files, or one of html:title, html:meta-description, md:first-bold-line, llms:blockquote. Canon decided 2026-12-14 in #2472 (the decision record is internal and not shipped). Composition: manifest description = tagline + ' ' + platformsLine; Codex longDescription = subline + ' ' + codexFlow + ' ' + platformsLine; site meta description = subline; llms blockquote = tagline + ' ' + subline. platformsShort exists because the German title has to drop 'CLI' to stay within 70 characters.",
   "version": 1,
   "mode": "strict",
   "canon": {
@@ -21,6 +21,9 @@
     "flow": {
       "en": "Three commands: /session plans, /go runs, /close checks and hands over.",
       "de": "Drei Befehle: /session plant, /go arbeitet, /close prüft und übergibt."
+    },
+    "codexFlow": {
+      "en": "In Codex, plan with $session-orchestrator:session. After review, approve and run the plan with $session-orchestrator:go. Use $session-orchestrator:close to check the work and hand it over."
     },
     "codexShortDescription": "Plan, check and remember",
     "platforms": [
@@ -286,7 +289,7 @@
       "locator": "/interface/longDescription",
       "rule": {
         "kind": "contains",
-        "canon": "flow.en"
+        "canon": "codexFlow.en"
       }
     },
     {

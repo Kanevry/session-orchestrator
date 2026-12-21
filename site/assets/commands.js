@@ -8,8 +8,8 @@
    cards are rewritten to the chosen tool's form. The form comes from the
    target command's own card (its "Codex" etc. entry), never from a list in
    this file; a command without a card or without such a form is left as it
-   is. The original text is kept in data-orig-text, so switching back
-   restores it exactly. The choice is kept in the address (?tool=codex), so a
+   is. Each tool, including Claude Code, starts from the original
+   text in data-orig-text. The choice is kept in the address (?tool=codex), so a
    reload or a shared link keeps it; nothing is saved on the device.
 
    Filter: every search term must appear somewhere in a card's text for the
@@ -94,7 +94,7 @@
   // Elements whose "/name" mentions follow the tool. Card titles, the
   // "Type it" lists and the per-tool explanation table stay as written.
   const targets = Array.prototype.slice
-    .call(document.querySelectorAll('#top code, #top .tile-hint, [data-command] .cmd-facts > dd code'))
+    .call(document.querySelectorAll('#top code, #top .tile-hint, .group-lede a code, .group-also a code, .learn-sec .section-heading code, .learn-step h3 code, .when-box dt code, [data-command] .cmd-facts > dd code'))
     .filter(function (el) {
       return (
         !el.closest('dl.forms') &&
@@ -105,7 +105,11 @@
       );
     });
   targets.forEach(function (el) {
-    el.setAttribute('data-orig-text', el.textContent);
+    // Static instructions use Claude's plugin name. Keep the tool-specific
+    // explanations literal and start each switch from the same short form.
+    const text = el.textContent;
+    const source = el.closest('.cmd-facts, .rule-box') ? text.replace(/^\/session-orchestrator:/, '/') : text;
+    el.setAttribute('data-orig-text', source);
   });
 
   const MENTION = /(^|[\s(,])\/([a-z][a-z0-9-]*)(?=$|[\s),.])/g;
@@ -117,7 +121,19 @@
     });
   }
 
+  // Carry only the selected tool across languages and into the install section.
+  const toolLinks = Array.from(document.querySelectorAll('.lang a[lang], .menu-de[lang], .top-install'), function (link) {
+    const [path, fragment] = link.getAttribute('href').split('#');
+    return { link, path, hash: fragment ? '#' + fragment : '' };
+  });
+
+  let activeTool;
   function applyTool(tool, announce) {
+    activeTool = tool;
+    const query = tool === DEFAULT_TOOL ? '' : '?tool=' + tool;
+    toolLinks.forEach(function (item) {
+      item.link.setAttribute('href', item.path + query + item.hash);
+    });
     document.querySelectorAll('dl.forms').forEach(function (forms) {
       forms.querySelectorAll('dt').forEach(function (dt) {
         const show = toolOfLabel(dt.textContent) === tool;
@@ -128,7 +144,7 @@
     });
     targets.forEach(function (el) {
       const orig = el.getAttribute('data-orig-text');
-      el.textContent = tool === DEFAULT_TOOL ? orig : rewrite(orig, tool);
+      el.textContent = rewrite(orig, tool);
     });
     switcher.querySelectorAll('button[data-tool]').forEach(function (b) {
       b.setAttribute('aria-pressed', String(b.getAttribute('data-tool') === tool));
@@ -148,8 +164,7 @@
     }
   }
 
-  let initialTool = DEFAULT_TOOL;
-  if (switcher) {
+  function selectedTool() {
     let fromUrl = null;
     try {
       fromUrl = new URLSearchParams(window.location.search).get('tool');
@@ -159,8 +174,10 @@
     const known = function (t) {
       return !!t && Object.prototype.hasOwnProperty.call(TOOLS, t);
     };
-    if (known(fromUrl)) initialTool = fromUrl;
+    return known(fromUrl) ? fromUrl : DEFAULT_TOOL;
+  }
 
+  if (switcher) {
     switcher.addEventListener('click', function (e) {
       const btn = e.target.closest('button[data-tool]');
       if (!btn) return;
@@ -197,7 +214,12 @@
     renderCollapse();
   }
 
+  let clearFilter = function () {};
+
   function revealCard(id) {
+    // A tile can lead to a whole hidden group, even without a collapsible card.
+    const target = document.getElementById(id);
+    if (searching && target && (target.hidden || target.closest('.cmd-group[hidden]'))) clearFilter();
     const item = Object.prototype.hasOwnProperty.call(collapsibleById, id) ? collapsibleById[id] : null;
     if (!item) return;
     item.open = true;
@@ -280,21 +302,25 @@
       apply();
     };
 
+    clearFilter = function () {
+      input.value = '';
+      apply();
+    };
     input.addEventListener('input', apply);
     input.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && input.value) {
-        input.value = '';
-        apply();
-      }
+      if (e.key === 'Escape' && input.value) clearFilter();
     });
     box.hidden = false;
     reindex();
   }
 
   if (switcher) {
+    const initialTool = selectedTool();
     applyTool(initialTool, false);
     if (status) status.textContent = ui.showing(TOOLS[initialTool]);
     switcher.hidden = false;
+    const hint = document.getElementById('tool-hint');
+    if (hint) hint.hidden = true;
   }
 
   /* ---------- Links to collapsed cards ---------- */
@@ -309,6 +335,11 @@
       if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       const link = e.target.closest('a[href^="#"]');
       if (link) revealCard(link.getAttribute('href').slice(1));
+    });
+
+    window.addEventListener('popstate', function () {
+      const next = selectedTool();
+      if (switcher && next !== activeTool) applyTool(next, true);
     });
 
     window.addEventListener('hashchange', function () {

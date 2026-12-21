@@ -37,7 +37,7 @@ import { resolve } from 'node:path';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { hookProgram } from './lib/program-lookup.mjs';
 import { spawnSync } from './lib/native-command.mjs';
-import { QUALITY_SWEEP_EVENT } from './lib/quality-pulse/tier.mjs';
+import { gitEnv, QUALITY_SWEEP_EVENT } from './lib/quality-pulse/tier.mjs';
 import { QUALITY_AUTONOMY_VALUES, resolveQualityAutonomy } from './lib/config/quality-autonomy.mjs';
 
 /**
@@ -168,6 +168,7 @@ export function buildSweepPayload(raw) {
 function gitTopLevel(dir) {
   try {
     const r = spawnSync(hookProgram('git', dir), ['-C', dir, 'rev-parse', '--show-toplevel'], {
+      env: gitEnv(),
       encoding: 'utf8',
       timeout: 2000,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -216,6 +217,30 @@ function parseArgv(argv) {
 }
 
 /**
+ * The host's effective `quality.autonomy`, with owner.yaml loader errors
+ * first among the warnings: a lost owner.yaml value means `propose`, which can
+ * be wider than the `report` the operator wrote.
+ *
+ * @param {{loadOwnerConfig?: () => {config: object|null, errors?: string[]}}} deps
+ * @param {Record<string, string|undefined>} env
+ * @returns {Promise<{autonomy: string, source: string, warnings: string[]}>}
+ */
+async function hostAutonomy(deps, env) {
+  let loaded;
+  try {
+    loaded = deps.loadOwnerConfig
+      ? deps.loadOwnerConfig()
+      : (await import('./lib/owner-yaml.mjs')).loadOwnerConfig();
+  } catch (err) {
+    loaded = { config: null, errors: [`owner.yaml could not be loaded: ${err?.message ?? err}`] };
+  }
+  const resolved = resolveQualityAutonomy({ env, ownerConfig: loaded?.config ?? null });
+  const loaderErrors = Array.isArray(loaded?.errors) ? loaded.errors : [];
+  resolved.warnings.unshift(...loaderErrors.map((e) => `owner.yaml: ${e}`));
+  return resolved;
+}
+
+/**
  * @param {string[]} argv
  * @param {{cwd?: string, env?: Record<string, string|undefined>,
  *   stdout?: {write: Function}, stderr?: {write: Function},
@@ -246,19 +271,7 @@ export async function main(argv, deps = {}) {
   }
 
   if (flags.showAutonomy) {
-    let loaded;
-    try {
-      loaded = deps.loadOwnerConfig
-        ? deps.loadOwnerConfig()
-        : (await import('./lib/owner-yaml.mjs')).loadOwnerConfig();
-    } catch (err) {
-      loaded = { config: null, errors: [`owner.yaml could not be loaded: ${err?.message ?? err}`] };
-    }
-    const resolved = resolveQualityAutonomy({ env, ownerConfig: loaded?.config ?? null });
-    // Loader errors first: a lost owner.yaml value means `propose`, which can be
-    // wider than the `report` the operator wrote — never let that pass silently.
-    const loaderErrors = Array.isArray(loaded?.errors) ? loaded.errors : [];
-    resolved.warnings.unshift(...loaderErrors.map((e) => `owner.yaml: ${e}`));
+    const resolved = await hostAutonomy(deps, env);
     for (const w of resolved.warnings) diag(`warning: ${w}`);
     stdout.write(flags.json ? `${JSON.stringify(resolved)}\n` : `${resolved.autonomy} (${resolved.source})\n`);
     return { exitCode: 0 };
@@ -274,6 +287,19 @@ export async function main(argv, deps = {}) {
   });
   if (!built.ok) {
     diag(`nothing recorded:\n  - ${built.errors.join('\n  - ')}`);
+    return { exitCode: 1 };
+  }
+
+  // #2497: the record must not claim more autonomy than this host grants. An
+  // `act` record with fixes on a `propose` host made the ledger show changes
+  // the host never allowed, and no reader could tell. A narrower mode (a
+  // `report` run on a `propose` host) is a legitimate choice and passes.
+  // Warnings go out on every path (#2505 N3): a broken owner.yaml falls back to
+  // `propose`, and a record written next to it must not stay silent about that.
+  const allowed = await hostAutonomy(deps, env);
+  for (const w of allowed.warnings) diag(`warning: ${w}`);
+  if (QUALITY_AUTONOMY_VALUES.indexOf(built.payload.mode) > QUALITY_AUTONOMY_VALUES.indexOf(allowed.autonomy)) {
+    diag(`nothing recorded: mode ${built.payload.mode} is wider than this host's quality.autonomy ${allowed.autonomy} (${allowed.source}); run the sweep with the autonomy --show-autonomy prints`);
     return { exitCode: 1 };
   }
 

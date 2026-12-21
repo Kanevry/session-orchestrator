@@ -12,7 +12,7 @@
  *
  * Exit codes:
  *   0 — success
- *   1 — source rules not found, or TARGET is not an existing directory
+ *   1 — missing or conflicting rules, invalid TARGET, or linked Cursor directories
  */
 
 import {
@@ -20,6 +20,7 @@ import {
   mkdirSync,
   readdirSync,
   readlinkSync,
+  realpathSync,
   symlinkSync,
   statSync,
   lstatSync,
@@ -83,6 +84,44 @@ const SOURCE_RULES_DIR = path.join(SO_ROOT, '.cursor', 'rules');
 
 if (!existsSync(SOURCE_RULES_DIR) || !statSync(SOURCE_RULES_DIR).isDirectory()) {
   process.stderr.write(`ERROR: Source rules not found at ${SOURCE_RULES_DIR}/\n`);
+  process.exit(1);
+}
+
+// Check every destination before linking or pruning. A linked parent can
+// redirect writes to another project, even when each leaf is new.
+for (const name of ['', 'rules', 'commands', 'skills']) {
+  const dir = path.join(TARGET, '.cursor', name);
+  const entry = lstatSync(dir, { throwIfNoEntry: false });
+  if (entry && !entry.isDirectory()) {
+    process.stderr.write(`ERROR: expected a local directory at ${dir} (no symlinks)\n`);
+    process.exit(1);
+  }
+}
+
+function resolvesTo(installed, source) {
+  try {
+    return statSync(installed).isFile() && path.relative(realpathSync(installed), realpathSync(source)) === '';
+  } catch {
+    // Includes dangling links and loops. Leave the existing entry untouched.
+    return false;
+  }
+}
+
+// The installed rule locates commands, skills and scripts through its real path.
+// A copied rule resolves to the consumer, while a link to a different install
+// would mix two packages. Preserve either one and stop before the first write.
+const locatorName = '000-session-orchestrator.mdc';
+const packageRule = path.join(SOURCE_RULES_DIR, locatorName);
+const installedRule = path.join(TARGET, '.cursor', 'rules', locatorName);
+if (!lstatSync(packageRule, { throwIfNoEntry: false })?.isFile()) {
+  process.stderr.write(`ERROR: Missing package rule at ${packageRule}. Check the installation.\n`);
+  process.exit(1);
+}
+if (lstatSync(installedRule, { throwIfNoEntry: false }) && !resolvesTo(installedRule, packageRule)) {
+  process.stderr.write(
+    `ERROR: ${installedRule} must resolve to this package's ${packageRule}.\n` +
+    'Check which installation to use before retrying. No files were changed.\n',
+  );
   process.exit(1);
 }
 
@@ -160,11 +199,9 @@ if (_isDir(SOURCE_SKILLS_DIR)) {
  * Remove the links an earlier install left for a wrapper this plugin no longer
  * ships (#1501 item 6: 05c0264f dropped `commands/navigator.md` and
  * `skills/navigator`, and every installed project kept a dead link). An entry is
- * removed only when it is a symlink, dangles, AND resolves inside this plugin's
- * `.cursor/<kind>/` — so it is provably ours. Regular files and live links are
- * the project's own; a dangling link into another root is not ours to delete
- * and gets a WARN — unless this plugin ships that name, where linkPath() has
- * already reported it as dangling.
+ * removed only when the package no longer ships that name and the dangling
+ * link matches the exact path we install. A link to another filename can be
+ * a project override, even when it points into this package.
  * @param {'rules'|'commands'|'skills'} kind
  */
 function pruneDeadLinks(kind) {
@@ -174,14 +211,14 @@ function pruneDeadLinks(kind) {
   for (const name of readdirSync(targetDir)) {
     const dest = path.join(targetDir, name);
     if (!_isSymlink(dest) || existsSync(dest)) continue;
-    const pointsTo = path.resolve(path.dirname(dest), readlinkSync(dest));
-    const rel = path.relative(sourceDir, pointsTo);
-    const ours = rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-    if (ours) {
+    if (existsSync(path.join(sourceDir, name))) continue;
+    // linkPath writes this absolute path verbatim. Resolving '..' can turn a local override into a match.
+    const pointsTo = readlinkSync(dest);
+    if (pointsTo === path.join(sourceDir, name)) {
       unlinkSync(dest);
       process.stdout.write(`  PRUNE: ${kind}/${name} (dangling link into ${sourceDir})\n`);
-    } else if (!existsSync(path.join(sourceDir, name))) {
-      process.stdout.write(`  WARN: ${kind}/${name} (dangling link outside this plugin, left alone: ${pointsTo})\n`);
+    } else {
+      process.stdout.write(`  WARN: ${kind}/${name} (dangling link, left alone: ${pointsTo})\n`);
     }
   }
 }
@@ -223,9 +260,16 @@ if (_isSymlink(targetHooksPath) || existsSync(targetHooksPath)) {
 }
 
 process.stdout.write('\n');
-process.stdout.write(`Done! ${ruleLinks} rules linked, ${commandLinks} commands, ${skillLinks} skills, ${hooksWritten} hooks.json written.\n`);
-process.stdout.write('\n');
-process.stdout.write('Next steps:\n');
-process.stdout.write("  1. Ensure CLAUDE.md (or AGENTS.md on Codex CLI) has a '## Session Config' section\n");
-process.stdout.write('  2. Reload Cursor (hooks.json is watched; restart if /session is missing)\n');
-process.stdout.write('  3. Type /session to start\n');
+const unresolved = ['bootstrap.md', 'session.md'].filter((file) =>
+  !resolvesTo(path.join(TARGET_COMMANDS_DIR, file), path.join(SOURCE_COMMANDS_DIR, file)),
+);
+if (unresolved.length) {
+  for (const file of unresolved) {
+    process.stdout.write(`Check .cursor/commands/${file} before starting. Expected a command file from this package.\n`);
+  }
+} else {
+  process.stdout.write(`Done! ${ruleLinks} rules linked, ${commandLinks} commands, ${skillLinks} skills, ${hooksWritten} hooks.json written.\n`);
+  process.stdout.write('\nNext steps:\n');
+  process.stdout.write('  1. Reload Cursor or start a new agent chat.\n');
+  process.stdout.write('  2. Run /bootstrap once per project, then /session.\n');
+}

@@ -352,7 +352,9 @@ export async function runLearningLoopReport({
 
     await step('rules_sweep', async () => {
       const { planRuleExpirySweep } = await import('../reconcile/rule-expiry-sweep.mjs');
-      const plan = await planRuleExpirySweep({ repoRoot, now: nowMs, horizonDays: LEARNING_LOOP_RULES_HORIZON_DAYS });
+      const plan = await planRuleExpirySweep({
+        repoRoot, now: nowMs, horizonDays: LEARNING_LOOP_RULES_HORIZON_DAYS, includeCurrentExpiry: true,
+      });
       const count = (action) => plan.plans.filter((p) => p.action === action).length;
       // Names and meaning of `summarize()` in scripts/sweep-expired-rules.mjs:
       // `files_scanned` counts the planned files (unreadable ones and ones
@@ -369,7 +371,12 @@ export async function runLearningLoopReport({
           skipped: plan.skipped.length,
         },
         detail: {
-          plans: plan.plans.map((p) => ({ file: p.file, action: p.action, reason: p.reason ?? null, expired: p.expiredPairIds.length })),
+          // Legacy expired counts use the horizon. Only the local report
+          // separates current expiry from that selection, never the webhook.
+          plans: plan.plans.map((p) => ({
+            file: p.file, action: p.action, reason: p.reason ?? null,
+            expired: p.expiredPairIds.length, current: p.currentExpiry ?? null,
+          })),
           skipped: plan.skipped,
         },
       };

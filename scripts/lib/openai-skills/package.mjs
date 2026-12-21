@@ -1,11 +1,9 @@
 /**
- * package.mjs — build and validate the OpenAI skills-only package (#1931).
+ * package.mjs — build and validate the standalone skill packages (#1931).
  *
- * The OpenAI plugin directory (ChatGPT + Codex) accepts session-orchestrator
- * only as a skills-only package: no lifecycle hooks, no MCP configuration,
- * one plugin root with an Agent Plugins 1.0.0 `plugin.json`, and skills under
- * `skills/<name>/SKILL.md`. This module holds the pure-ish core; the CLI is
- * `scripts/export-openai-skills.mjs`. Rationale: docs/distribution/openai-skills-only.md.
+ * The OpenAI submission includes a remote documentation server (#2260).
+ * The skills-only and vendor-neutral packages stay on Agent Plugins 1.0.0.
+ * CLI: `scripts/export-openai-skills.mjs`. Rationale: docs/distribution/openai-skills-only.md.
  */
 
 import {
@@ -19,9 +17,11 @@ import {
   closeSync,
   readdirSync,
   realpathSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { isUtf8 } from 'node:buffer';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +30,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isAlias, isMap, parseDocument, visit } from 'yaml';
 
 import { getAjv2020 } from '../ajv-loader.mjs';
+import { FILE_BYTE_LIMIT, FILE_LIMIT, nonPortablePluginPaths, TEXT_BYTE_LIMIT } from '../directory-preflight.mjs';
 import { renameSyncWithRetry } from '../io.mjs';
 import { ZipFormatError, readZip } from './zip.mjs';
 
@@ -37,6 +38,10 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 
 export const PLUGIN_NAME = 'session-orchestrator';
 export const SCHEMA_URL = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json';
+const OPENAI_MCP_PLUGIN_SCHEMA = 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json';
+// Codex CLI 0.177.3 sends at most 8,000 UTF-8 bytes of SKILL.md, including
+// its frontmatter. A successful install or exit code can mask a truncated method.
+const MAX_CODEX_PROMPT_BYTES = 8000;
 export const MAX_DESCRIPTION = 1024;
 export const MAX_QUALIFIED_NAME = 64;
 export const DEFAULT_REPO_ROOT = resolve(HERE, '..', '..', '..');
@@ -44,10 +49,21 @@ export const DEFAULT_OUT_DIR = join('.orchestrator', 'tmp', 'openai-skills');
 
 const SCHEMA_PATH = join(HERE, 'plugin.schema.json');
 const ALLOWLIST_PATH = join(HERE, 'allowlist.json');
+// Shared by the two OpenAI listings and the Claude README. Keep the order
+// stable for readers. The README falls back to SKILL.md for new skills.
+const SKILL_SUMMARIES = {
+  grill: 'checks a plan one question at a time against the evidence you provide.',
+  eli5: 'explains a result in plain words while preserving the facts.',
+  deepen: 'improves a task within its scope and uses an independent check when available.',
+  debug: 'investigates the cause of a bug in four phases before any fix.',
+};
+const METHODS = Object.entries(SKILL_SUMMARIES).map(([name, summary]) => `${name}: ${summary}`).join(' ');
+const ACCESS = 'Reading files, running tests and writing notes require project access and permissions from your client.';
+
 // Names every allowlisted skill as "<name>:"; a test fails when the allowlist
 // gains a skill this text does not name.
 const MANIFEST_DESCRIPTION =
-  'Working methods for coding agents from session-orchestrator. grill: stress-test a plan or design one question at a time against the real code. eli5: explain a result in plain words without dropping a fact. deepen: make a task deeper, not bigger, with an outside judge for the result. debug: find the root cause of a bug in four phases before any fix. Skills only, no hooks, no MCP servers.';
+  `Working methods for coding agents from Session Orchestrator. ${METHODS} Skills only, no hooks, no MCP servers.`;
 
 // Listing metadata the OpenAI directory requires before a submission
 // (developers.openai.com/plugins/deploy/submission § Listing metadata, read
@@ -58,7 +74,7 @@ const LISTING = {
   displayName: 'Session Orchestrator',
   shortDescription: 'Grill, explain, deepen, debug',
   longDescription:
-    'Four working methods for coding agents, taken from the Session Orchestrator plugin. grill stress-tests a plan or design one question at a time against the real code. eli5 restates a result in plain words without dropping a fact. deepen makes a task deeper, not bigger, and has an outside judge check the result. debug finds the root cause of a bug in four phases before any fix. For developers who work with a coding agent in a repository. Limits: this package holds instructions only. It ships no hooks, no MCP server and no scripts, so the session workflow of the full plugin (planning, waves, quality gates, close-out) is not part of it.',
+    `Four working methods for coding agents from Session Orchestrator. ${METHODS} ${ACCESS} This package contains instructions only. It ships no hooks, no MCP server and no scripts. The full session workflow requires a separate install.`,
   category: 'Developer Tools',
   capabilities: [],
   defaultPrompt: [
@@ -69,18 +85,26 @@ const LISTING = {
 };
 const LISTING_URL_KEYS = ['websiteURL', 'supportURL', 'privacyPolicyURL', 'termsOfServiceURL'];
 
-// The remote variant (#2260, docs/distribution/openai-remote-mcp.md): the same
-// skills plus ONE read-only documentation server (server/mcp/). The directory
-// takes it through "With MCP"; the skills-only path is closed to new plugins.
+// The same read-only server (server/mcp/) is shared by the directory editions.
 export const REMOTE_MCP_SERVER = 'session-orchestrator';
 export const REMOTE_MCP_URL = 'https://mcp.session-orchestrator.com/mcp';
 export const MCP_SCHEMA_URL = 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json';
+const REMOTE_SERVER = { type: 'streamable-http', url: REMOTE_MCP_URL };
 const MCP_CONFIG = {
   $schema: MCP_SCHEMA_URL,
-  mcpServers: { [REMOTE_MCP_SERVER]: { type: 'streamable-http', url: REMOTE_MCP_URL } },
+  mcpServers: { [REMOTE_MCP_SERVER]: REMOTE_SERVER },
 };
-/** The exact bytes of the package's mcp.json; the check compares against them. */
+/** The neutral and Antigravity editions share the original 1.0.0 configuration. */
 export const MCP_CONFIG_TEXT = `${JSON.stringify(MCP_CONFIG, null, 2)}\n`;
+// OpenAI asks for per-server auth metadata on new public submissions (#2343).
+// Agent Plugins 1.1.0 added server extensions. Both files must use that version.
+const OPENAI_MCP_CONFIG = {
+  $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+  mcpServers: {
+    [REMOTE_MCP_SERVER]: { ...REMOTE_SERVER, extensions: { 'com.openai': { auth: { type: 'none' } } } },
+  },
+};
+const OPENAI_MCP_CONFIG_TEXT = `${JSON.stringify(OPENAI_MCP_CONFIG, null, 2)}\n`;
 // The vendor-neutral Agent Plugins 1.0.0 package (#2421): plugin.json without any
 // vendor extension, mcp.json, the allowlisted skills; no icon (1.0.0 has no field for one).
 export const AGENT_PLUGIN_OUT_DIR = join('.orchestrator', 'tmp', 'agent-plugin');
@@ -100,22 +124,22 @@ export const AGY_MCP_CONFIG_PATH = 'mcp_config.json';
 export const AGY_MCP_CONFIG_TEXT = `${JSON.stringify({ mcpServers: { [REMOTE_MCP_SERVER]: { serverUrl: REMOTE_MCP_URL } } }, null, 2)}\n`;
 // Names every allowlisted skill as "<name>:", like MANIFEST_DESCRIPTION.
 const MCP_MANIFEST_DESCRIPTION =
-  'Working methods for coding agents from session-orchestrator, plus a read-only documentation server. grill: stress-test a plan or design one question at a time against the real code. eli5: explain a result in plain words without dropping a fact. deepen: make a task deeper, not bigger, with an outside judge for the result. debug: find the root cause of a bug in four phases before any fix. The server searches the Session Orchestrator docs, checks a Session Config block, lists skills and returns release notes. No hooks.';
+  `Working methods for coding agents from Session Orchestrator. ${METHODS} The read-only documentation server searches the docs, checks a Session Config block, lists skills in the full plugin and returns release notes. No hooks.`;
 const MCP_LISTING = {
   displayName: 'Session Orchestrator',
   shortDescription: 'Agent methods and docs lookup',
   longDescription:
-    'Session Orchestrator is an open-source session harness for coding agents. This plugin brings two parts of it to ChatGPT and Codex. First, four working methods as skills: grill stress-tests a plan or design one question at a time against the real code, eli5 restates a result in plain words without dropping a fact, deepen makes a task deeper, not bigger, and has an outside judge check the result, and debug finds the root cause of a bug in four phases before any fix. Second, a read-only documentation server: it searches the Session Orchestrator documentation, reads a section in full, checks a Session Config block for keys that have no effect, lists the skills of the full plugin and returns release notes. The server needs no sign-in, changes nothing and stores no input. Limits: this plugin ships no hooks and no scripts, so the session workflow of the full plugin (planning, waves, quality gates, close-out) is not part of it.',
+    `Four working methods for coding agents from Session Orchestrator. ${METHODS} ${ACCESS} When connected, the read-only server searches the public documentation, reads a section, checks a sample Session Config block for keys that have no effect, lists skills in the full plugin and returns release notes. It receives tool arguments, so use only public examples. It requires no sign-in and stores no input. This package ships no hooks and no scripts. The full session workflow requires a separate install.`,
   category: 'Developer Tools',
   capabilities: [
     'Search and read the Session Orchestrator documentation',
     'Check a Session Config block for keys that have no effect',
     'List skills and read release notes',
-    'Stress-test plans, explain results, find root causes',
+    'Stress-test plans, explain results and investigate bugs',
   ],
   defaultPrompt: [
     'Grill my plan for this change before I build it.',
-    'Check my Session Config block for mistakes.',
+    'Check this sample Session Config block for a typo.\n\npersistance: true',
     'What does the Session Config key agents-per-wave do?',
   ],
 };
@@ -145,7 +169,7 @@ const MCP_REVIEW = {
         description: 'Find the skill of the full plugin for a task',
         prompt: 'Which Session Orchestrator skill audits the UX of a running web app?',
         tools_triggered: 'list_skills',
-        expected_behavior: 'Names the ux-grill skill with its description and how to invoke it.',
+        expected_behavior: 'Names ux-grill and explains that running it requires the full plugin.',
       },
       {
         description: 'Latest version and changes',
@@ -182,8 +206,8 @@ const MCP_REVIEW = {
   commerce: false,
   commerce_description: 'This plugin does not sell products or process payments.',
 };
-const MCP_RELEASE_NOTES =
-  'First release with a documentation server: search and read the Session Orchestrator documentation, check a Session Config block, list skills and read release notes. Skills: grill, eli5, deepen, debug.';
+const mcpReleaseNotes = (version) =>
+  `Session Orchestrator ${version} includes debug, deepen, eli5 and grill. The read-only documentation server configuration explicitly declares that no sign-in is required.`;
 // The Claude directory edition (#2285, docs/distribution/claude-directory-edition.md):
 // a Claude Code plugin root with the same skills and the same remote server, and
 // nothing the directory refuses from an organization that is not Verified (hooks,
@@ -204,9 +228,6 @@ const CLAUDE_MANIFEST_KEYS = new Set([
 const CLAUDE_URL_KEYS = ['homepage', 'documentationUrl', 'supportUrl', 'privacyPolicyUrl', 'termsOfServiceUrl'];
 /** The exact bytes of the edition's .mcp.json: the remote server, declared once, `type: "http"`. */
 export const CLAUDE_MCP_TEXT = `${JSON.stringify({ mcpServers: { [REMOTE_MCP_SERVER]: { type: 'http', url: REMOTE_MCP_URL } } }, null, 2)}\n`;
-// Directory scan limits (checklist § Files in the plugin folder): 512 files, 256 KiB per non-image file.
-const MAX_FILES = 512;
-const MAX_TEXT_BYTES = 256 * 1024;
 const MIN_README_WORDS = 40;
 // A credential read from the user's environment (scan code MCP_FORWARDS_CREDENTIAL_ENV).
 // Ceiling: names shaped like a credential; a plain `$HOME` or `$PWD` passes.
@@ -221,15 +242,6 @@ const CLAUDE_MARKETPLACE_SCHEMA = 'https://json.schemastore.org/claude-code-mark
 // GitHub limits: owner at most 39, repository at most 100 characters.
 const GITHUB_REPO = /^([A-Za-z0-9._-]{1,39})\/([A-Za-z0-9._-]{1,100})$/;
 const MAX_DISPLAY_NAME = 64;
-// Listing sentences for the README skill list. A skill without one is listed
-// with its SKILL.md description, so a newly allowlisted skill never goes missing.
-// The key order is the README order; other skills follow by name.
-const SKILL_SUMMARIES = {
-  grill: 'stress-tests a plan or design one question at a time against the real code.',
-  eli5: 'restates a result in plain words without dropping a fact.',
-  deepen: 'makes a task deeper, not bigger, and has an outside judge check the result.',
-  debug: 'finds the root cause of a bug in four phases before any fix.',
-};
 const SKILL_ORDER = Object.keys(SKILL_SUMMARIES);
 const COUNT_WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
 
@@ -243,7 +255,10 @@ const COUNT_WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'
 function claudeReadme({ skills, displayName, name, repo }) {
   const rank = (s) => (SKILL_ORDER.includes(s) ? SKILL_ORDER.indexOf(s) : SKILL_ORDER.length);
   const ordered = [...skills].sort((a, b) => rank(a.name) - rank(b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  const list = ordered.map((s) => (SKILL_ORDER.includes(s.name) ? `- **${s.name}** ${SKILL_SUMMARIES[s.name]}` : `- **${s.name}**: ${s.description}`)).join('\n');
+  const list = ordered.map((s) => {
+    const summary = SKILL_ORDER.includes(s.name) ? SKILL_SUMMARIES[s.name] : s.description;
+    return `- **${s.name}** ${summary} Run \`/${name}:${s.name}\`.`;
+  }).join('\n');
   const count = COUNT_WORDS[skills.length] ?? String(skills.length);
   const install = repo
     ? `## Install
@@ -270,7 +285,7 @@ ${count} working method${skills.length === 1 ? '' : 's'} for coding agents, take
 ## Skills
 
 ${list}
-
+${skills.some((s) => s.name === 'debug') ? '\nUse the full command above. The built-in /debug command in Claude Code inspects the session debug log.\n' : ''}
 ${install}${CLAUDE_README_TAIL}`;
 }
 
@@ -293,13 +308,13 @@ function shownNameOf(files) {
 
 const CLAUDE_README_TAIL = `## Documentation server
 
-The plugin declares one remote MCP server, ${REMOTE_MCP_URL}, with no sign-in. Its tools search and read the Session Orchestrator documentation, list the skills of the full plugin, return release notes and check a Session Config block for keys that have no effect. Every tool only reads.
+The plugin declares one remote MCP server, ${REMOTE_MCP_URL}, with no sign-in. Its tools search and read the Session Orchestrator documentation, list the skills of the full plugin, return release notes and check a Session Config block for keys that have no effect. Every tool only reads. A catalog result does not tell you which skills are installed here. Use only public examples.
 
 What the server receives: the arguments of each tool call, that is search terms, a section id, a skill filter, a version, and the Session Config block you hand to the config check. It does not store or log them and keeps no database. For rate limiting it counts requests per address in memory for at most 60 seconds. Privacy policy: ${new URL('/privacy', REMOTE_MCP_URL).href}
 
 ## What this plugin does not contain
 
-No hooks, no scripts, no executables, no local MCP server and no package install. Nothing runs on your machine except the skills' instructions to Claude. The session workflow of the full plugin (planning, waves, quality gates, close-out) is not part of it; the full plugin is a separate install from its repository, https://github.com/Kanevry/session-orchestrator.
+No hooks, no scripts, no executables, no local MCP server and no package install. ${ACCESS} The full session workflow (planning, waves, quality gates and close-out) requires a separate install from https://github.com/Kanevry/session-orchestrator.
 
 ## License
 
@@ -516,7 +531,7 @@ export function buildManifest({ repoRoot = DEFAULT_REPO_ROOT, mcp = false, targe
   const claudePlugin = JSON.parse(readFileSync(join(repoRoot, '.claude-plugin', 'plugin.json'), 'utf8'));
   /** @type {Record<string, unknown>} */
   const manifest = {
-    $schema: SCHEMA_URL,
+    $schema: target === 'openai' && mcp ? OPENAI_MCP_PLUGIN_SCHEMA : SCHEMA_URL,
     name: PLUGIN_NAME,
     version: pkg.version,
     description: mcp ? MCP_MANIFEST_DESCRIPTION : MANIFEST_DESCRIPTION,
@@ -546,7 +561,7 @@ export function buildManifest({ repoRoot = DEFAULT_REPO_ROOT, mcp = false, targe
         composerIcon: `./${ICON_PATH}`,
         logo: `./${ICON_PATH}`,
       },
-      ...(mcp ? { review: MCP_REVIEW, publication: { release_notes: MCP_RELEASE_NOTES } } : {}),
+      ...(mcp ? { review: MCP_REVIEW, publication: { release_notes: mcpReleaseNotes(pkg.version) } } : {}),
     },
   };
   return manifest;
@@ -708,6 +723,14 @@ function manifestDifferencePaths(actual, expected, path = '') {
   });
 }
 
+// Opening a FIFO for a package check can block forever, even before a read.
+class NonRegularFileError extends ExportRefusedError {
+  constructor(path) {
+    super(`expected a regular file at ${path}`);
+    this.path = path;
+  }
+}
+
 /**
  * All files below `dir`, as POSIX paths relative to `dir`, sorted. Symlinks
  * are reported, never followed.
@@ -726,6 +749,7 @@ function listTree(dir, { skipTopLevel = [] } = {}) {
       const rel = relative(dir, child).split(sep).join('/');
       if (st.isSymbolicLink()) out.push({ path: rel, abs: child, isSymlink: true });
       else if (st.isDirectory()) walk(child);
+      else if (!st.isFile()) throw new NonRegularFileError(rel);
       else out.push({ path: rel, abs: child, isSymlink: false });
     }
   };
@@ -757,14 +781,18 @@ export function collectPackageFiles({ repoRoot = DEFAULT_REPO_ROOT, skills = sel
     );
     if (repo) files.push({ path: CLAUDE_MARKETPLACE_PATH, data: Buffer.from(claudeMarketplaceText(claudeManifest, repo)) });
   } else if (target === 'agent-plugin') {
+    const manifest = buildManifest({ repoRoot, mcp: true, target });
+    // Kiro uses these terms to activate a Power (https://kiro.dev/docs/powers/create/).
+    // Only name the product. The manifest-only call for agy-workflow stays unchanged.
+    if (skills.length > 0) manifest.keywords = [PLUGIN_NAME, PLUGIN_NAME.replaceAll('-', ' ')];
     files.push(
-      { path: 'plugin.json', data: json(buildManifest({ repoRoot, mcp: true, target })) },
+      { path: 'plugin.json', data: json(manifest) },
       { path: 'mcp.json', data: Buffer.from(MCP_CONFIG_TEXT) },
       { path: AGY_MCP_CONFIG_PATH, data: Buffer.from(AGY_MCP_CONFIG_TEXT) },
     );
   } else {
     files.push({ path: 'plugin.json', data: json(buildManifest({ repoRoot, mcp })) });
-    if (mcp) files.push({ path: 'mcp.json', data: Buffer.from(MCP_CONFIG_TEXT) });
+    if (mcp) files.push({ path: 'mcp.json', data: Buffer.from(OPENAI_MCP_CONFIG_TEXT) });
   }
   if (target !== 'agent-plugin') {
     const icon = join(repoRoot, ICON_PATH);
@@ -793,14 +821,20 @@ export function collectPackageFiles({ repoRoot = DEFAULT_REPO_ROOT, skills = sel
 const manifestPathOf = (target) => (target === 'claude' ? CLAUDE_MANIFEST_PATH : 'plugin.json');
 
 /** @returns {boolean} true when `manifest` is the manifest this exporter writes for `target` */
-function isOurManifest(manifest, { target = 'openai', name = PLUGIN_NAME } = {}) {
+function isOurManifest(manifest, { target = 'openai', name = PLUGIN_NAME } = {}, mcpData) {
   if (!manifest || typeof manifest !== 'object' || manifest.name !== name) return false;
   if (target === 'claude') {
     const m = manifest.metadata;
     return manifest.$schema === CLAUDE_MANIFEST_SCHEMA && m?.generator === CLAUDE_EDITION_MARKER.generator && m?.edition === CLAUDE_EDITION_MARKER.edition;
   }
-  // The agent-plugin manifest is the openai one without `extensions`.
   if (target === 'agent-plugin') return manifest.$schema === SCHEMA_URL && !Object.hasOwn(manifest, 'extensions');
+  if (target !== 'openai') return false;
+  // Only the OpenAI remote edition uses 1.1.0. A matching name and schema
+  // alone are insufficient to delete another publisher's package.
+  if (manifest.$schema === OPENAI_MCP_PLUGIN_SCHEMA) {
+    return Boolean(manifest.extensions?.['com.openai']?.interface) && mcpData?.toString('utf8') === OPENAI_MCP_CONFIG_TEXT;
+  }
+  // Older skills-only exports even predate the listing and its extensions.
   return manifest.$schema === SCHEMA_URL;
 }
 
@@ -834,7 +868,13 @@ export function isPreviousExportDir(dir, { target = 'openai', name = PLUGIN_NAME
     if (!['plugin.json\0skills', 'assets\0plugin.json\0skills', 'assets\0mcp.json\0plugin.json\0skills'].includes(top)) return false;
     if (top.startsWith('assets') && !lstatSync(join(dir, 'assets')).isDirectory()) return false;
     if (!lstatSync(join(dir, 'plugin.json')).isFile() || !lstatSync(join(dir, 'skills')).isDirectory()) return false;
-    return isOurManifest(JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8')), { target, name });
+    const manifest = JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8'));
+    const mcpPath = join(dir, 'mcp.json');
+    if (manifest.$schema === OPENAI_MCP_PLUGIN_SCHEMA) {
+      if (!lstatSync(mcpPath).isFile()) return false;
+      return isOurManifest(manifest, { target, name }, readFileSync(mcpPath));
+    }
+    return isOurManifest(manifest, { target, name });
   } catch {
     return false;
   }
@@ -855,9 +895,11 @@ export function isPreviousExportZip(zipPath, { target = 'openai', name = PLUGIN_
     if (!entries.every((e) => e.path.startsWith(`${name}/`))) return false;
     // An agent-plugin zip carries the same $schema and name; its mcp_config.json tells it
     // apart. Not "openai requires extensions": exports before 5ce9d91d (#1931) had none.
-    if (target === 'openai' && entries.some((e) => e.path === `${name}/${AGY_MCP_CONFIG_PATH}`)) return false;
+    const hasAgyConfig = entries.some((e) => e.path === `${name}/${AGY_MCP_CONFIG_PATH}`);
+    if ((target === 'openai' && hasAgyConfig) || (target === 'agent-plugin' && !hasAgyConfig)) return false;
     const manifest = entries.find((e) => e.path === `${name}/${manifestPathOf(target)}`);
-    return Boolean(manifest?.data) && isOurManifest(JSON.parse(manifest.data.toString('utf8')), { target, name });
+    const mcpData = entries.find((e) => e.path === `${name}/mcp.json`)?.data;
+    return Boolean(manifest?.data) && isOurManifest(JSON.parse(manifest.data.toString('utf8')), { target, name }, mcpData);
   } catch {
     return false;
   }
@@ -926,13 +968,119 @@ export function assertSafeOutDir(outDir, { guardedRoots = [DEFAULT_REPO_ROOT, ho
 }
 
 /**
+ * Track names and file metadata, including empty directories. Reading payloads
+ * would needlessly load the entire export. A rename changes the root's ctime.
+ * @param {string} path
+ * @param {boolean} [root]
+ * @returns {unknown[]}
+ */
+function exportSnapshot(path, root = true) {
+  const stat = lstatSync(path, { bigint: true });
+  const stamp = [stat.dev, stat.ino, stat.mode];
+  if (!root) stamp.push(stat.ctimeNs, stat.mtimeNs, stat.size);
+  if (stat.isDirectory()) {
+    return [stamp, ...readdirSync(path).sort().map((name) => [name, exportSnapshot(join(path, name), false)])];
+  }
+  if (root || !stat.isFile()) throw new ExportRefusedError(`unexpected entry in previous export at ${path}`);
+  return stamp;
+}
+
+/**
+ * Check the destination before building and again on publication. Only remove
+ * the verified backup. A new occupant blocks both publication and restoration.
+ * This is a best-effort check. Concurrent builds must use separate outputs.
+ * @param {string} root
+ * @param {string} label
+ * @param {(path: string) => boolean} matches
+ * @param {{ fs?: { renameSync: Function }, nested?: boolean }} [options]
+ */
+export function prepareExportSwap(root, label, matches, { fs, nested = false } = {}) {
+  const present = () => lstatSync(root, { throwIfNoEntry: false });
+  const exists = present();
+  if (exists && !matches(root)) {
+    throw new ExportRefusedError(`refusing to replace ${root}: it is not an earlier ${label} export; move it away or pick another --out`);
+  }
+  const previous = exists && exportSnapshot(root);
+  const changed = () => new ExportRefusedError(`refusing to replace ${root}: target changed during export`);
+  const unchanged = (path) => isDeepStrictEqual(exportSnapshot(path), previous) && matches(path);
+  const moveToRoot = (source) => {
+    // POSIX rename can silently overwrite a newly created empty directory.
+    if (present()) throw changed();
+    renameSyncWithRetry(source, root, { fs });
+  };
+  const name = basename(root);
+  mkdirSync(dirname(root), { recursive: true });
+  const staging = mkdtempSync(join(dirname(root), `.${name}.${nested ? 'agy-' : ''}build-`));
+  const owner = lstatSync(staging, { bigint: true });
+  const staged = nested ? join(staging, name) : staging;
+  const ownsStage = () => {
+    const current = lstatSync(staging, { bigint: true, throwIfNoEntry: false });
+    return current?.dev === owner.dev && current.ino === owner.ino;
+  };
+  let candidate;
+  let published = false;
+  const publish = () => {
+    if (!ownsStage()) throw changed();
+    candidate = exportSnapshot(staged);
+    const install = () => {
+      moveToRoot(staged);
+      published = true;
+      if (!isDeepStrictEqual(exportSnapshot(root), candidate)) throw changed();
+    };
+    if (!previous) return install();
+    if (!unchanged(root)) throw changed();
+    const trash = mkdtempSync(join(dirname(root), `.${name}.old-`));
+    const parked = join(trash, name);
+    try {
+      renameSyncWithRetry(root, parked, { fs });
+    } catch (err) {
+      rmdirSync(trash);
+      throw err;
+    }
+    try {
+      if (!unchanged(parked)) throw changed();
+      install();
+    } catch (err) {
+      try {
+        moveToRoot(parked);
+      } catch (restoreErr) {
+        throw new Error(`replacing ${root} failed and the earlier export could not be moved back; it is at ${parked}`, { cause: restoreErr });
+      }
+      rmdirSync(trash);
+      throw err;
+    }
+    if (!unchanged(parked)) throw new Error(`published ${root}; refusing to remove changed backup at ${parked}`);
+    rmSync(parked, { recursive: true });
+    rmdirSync(trash);
+  };
+  const cleanup = () => {
+    // Successful rename releases the source name, even if a later check fails.
+    if (!ownsStage()) return;
+    if (published) {
+      if (nested && !readdirSync(staging).length) rmdirSync(staging);
+      return;
+    }
+    // A failed rename may have lost its source to another writer.
+    if (candidate && lstatSync(staged, { throwIfNoEntry: false })) {
+      try {
+        if (!isDeepStrictEqual(exportSnapshot(staged), candidate)) return;
+      } catch {
+        return; // Cannot establish ownership. Preserve the directory and original error.
+      }
+    }
+    rmSync(staging, { recursive: true, force: true });
+  };
+  return { staged, publish, cleanup };
+}
+
+/**
  * Write the plugin root directory `<outDir>/<name>/`. The root is built
  * in a fresh temp sibling and renamed into place, so stale files from an
  * earlier allowlist never ship. An existing root is only replaced when it is
  * an earlier export ({@link isPreviousExportDir}); anything else is refused.
  *
- * When the swap into place fails after the old export was moved aside, the
- * old export is moved back, so a failed build never leaves the root missing.
+ * If the swap fails, restore the previous export when the path is still free.
+ * If another writer has occupied it, keep the backup for manual recovery.
  *
  * @param {{ outDir: string, repoRoot?: string, skills?: string[], includes?: Record<string, Include[]>, mcp?: boolean, target?: string, name?: string, repo?: string, displayName?: string, fs?: { renameSync: Function } }} opts
  *   `fs` replaces `renameSync` (test seam, as in {@link renameSyncWithRetry})
@@ -941,43 +1089,17 @@ export function assertSafeOutDir(outDir, { guardedRoots = [DEFAULT_REPO_ROOT, ho
  */
 export function buildPackage({ outDir, repoRoot = DEFAULT_REPO_ROOT, skills = selectSkills(), includes = selectIncludes(), mcp = false, target = 'openai', name = PLUGIN_NAME, repo, displayName, fs }) {
   const files = collectPackageFiles({ repoRoot, skills, includes, mcp, target, name, repo, displayName });
-  const moveDir = (from, to) => renameSyncWithRetry(from, to, { fs });
   const root = join(outDir, name);
-  const exists = existsSync(root) || isSymlinkPath(root);
-  if (exists && !isPreviousExportDir(root, { target, name })) {
-    throw new ExportRefusedError(`refusing to replace ${root}: it is not an earlier ${name} export; move it away or pick another --out`);
-  }
-  mkdirSync(outDir, { recursive: true });
-  const staging = mkdtempSync(join(outDir, `.${name}.build-`));
+  const { staged, publish, cleanup } = prepareExportSwap(root, name, (dir) => isPreviousExportDir(dir, { target, name }), { fs });
   try {
     for (const f of files) {
-      const target = join(staging, ...f.path.split('/'));
+      const target = join(staged, ...f.path.split('/'));
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, f.data);
     }
-    if (exists) {
-      // Move the verified old export into a temp dir of our own, then delete that.
-      const trash = mkdtempSync(join(outDir, `.${name}.old-`));
-      const parked = join(trash, name);
-      moveDir(root, parked);
-      try {
-        moveDir(staging, root);
-      } catch (err) {
-        try {
-          moveDir(parked, root);
-        } catch (restoreErr) {
-          // Keep the trash dir: it now holds the only copy of the old export.
-          throw new Error(`replacing ${root} failed and the earlier export could not be moved back; it is at ${parked}`, { cause: restoreErr });
-        }
-        rmSync(trash, { recursive: true, force: true });
-        throw err;
-      }
-      rmSync(trash, { recursive: true, force: true });
-    } else {
-      moveDir(staging, root);
-    }
+    publish();
   } finally {
-    if (existsSync(staging)) rmSync(staging, { recursive: true, force: true });
+    cleanup();
   }
   return { root, files };
 }
@@ -1018,7 +1140,7 @@ function parseSkillFrontmatter(text) {
  *
  * @param {Array<{path: string, data: Buffer|null, isDirectory?: boolean, isSymlink?: boolean}>} entries
  *   paths relative to the archive/build container (each starting with the plugin root segment)
- * @param {{ skills: string[], validateManifest: (m: unknown) => string[], includes?: Record<string, Include[]>, mcp?: boolean, target?: string, name?: string, repo?: string, displayName?: string, expectedClaudeManifest?: Record<string, unknown> }} ctx
+ * @param {{ skills: string[], validateManifest: (m: unknown, openaiMcp?: boolean) => string[], includes?: Record<string, Include[]>, mcp?: boolean, target?: string, name?: string, repo?: string, displayName?: string, expectedClaudeManifest?: Record<string, unknown>, expectedFiles?: ReturnType<typeof collectPackageFiles> }} ctx
  *   `includes`: the declared includes per skill; each must be present in a
  *   shipped skill, and the skill must point at it, not at the repo path.
  *   `mcp`: the remote variant; exactly one root `mcp.json` naming our server is
@@ -1029,18 +1151,19 @@ function parseSkillFrontmatter(text) {
  *   `repo`: exactly the marketplace.json this exporter writes is required; without
  *   it any marketplace.json is a violation. `displayName`: the expected shown name.
  *   `expectedClaudeManifest`: the canonical Claude manifest from the exporter.
+ *   `expectedFiles`: optionally compare the validated payload to this export.
  *   `target: 'agent-plugin'`: the vendor-neutral package; implies `mcp`, requires the
  *   root mcp_config.json as well, and refuses any manifest `extensions` and the icon.
  * @returns {Array<{code: string, path: string, message: string}>}
  */
-export function validateEntries(entries, { skills, validateManifest, includes = {}, mcp: mcpOpt = false, target = 'openai', name = PLUGIN_NAME, repo, displayName, expectedClaudeManifest }) {
+export function validateEntries(entries, { skills, validateManifest, includes = {}, mcp: mcpOpt = false, target = 'openai', name = PLUGIN_NAME, repo, displayName, expectedClaudeManifest, expectedFiles }) {
   const claude = target === 'claude';
   const neutral = target === 'agent-plugin';
   const mcp = mcpOpt || neutral;
   const pluginName = name; // the loop over skills below shadows `name`
   const manifestPath = manifestPathOf(target);
   const mcpPath = claude ? CLAUDE_MCP_PATH : 'mcp.json';
-  const mcpText = claude ? CLAUDE_MCP_TEXT : MCP_CONFIG_TEXT;
+  const mcpText = claude ? CLAUDE_MCP_TEXT : neutral ? MCP_CONFIG_TEXT : OPENAI_MCP_CONFIG_TEXT;
   /** @type {Array<{code: string, path: string, message: string}>} */
   const v = [];
   const add = (code, path, message) => v.push({ code, path, message });
@@ -1173,11 +1296,19 @@ export function validateEntries(entries, { skills, validateManifest, includes = 
         const ref = manifest.icon;
         if (typeof ref !== 'string' || !files.has(ref.replace(/^\.\//, ''))) add('icon-missing', `${root}/${manifestPath}`, `"icon" names ${JSON.stringify(ref)}, a file the package does not carry`);
       } else {
-        for (const msg of validateManifest(manifest)) add('manifest-schema', `${root}/plugin.json`, msg);
+        for (const msg of validateManifest(manifest, target === 'openai' && mcp)) add('manifest-schema', `${root}/plugin.json`, msg);
       }
       if (neutral && Object.hasOwn(manifest, 'extensions')) {
         const namespaces = manifest.extensions && typeof manifest.extensions === 'object' ? Object.keys(manifest.extensions).join(', ') : '';
         add('vendor-extension-present', `${root}/plugin.json`, `the vendor-neutral package carries no "extensions" (found: ${namespaces || 'empty'})`);
+      }
+      // The generic schema checks the type of each member. Kiro also uses
+      // the strings to trigger activation. Reject empty entries and empty lists.
+      if (neutral && skills.length > 0 && (
+        !manifest.keywords?.length ||
+        (Array.isArray(manifest.keywords) && manifest.keywords.some((k) => typeof k === 'string' && !k.trim()))
+      )) {
+        add('keywords-missing', `${root}/plugin.json`, 'Kiro Powers need a non-empty list of non-blank activation keywords');
       }
       const listing = claude || neutral ? undefined : manifest.extensions?.['com.openai']?.interface;
       if (listing && typeof listing === 'object') {
@@ -1209,6 +1340,9 @@ export function validateEntries(entries, { skills, validateManifest, includes = 
 
   if (claude) {
     // The directory scan's rules (checklist § README and license, § Files in the plugin folder).
+    for (const path of nonPortablePluginPaths(entries.map((e) => e.path))) {
+      add('bad-entry-name', path, 'Claude plugin paths must be portable and use consistent capitalization');
+    }
     const readme = files.get('README.md');
     const words = readme ? readme.toString('utf8').replace(/^(```|~~~)[\s\S]*?^\1/gm, '').split(/\s+/).filter((w) => /\w/.test(w)).length : 0;
     if (words < MIN_README_WORDS) add('readme-missing', `${root ?? '.'}/README.md`, `README has ${words} words outside code blocks (min ${MIN_README_WORDS})`);
@@ -1217,9 +1351,11 @@ export function validateEntries(entries, { skills, validateManifest, includes = 
       // Byte-for-byte: any other text could send a user to a foreign marketplace, server or command.
       add('readme-unexpected', `${root ?? '.'}/README.md`, 'README differs from the one this exporter writes for these skills, names and repository');
     }
-    if (files.size > MAX_FILES) add('too-many-files', root ?? '.', `${files.size} files (max ${MAX_FILES})`);
+    if (files.size > FILE_LIMIT) add('too-many-files', root ?? '.', `${files.size} files (max ${FILE_LIMIT})`);
     for (const [rel, buf] of files) {
-      if (rel !== ICON_PATH && buf.length > MAX_TEXT_BYTES) add('file-too-large', `${root}/${rel}`, `${buf.length} bytes (max ${MAX_TEXT_BYTES})`);
+      const limit = rel === ICON_PATH ? FILE_BYTE_LIMIT : TEXT_BYTE_LIMIT;
+      if (buf.length >= limit) add('file-too-large', `${root}/${rel}`, `${buf.length} bytes (must be under ${limit})`);
+      if (!isUtf8(buf) || buf.includes(0)) add('not-text', `${root}/${rel}`, 'this edition requires UTF-8 text without NUL bytes');
       const hit = CREDENTIAL_ENV.exec(buf.toString('utf8'));
       if (hit) add('credential-env', `${root}/${rel}`, `reads "${hit[0]}" from the environment; ask for it through userConfig instead`);
     }
@@ -1234,6 +1370,10 @@ export function validateEntries(entries, { skills, validateManifest, includes = 
     if (!buf) {
       add('skill-md-missing', skillPath, 'SKILL.md missing');
       continue;
+    }
+    if (!claude && buf.length > MAX_CODEX_PROMPT_BYTES) {
+      add('skill-prompt-too-large', skillPath,
+        `Codex can truncate this skill (${buf.length} bytes including frontmatter, max ${MAX_CODEX_PROMPT_BYTES}). Shorten SKILL.md or move examples into a local reference.`);
     }
     const text = buf.toString('utf8');
     const fm = parseSkillFrontmatter(text);
@@ -1270,20 +1410,39 @@ export function validateEntries(entries, { skills, validateManifest, includes = 
       }
     }
   }
+  if (expectedFiles && v.length === 0) {
+    const expected = new Map(expectedFiles.map((f) => [f.path, f.data]));
+    if (root !== pluginName) add('source-mismatch', root, 'plugin root differs from the source export');
+    for (const path of new Set([...files.keys(), ...expected.keys()])) {
+      if (!isDeepStrictEqual(files.get(path), expected.get(path))) {
+        add('source-mismatch', `${root}/${path}`, 'file missing, unexpected or different from the source export');
+      }
+    }
+  }
   return v;
 }
 
 /**
- * Compile the vendored Agent Plugins 1.0.0 schema.
+ * The target selects the schema, never an untrusted input manifest. The only
+ * accepted OpenAI mcp.json is byte-identical to the schema-checked value below.
  *
- * @returns {Promise<(m: unknown) => string[]>} error messages, empty when valid
+ * @returns {Promise<(m: unknown, openaiMcp?: boolean) => string[]>} error messages, empty when valid
  */
 export async function loadManifestValidator() {
   const ajv = await getAjv2020({ allErrors: true, strict: false });
-  const validate = ajv.compile(JSON.parse(readFileSync(SCHEMA_PATH, 'utf8')));
-  return (m) => (validate(m) ? [] : (validate.errors ?? []).map(
-          (e) => `${e.instancePath || '/'} ${e.message}${e.params?.additionalProperty ? `: "${e.params.additionalProperty}"` : ''}`,
-        ));
+  const standard = ajv.compile(JSON.parse(readFileSync(SCHEMA_PATH, 'utf8')));
+  const compileRemote = () => {
+    const schema = JSON.parse(readFileSync(join(HERE, 'mcp-1.1.0.schema.json'), 'utf8'));
+    if (!ajv.validate(schema, OPENAI_MCP_CONFIG)) throw new Error(`OpenAI mcp.json violates Agent Plugins 1.1.0: ${ajv.errorsText()}`);
+    return ajv.compile(JSON.parse(readFileSync(join(HERE, 'plugin-1.1.0.schema.json'), 'utf8')));
+  };
+  let remote;
+  return (m, openaiMcp = false) => {
+    const validate = openaiMcp ? (remote ??= compileRemote()) : standard;
+    return validate(m) ? [] : (validate.errors ?? []).map(
+      (e) => `${e.instancePath || '/'} ${e.message}${e.params?.additionalProperty ? `: "${e.params.additionalProperty}"` : ''}`,
+    );
+  };
 }
 
 /**
@@ -1323,26 +1482,26 @@ export function readPackageDir(dir) {
  * Validate a build directory or a `.zip` file.
  *
  * @param {string} pkgPath
- * @param {{ skills?: string[], includes?: Record<string, Include[]>, mcp?: boolean, target?: string, name?: string, repo?: string, displayName?: string }} [opts]
+ * @param {{ skills?: string[], includes?: Record<string, Include[]>, mcp?: boolean, target?: string, name?: string, repo?: string, displayName?: string, expectedFiles?: ReturnType<typeof collectPackageFiles> }} [opts]
  * @returns {Promise<Array<{code: string, path: string, message: string}>>}
  */
-export async function validatePackage(pkgPath, { skills = selectSkills(), includes = selectIncludes(), mcp = false, target = 'openai', name = PLUGIN_NAME, repo, displayName } = {}) {
+export async function validatePackage(pkgPath, { skills = selectSkills(), includes = selectIncludes(), mcp = false, target = 'openai', name = PLUGIN_NAME, repo, displayName, expectedFiles } = {}) {
   const validateManifest = await loadManifestValidator();
   const expectedClaudeManifest = target === 'claude' ? buildClaudeManifest({ name, repo, displayName }) : undefined;
-  const ctx = { skills, validateManifest, includes, mcp, target, name, repo, displayName, expectedClaudeManifest };
-  // Any regular file is read as an archive, whatever its extension's case.
-  if (!lstatSync(pkgPath).isDirectory()) {
+  const ctx = { skills, validateManifest, includes, mcp, target, name, repo, displayName, expectedClaudeManifest, expectedFiles };
+  try {
+    const stat = lstatSync(pkgPath);
+    if (stat.isDirectory()) return validateEntries(readPackageDir(pkgPath), ctx);
+    if (!stat.isFile()) throw new NonRegularFileError(pkgPath);
     if (!/\.zip$/i.test(pkgPath) && !hasZipMagic(pkgPath)) {
       return [{ code: 'zip-malformed', path: pkgPath, message: 'not a directory and not a zip archive' }];
     }
-    try {
-      return validateEntries(readZip(readFileSync(pkgPath)), ctx);
-    } catch (err) {
-      if (err instanceof ZipFormatError) return [{ code: 'zip-malformed', path: pkgPath, message: err.message }];
-      throw err;
-    }
+    return validateEntries(readZip(readFileSync(pkgPath)), ctx);
+  } catch (err) {
+    if (err instanceof NonRegularFileError) return [{ code: 'not-regular-file', path: err.path, message: err.message }];
+    if (err instanceof ZipFormatError) return [{ code: 'zip-malformed', path: pkgPath, message: err.message }];
+    throw err;
   }
-  return validateEntries(readPackageDir(pkgPath), ctx);
 }
 
 /** @returns {boolean} whether the file starts with a local-header or empty-archive signature */

@@ -40,9 +40,10 @@
  */
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { resolveInstructionFile } from './lib/common.mjs';
+import { resolveCliConfigPath } from './lib/common.mjs';
+import { detectPlatform, resolveConfigFile as platformConfigFile, resolveProjectParents } from './lib/platform.mjs';
 import { parseSessionConfig } from './lib/config.mjs';
 import { resolveAndRecordSessionShape } from './lib/session-shape.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -93,15 +94,8 @@ function fail(message, code) {
 }
 
 /**
- * Resolve the config file to read, anchored at `--repo-root`.
- *
- * The CLAUDE.md → AGENTS.md walk is `resolveInstructionFile()` in
- * `scripts/lib/common.mjs` — the SSOT for the instruction-file alias rule — and
- * is deliberately not re-implemented here. Only the `SO_CONFIG_FILE` override
- * that `scripts/parse-config.mjs` honours is layered on top, plus an explicit
- * `--config-file`, which wins outright. Anchoring at `repoRoot` rather than
- * walking up from cwd keeps a DIFFERENT repo's config out of this shape.
- *
+ * An explicit path wins. Otherwise share the override and instruction-file
+ * lookup with parse-config, anchored at --repo-root.
  * @param {string} repoRoot
  * @param {string|undefined} explicit
  * @returns {string|null}
@@ -113,12 +107,7 @@ function resolveRepoConfigPath(repoRoot, explicit) {
     return abs;
   }
 
-  if (process.env.SO_CONFIG_FILE) {
-    const override = join(repoRoot, process.env.SO_CONFIG_FILE);
-    if (existsSync(override)) return override;
-  }
-
-  return resolveInstructionFile(repoRoot)?.path ?? null;
+  return resolveCliConfigPath(repoRoot, platformConfigFile(detectPlatform(repoRoot)));
 }
 
 /**
@@ -193,11 +182,13 @@ async function main() {
     process.exit(0);
   }
 
-  const repoRootArg = typeof values['repo-root'] === 'string' ? values['repo-root'].trim() : '';
-  if (repoRootArg === '') {
+  const repoRootArg = typeof values['repo-root'] === 'string' ? values['repo-root'] : '';
+  if (repoRootArg.trim() === '') {
     fail(`--repo-root is required (never defaulted from SO_PROJECT_DIR)\n\n${USAGE}`, EXIT_INPUT);
   }
-  const repoRoot = resolve(repoRootArg);
+  let repoRoot;
+  try { repoRoot = resolve(resolveProjectParents(repoRootArg)); }
+  catch { fail('Cannot resolve --repo-root.', EXIT_INPUT); }
   if (!existsSync(repoRoot) || !statSync(repoRoot).isDirectory()) {
     // A typo'd root would otherwise be CREATED by the emitter's mkdir, leaving
     // an orphan `.orchestrator/metrics/` tree that answers no question.

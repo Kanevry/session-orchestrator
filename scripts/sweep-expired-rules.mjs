@@ -189,11 +189,14 @@ async function main(argv) {
 
   if (args.json) process.stdout.write(`${JSON.stringify(summary)}\n`);
   else {
+    const expiryLabel = args.horizonDays > 0
+      ? `selected (${args.horizonDays}-day horizon)`
+      : 'expired entr(ies)';
     process.stdout.write(
       `sweep-expired-rules: ${args.dryRun ? 'dry-run' : 'applied'} — ` +
         `${summary.files_scanned} generated rule file(s), ${summary.rewrites} rewrite(s) ` +
         `(${summary.header_raises} header-raise(s)), ` +
-        `${summary.deletes} delete(s), ${summary.expired_entries} expired entr(ies), ` +
+        `${summary.deletes} delete(s), ${summary.expired_entries} ${expiryLabel}, ` +
         `${summary.unresolved_pairs} unresolved pair(s), ${summary.skipped.length} skipped, ` +
         `${summary.malformed_lines} malformed learnings line(s), ` +
         `${summary.archive_malformed_lines} malformed archive line(s)\n`,
@@ -201,6 +204,11 @@ async function main(argv) {
     for (const s of plan.skipped) process.stdout.write(`  skipped ${s.file}: ${s.reason}\n`);
     for (const p of plan.plans) {
       if (p.advisory) process.stdout.write(`  advisory ${p.file}: ${p.advisory}\n`);
+      if (p.action === 'rewrite' && p.newExpiresAt === null && p.unresolvedPairIds.length > 0) {
+        process.stdout.write(
+          `  advisory ${p.file}: remaining prose has no resolved expiry. The rewrite leaves expires-at unchanged.\n`,
+        );
+      }
       // #2023: the sweep never rewrites `description:`, so name what it dropped.
       const r = p.descriptionReview;
       if (r) {

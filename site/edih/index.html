@@ -41,7 +41,7 @@
 <link rel="preload" as="font" type="font/woff2" href="/fonts/space-grotesk-latin.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/source-sans-3-var.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/fonts/ibm-plex-mono-400.woff2" crossorigin>
-<link rel="stylesheet" href="/assets/site.css?v=20261214">
+<link rel="stylesheet" href="/assets/site.css?v=20261220-3">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -70,9 +70,9 @@
       <h2 id="install-h">From installation to handover</h2>
       <p>An EDIH adviser and a developer can try this together. Bring Node.js 24 or later, a Git repository with working checks, and a small change the team can review that afternoon.</p>
       <ol>
-        <li>Install Session Orchestrator inside Claude Code with <code>/plugin marketplace add Kanevry/session-orchestrator</code> and then <code>/plugin install session-orchestrator@kanevry</code>. For Codex CLI, Cursor or Pi, follow the <a href="https://github.com/Kanevry/session-orchestrator/blob/main/docs/install.md">installation guide</a> for your coding agent.</li>
-        <li>Open the project in the coding agent and run <code>/bootstrap</code> to set up Session Config. Set <code>test-command</code>, <code>typecheck-command</code> and <code>lint-command</code> to the project’s own commands. In an npm project these might be <code>npm test</code>, <code>npm run typecheck</code> and <code>npm run lint</code>.</li>
-        <li>Start with <code>/session feature</code> and review and agree on the plan. Run <code>/go</code> for the first round and review the check results. Run <code>/close</code> and read the handover together. The <a href="/guide">user guide</a> explains how to invoke the workflow in each coding agent.</li>
+        <li>In Claude Code, run <code>/plugin marketplace add Kanevry/<wbr>session-orchestrator</code>, then <code>/plugin install session-orchestrator<wbr>@kanevry</code>. For Codex CLI, Cursor or Pi, follow the <a href="https://github.com/Kanevry/session-orchestrator/blob/main/docs/install.md">installation guide</a> for your coding agent.</li>
+        <li>Open the project in a new Claude Code session. Run <code>/session-orchestrator:<wbr>bootstrap</code> to set up Session Config. Set <code>test-command</code>, <code>typecheck-command</code> and <code>lint-command</code> to the project’s own commands. In an npm project these might be <code>npm test</code>, <code>npm run typecheck</code> and <code>npm run lint</code>.</li>
+        <li>Start with <code>/session-orchestrator:<wbr>session feature</code> and agree on the plan. Run <code>/session-orchestrator:<wbr>go</code> for the first round and review the check results. Run <code>/session-orchestrator:<wbr>close</code> and read the handover together. The <a href="/guide">user guide</a> explains how to invoke the workflow in each coding agent.</li>
       </ol>
     </div>
   </section>
@@ -93,7 +93,7 @@
     </div>
   </section>
 </main>
-<footer class="foot"><div class="wrap"><div class="footer-main"><a class="brand" href="/">session-orchestrator</a></div><div class="footer-links"><nav aria-label="More links"><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a><a href="https://www.npmjs.com/package/session-orchestrator">npm</a><a href="/guide">Guide</a><a href="/impressum">Imprint</a><a href="/datenschutz">Privacy</a><a href="/trust">Trust</a><a href="/terms">Terms</a></nav></div></div></footer>
+<footer class="foot"><div class="wrap"><div class="footer-main"><a class="brand" href="/"><span>session-<wbr>orchestrator</span></a></div><div class="footer-links"><nav aria-label="More links"><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a><a href="https://www.npmjs.com/package/session-orchestrator">npm</a><a href="/guide">Guide</a><a href="/impressum">Imprint</a><a href="/datenschutz">Privacy</a><a href="/trust">Trust</a><a href="/terms">Terms</a></nav></div></div></footer>
 <script src="/_vercel/insights/script.js" defer></script>
 <script src="/assets/ui.js?v=20261118" defer></script>
 </body>

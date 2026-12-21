@@ -76,6 +76,10 @@ Cursor has no Skill tool. Commands tell the agent to **Read** `skills/<name>/SKI
 | Model | Claude via API | Model selected in Cursor settings |
 | Plan mode | EnterPlanMode tool | Instruction-based |
 
+### Startup context
+
+The [Cursor startup hook](https://cursor.com/docs/agent/hooks) can receive `additional_context`. The bridge forwards only the model-facing text from a successful start hook. The operator banner and block reasons stay out of the model's startup context. The bridge tests cover its output. Delivery still depends on the client invoking the hook.
+
 ## Limitations
 
 1. **No parallel agents** — All wave tasks execute sequentially. Sessions take longer than in Claude Code.
@@ -100,3 +104,4 @@ Switch freely between Claude Code, Codex, and Cursor on the same project — all
 - **No import-probe warning after an edit**: Cursor wires the probe through `postToolUse` and `afterFileEdit`; it still needs an eligible file and ESLint with the project's `no-undef` rule enabled for C1. The bridge returns the warning as `additional_context`; whether Cursor displays that field on a non-blocking event is not measured (`scripts/lib/cursor-hook-bridge.mjs`). See [import-probe coverage and ESLint troubleshooting](USER-GUIDE.md#import-probe-warnings-and-missing-eslint).
 - **`'node' not found` in hook PATH**: See README troubleshooting. `hooks/run-node.sh` resolves Homebrew/nvm Node.
 - **State files not created**: Check `.cursor/` is writable
+- **Installer exits 1 naming `.cursor/rules/000-session-orchestrator.mdc` or a linked directory**: The installer stops before writing if `.cursor`, `.cursor/rules`, `.cursor/commands` or `.cursor/skills` is a symlink (`expected a local directory at ... (no symlinks)`), or if `.cursor/rules/000-session-orchestrator.mdc` is a copy, dangles or points to another checkout (for example, an old link to a moved checkout). Remove the named file or symlink and run `node scripts/cursor-install.mjs .` again.

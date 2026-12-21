@@ -24,10 +24,11 @@ less testing. It runs, but there is no native acceptance path before each releas
 bugs reported against it get fixed. The dated measurements below are evidence of
 what worked on the machines named, not a guarantee.
 
-Claude Code on native Windows has been measured with Node.js 24 and Git for Windows
-(which Claude Code itself requires). Git for Windows supplies `sh` for the hook
-wrappers; the MCP server starts directly with Node and needs neither Bash, jq
-nor `scripts/windows-setup.mjs`. <!-- sources: .claude-plugin/plugin.json:15-17; hooks/hooks.json:14; hooks/run-node.sh:1-29 -->
+On native Windows, install [Git for Windows](https://gitforwindows.org/) for
+the plugin's `sh` hook wrappers. [Claude Code](https://code.claude.com/docs/en/setup)
+can use PowerShell without Git Bash. These wrappers still need `sh`. Claude Code
+starts the plugin's local MCP server directly with Node, without Bash, jq or
+`scripts/windows-setup.mjs`. <!-- sources: .claude-plugin/plugin.json:15-17; hooks/hooks.json:14; hooks/run-node.sh:1-29 -->
 
 Measured on 2026-10-14 with Windows 11 (10.0.26200), Node 24.14.0, Windows
 PowerShell 5.1, Git for Windows 2.55 and Claude Code 2.1.296:
@@ -78,12 +79,12 @@ Cursor / Pi on native Windows. WSL counts as Linux.
 | **Node.js** | Required, **>=24.0.0**. Check `node --version`. | Run the ES-module scripts and Node hooks. <!-- sources: package.json:25-27,64-78; hooks/run-node.sh:22-29 --> |
 | **Git and a git repository** | Required. | Read session-start repository state or use git-based workflow operations. <!-- sources: hooks/on-session-start.mjs:605-612; scripts/lib/quality-gate.mjs:403-468 --> |
 | **A coding agent** | Required: Claude Code, Codex CLI, Cursor IDE or Pi; use the matching setup guide below. | Load commands, skills and platform integration. <!-- sources: package.json:4,112-121; .claude-plugin/plugin.json:5; scripts/codex-install.mjs:1-18; scripts/cursor-install.mjs:3-9; scripts/pi-install.mjs:1-18 --> |
-| **Codex CLI version** | Feature requirement for the Codex route: **0.160 or later**, as documented in its setup guide. | Use the documented marketplace installation route. <!-- source: docs/codex-setup.md:7,37-56 --> |
+| **Codex CLI version** | Feature requirement for the Codex route: **0.160 or later**, **0.177.1 or later with a ChatGPT account**, as documented in its setup guide. | Use the documented marketplace installation route. <!-- source: docs/codex-setup.md:7-8,37-56 --> |
 | **Claude Code plugin support** | Required for the Claude Code route; **no minimum version is declared** in `package.json` or `.claude-plugin/plugin.json`. | Use `/plugin` installation and the Claude Code hooks. <!-- sources: package.json:25-27; .claude-plugin/plugin.json:1-19; hooks/hooks.json:6-18 --> |
 | **POSIX sh** | Required for shell-wrapped hooks; Claude Code on Windows uses `sh` from Git for Windows. | Launch the configured hook wrappers, including scope and destructive-command guards. <!-- sources: hooks/hooks.json:14,49,69; hooks/run-node.sh:1-29 --> |
 | **npm** | Required for clone-based dependency setup and manual dependency repair; expose it on the harness PATH. | Install missing packages, run npm scripts or update a local clone. <!-- sources: package.json:64-78; scripts/self-update.mjs:200,299; mcp/servers.json:8 --> |
-| **Runtime Node packages** | Required, installed from `package.json`: `@babel/parser`, `ajv`, `js-yaml`, `mdast-util-to-string`, `remark`, `remark-parse`, `unified`, `yaml`, `zod`, `zx`. | Load scripts importing these parsers, validators and utilities. No separate global installation is needed. <!-- source: package.json:82-93 --> |
-| **Development Node packages** | Contributor requirement: `@commitlint/cli`, `@commitlint/config-conventional`, `@eslint/js`, `@vitest/coverage-v8`, `eslint`, `husky`, `lint-staged`, `prettier`, `vite`, `vitest`. | Run the corresponding lint, test, coverage, formatting and git-hook tooling from the checkout. Runtime-only installs can omit them. <!-- sources: package.json:64-78,94-105 --> |
+| **Runtime Node packages** | Required, installed from `package.json`: `@babel/parser`, `ajv`, `js-yaml`, `mdast-util-to-string`, `remark-parse`, `unified`, `yaml`, `zod`, `zx`. | Load scripts importing these parsers, validators and utilities. No separate global installation is needed. <!-- source: package.json:94-104 --> |
+| **Development Node packages** | Contributor requirement: `@commitlint/cli`, `@commitlint/config-conventional`, `@eslint/js`, `@vitest/coverage-v8`, `esbuild`, `eslint`, `husky`, `lint-staged`, `prettier`, `remark`, `vite`, `vitest`. | Run the build, lint, test, coverage, formatting and git-hook tools from the checkout. Runtime-only installs can omit them. <!-- sources: package.json:76-93,105-118 --> |
 | **pnpm** | Optional, for consumer projects whose quality commands use it; this plugin checkout is npm-canonical. | Run those consumer quality commands. It is not required to install this plugin. <!-- sources: scripts/check-package-manager.mjs:140-158,193-235; .claude/rules/development.md:36-37 --> |
 | **tsgo** | Optional, for a consumer project's TypeScript gate. Not declared as a dependency here. | Run a consumer gate configured to use `tsgo`; this repo's typecheck uses `node --check` instead, plus `tsc --noEmit` over the so-hud hook logic (`mods/so-hud/tsconfig.check.json`). That step uses the `typescript` package npm installs as a transitive dev peer; without it (no `npm ci`) `npm run typecheck` fails rather than skipping. <!-- sources: package.json:73,80-103; scripts/typecheck.mjs:10,30,48-74; package-lock.json:4305-4311 --> |
 
@@ -91,8 +92,8 @@ Cursor / Pi on native Windows. WSL counts as Linux.
 
 | Dependency | Status / scope | Without it, you cannot... |
 |---|---|---|
-| **Bash** | Feature requirement for the `mcp/servers.json` MCP server used by Codex CLI and Cursor. Claude Code starts its MCP server with Node. | Start the shell MCP server. The [native Node MCP setup](#native-windows-mcp-opt-in) avoids Bash for that server. <!-- sources: mcp/servers.json:4-8; .claude-plugin/plugin.json:15-17; scripts/windows-setup.mjs:7-29 --> |
-| **jq** | Plugin validation and the shell grounding helper use jq. | Run `validate-plugin.mjs` or use the shell grounding helper. <!-- sources: scripts/validate-plugin.mjs:32-37; scripts/compute-grounding-injection.sh:31-33 --> |
+| **Bash** | Required for the default launcher in `mcp/servers.json`. Claude Code starts its MCP server with Node. | Start the shell MCP server. The [native Node MCP setup](#native-windows-mcp-opt-in) avoids Bash for that server. <!-- sources: mcp/servers.json:4-8; .claude-plugin/plugin.json:15-17; scripts/windows-setup.mjs:7-29 --> |
+| **jq** | [Installation and affected skill steps](./USER-GUIDE.md#prerequisites) | Merge legacy learnings, use the shell grounding helper or tmux event and GitLab CI panes, or run snippets that invoke jq. <!-- sources: scripts/compute-grounding-injection.sh:31-33; scripts/migrate-legacy-learnings.sh:67-79; scripts/lib/tmux-layout/layouts.mjs:152; scripts/lib/tmux-layout/vcs-detector.mjs:133 --> |
 | **GitLab and authenticated glab** | Optional GitLab integration; only needed for repositories using GitLab. | Use GitLab API-backed issue and merge-request operations. GitLab is not needed for a GitHub repository. <!-- sources: scripts/lib/vault-backfill/glab.mjs:29,53; scripts/lib/autopilot/mr-draft.mjs:144 --> |
 | **GitHub and authenticated gh** | Optional GitHub integration; only needed for repositories using GitHub. | Use GitHub API-backed issue, pull-request and protection-audit operations. <!-- sources: scripts/lib/autopilot/mr-draft.mjs:167; scripts/github-protection-audit.mjs:248-279 --> |
 | **A Markdown notes vault (`vault-dir` / `SO_VAULT_DIR`)** | Optional: enable it in Session Config with `vault-integration.enabled: true` and `vault-integration.vault-dir`. `SO_VAULT_DIR`, a `vault-dirs:` entry in your host-local `owner.yaml` that matches the working directory, or `paths.vault-dir` there (in that order) overrides the committed path on one machine. | Run `/portfolio` (with `gitlab-portfolio` enabled it exits with an error), mirror session and learning records into the vault at `/close` and `/evolve`, keep the live-status board `01-projects/_active-sessions.md`, or get the untracked-vault-files note at `/close`. <!-- sources: scripts/lib/config/host-paths.mjs:38; scripts/lib/config.mjs:88-89,114-133; skills/portfolio/SKILL.md:34,39; scripts/lib/gitlab-portfolio/cli.mjs:193-199,211-216; skills/vault-mirror/SKILL.md:26-32,277-279; skills/session-start/SKILL.md:117-119; skills/session-start/references/phase-1-7-vault-status-board.md:7,42; skills/session-end/SKILL.md:321,323; skills/session-end/references/phase-3-documentation-updates.md:208; skills/session-end/references/phase-3-7e-vault-orphans.md:11 --> |
@@ -110,27 +111,83 @@ Cursor / Pi on native Windows. WSL counts as Linux.
 The Node and shell binaries must be visible to the agent process, not just your
 interactive terminal. Hook shells do not read your shell startup files; use
 `SO_NODE_BIN=/absolute/path/to/node` if Node cannot be resolved on the inherited
-PATH. <!-- source: hooks/run-node.sh:5-18,22-29 -->
+PATH. On native Windows, [Codex hooks](./codex-setup.md) use `commandWindows`
+through `cmd.exe` and require `node` on PATH. <!-- sources: hooks/run-node.sh:5-18,22-29; hooks/codex-win.cjs -->
+
+### Bun as the hook runtime (opt-in) <!-- Bun als Hook-Laufzeit -->
+
+Claude Code runs several hooks per tool call, and most of a hook's time is the
+start of its runtime. Bun starts faster than Node. To run the hooks on it,
+export an absolute path before you start Claude Code:
+
+```sh
+export SO_NODE_BIN="$HOME/.bun/bin/bun"
+```
+
+- Use Bun 1.5.0 or newer. Older versions are not supported: files of the project
+  may switch the guards off, and the warning at session start may not appear.
+- The launcher sets `BUN_OPTIONS` for every hook. Under any file name, Bun then
+  starts without `.env` loading, without `bunfig.toml` and without automatic
+  package installs, so hooks read the same configuration as under Node. Your own
+  `BUN_OPTIONS` still reaches the project commands that a hook starts
+  (typecheck after an edit, Stop gate).
+- Unset the variable and start a new session to go back to Node.
+
+**What is checked.** `npm run test:hook-runtime -- --a node --b bun` in a source
+checkout runs every tool-call, subagent, batch and directory-change hook with
+the same inputs on both runtimes. It compares stdout, stderr, the exit status
+with the decision, the event lines and the state files. SessionStart, SessionEnd
+and Stop hooks are listed as not covered. The check reads the Claude Code hook
+manifest; the manifests of the other harnesses are not measured with Bun.
+One known difference: when a guard exits before it has read its whole input,
+the warning of the Codex `apply_patch` adapter names "(EPIPE)" under Node but
+not under Bun, because Bun reports no broken pipe. The decision is the same.
+
+**What is not supported.** Do not bundle the hooks or compile them to a single
+executable (`bun build`, `bun compile`). The guards find their rule files
+relative to their own location and lose them in a bundle. The MCP server starts
+with the Node on your PATH and ignores `SO_NODE_BIN` in Claude Code. Native
+Windows is not measured.
+<!-- sources: hooks/run-node.sh; hooks/on-session-start.mjs (BUN_MIN_VERSION); scripts/hook-runtime-diff.mjs; hooks/codex-apply-patch-guard.mjs (EPIPE warning); .claude-plugin/plugin.json:15-17 -->
 
 ## Install
 
 ### Native Windows MCP (opt-in)
 
-Claude Code does not need this setup: its manifest starts the MCP server with
-Node directly. This opt-in is only for harnesses that read `mcp/servers.json` (Codex
-CLI and Cursor); their native Windows operation has not yet been measured.
+Use this only for clients that load the installed plugin's `mcp/servers.json`.
+Claude Code launches Node directly. The Cursor project installer alone does
+not create this plugin cache. Native Windows end-to-end operation for Codex
+CLI and Cursor remains unverified.
 <!-- sources: .claude-plugin/plugin.json:15-17; mcp/servers.json:4-8; scripts/windows-setup.mjs:7-29 -->
 
-For an installed plugin in `plugins/cache`, run from the updated checkout in
-PowerShell: <!-- sources: scripts/windows-setup.mjs:9-18,37-40 -->
+On Codex, run `codex plugin list --json` and find the enabled
+`session-orchestrator` entry. Use its exact `marketplaceName` and `version`
+under `$env:CODEX_HOME` (default `$HOME\.codex`). Replace the example path
+below. Run these commands from the updated checkout in Windows PowerShell
+5.1 or PowerShell 7. <!-- sources: scripts/runtime-readiness.mjs:145-178; scripts/windows-setup.mjs:9-27 -->
+
+The Node helpers that invoke a CLI, including `runtime-readiness.mjs --codex`
+and `--claude`, look for native executables such as `codex.exe` or `claude.exe` on a trusted PATH
+outside the project. A `.cmd` shim alone can work in a terminal and still fail
+these checks. Use `--root` with the verified installation path to check the
+files directly. Only check trusted installations, as the probe imports plugin
+code. <!-- sources: scripts/lib/native-command.mjs:16-54; scripts/runtime-readiness.mjs:208-247 -->
 
 ```powershell
-node scripts/windows-setup.mjs "C:\path\to\installed\session-orchestrator"
+$plugin = 'C:\Users\YOU\.codex\plugins\cache\kanevry\session-orchestrator\VERSION'
+node scripts/runtime-readiness.mjs --root "$plugin" --json
+if ($LASTEXITCODE -eq 0) { node scripts/windows-setup.mjs "$plugin" }
 ```
 
 Run the setup script from the updated checkout, targeting the installed plugin
-inside `plugins/cache` (never a Git checkout). It changes only that installed
-plugin's MCP command to the current native Node executable and the absolute
+inside `plugins/cache`. A directory marketplace can copy its `.git` directory
+into the cache. In this case setup requires one enabled installation in
+`codex plugin list --json` matching the current profile, marketplace, plugin
+name and version. Git worktree files remain protected. On Windows the check
+needs a native Codex executable on PATH. A `codex.cmd` shim alone is insufficient.
+
+Setup changes only the installed plugin's MCP command to the current native
+Node executable and the absolute
 `scripts/mcp-server.mjs` path, preserving other servers and keeping the original
 configuration in `mcp/servers.json.before-windows-setup`. Restart the agent to load it.
 To roll back, inspect the backup first and restore its original contents to
@@ -141,12 +198,28 @@ accidentally selecting Windows' `bash.exe` WSL launcher. The native server has
 the same two read-only tools and needs neither Bash nor jq.
 <!-- sources: scripts/windows-setup.mjs:7-34; mcp/servers.json:4-8; scripts/mcp-server.mjs:111-154 -->
 
+If you pinned a standalone server in the active Codex profile's `config.toml`,
+check `codex mcp get session-orchestrator --json` after an update. Inspect
+`transport.args` for an old cache path. Back up the file before updating the
+path or removing that override to restore bundled discovery. Preserve custom
+environment settings and keep the project's working directory.
+For Codex, recheck `node scripts/runtime-readiness.mjs --codex` and review
+hook approvals after changing the installed files.
+
+### Claude Code marketplace installation and other platforms
+
+In Claude Code, add the Kanevry marketplace before installation. Then start
+a new Claude Code session or run `/reload-plugins` to load the plugin.
+
 Windows package staging launches npm through its JavaScript entrypoint, so Node
 and npm must be installed together or npm must be on an absolute PATH.
+In Windows PowerShell 5.1, run the clone commands below one at a time and
+stop on any error. [PowerShell 7](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_pipeline_chain_operators)
+and Git Bash support the `&&` chains as written.
 
 | Platform | Install |
 |---|---|
-| **Claude Code** | `/plugin marketplace add Kanevry/session-orchestrator` then `/plugin install session-orchestrator@kanevry` (run both inside Claude Code). |
+| **Claude Code** | `/plugin marketplace add Kanevry/session-orchestrator` then `/plugin install session-orchestrator@kanevry` (run both inside Claude Code). [Start your first session](#first-session-in-claude-code). |
 | **Codex CLI** | `git clone https://github.com/Kanevry/session-orchestrator.git ~/Projects/session-orchestrator && cd ~/Projects/session-orchestrator && npm install && node scripts/codex-install.mjs` |
 | **Cursor IDE** | `git clone https://github.com/Kanevry/session-orchestrator.git ~/Projects/session-orchestrator && cd ~/Projects/session-orchestrator && npm install && node scripts/cursor-install.mjs /path/to/your/project` |
 | **Pi** | `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`, then `pi install npm:session-orchestrator` ; dev fallback: `git clone https://github.com/Kanevry/session-orchestrator.git ~/Projects/session-orchestrator && cd ~/Projects/session-orchestrator && npm install && node scripts/pi-install.mjs /path/to/your/project --settings-only` |
@@ -154,6 +227,78 @@ and npm must be installed together or npm must be on an absolute PATH.
 Open the run for your version and look for **Verify public npm install** to see the clean Node.js 24 install and Bash guard result. [Public check runs](https://github.com/Kanevry/session-orchestrator/actions/workflows/publish.yml)
 
 Select your version on npm to view its source commit and build workflow under Provenance when available. [npm package](https://www.npmjs.com/package/session-orchestrator)
+
+### Claude Lite, standalone Codex or the full plugin?
+
+Claude Lite and standalone Codex include `debug`, `deepen`, `eli5` and `grill`.
+The Claude Lite plugin ships without hooks. The full plugin for Claude Code
+adds subagents for parallel work and local hooks such as `SessionStart`
+and `PreToolUse`.
+In Claude Code, use the `debug` command from your Claude Lite README.
+For a plugin named `session-orchestrator-lite`, run `/session-orchestrator-lite:debug`.
+In Codex, pick the skill from the intended plugin. The skills-only export
+omits the docs server. To run `session`, `go` or `close`,
+[install the full plugin](#claude-code-marketplace-installation-and-other-platforms).
+
+### Which MCP tools does the OpenAI directory include for ChatGPT and Codex?
+
+[Connect in ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_6b03edd3823c8191b9801ee570cb327b).
+Try “Explain this plan with `eli5`.”
+
+The ChatGPT package and local Codex build (`--target agent-plugin`)
+include four skills (`debug`, `deepen`, `eli5` and `grill`). Five read-only tools
+on the public docs server search and read docs, check the configuration, list
+skills and show release notes.
+The skills-only build (`--target openai` without `--with-mcp`) omits the docs server.
+Connect directly to `https://mcp.session-orchestrator.com/mcp` for the
+five read-only tools. The plugin supplies the skills. The separate local
+MCP server uses stdio and provides `session_config` and `session_metrics`
+for the current project.
+These packages cannot run `session`, `go` or `close`.
+[Set up the full plugin](https://session-orchestrator.com/#install).
+
+Was kann unser ChatGPT-Plugin? Es bietet vier Skills und fünf Tools.
+Nach der Installation ist es über MCP mit unserem Doku-Server verbunden.
+Wer den Doku-Server direkt einbindet, erhält nur die fünf Werkzeuge.
+Die vier Skills liefert das Plugin.
+[Eine Session lokal starten (nur in der vollständigen Ausgabe)](https://session-orchestrator.com/de#install).
+
+### Check a project from your agent
+
+Im geöffneten Git-Projekt liest `session_config` die Projektkonfiguration
+und `session_metrics` die Messwerte deiner Sitzungen. Beide MCP-Werkzeuge
+laufen lokal. Der öffentliche MCP-Server kann deine Dateien nicht selbst öffnen.
+
+In the intended Git project, ask your agent to list the local
+`session-orchestrator` MCP tools. The plugin offers two read-only tools.
+When using both editions in Claude Code, choose a Lite build with a different
+plugin name. Look for `session_config` under the full plugin and `list_skills`
+under Lite. If the [hosted documentation server](https://session-orchestrator.com/mcp)
+already provides `list_skills`, skip manual setup. Use a name such as `so-docs`
+when adding it separately.
+
+- `session_config` reads the project's Session Config. Its text can include private settings.
+- For a history table check that `session_metrics` lists `trends` under `view`.
+  Request `{"view":"trends"}` for the six display columns in Markdown. The
+  tool takes the last five measured sessions in append order and shows the
+  newest completion first, with UTC dates and unknown cells blank. Fewer
+  than two measurements produce a short notice.
+- For counts and token coverage use `{"view":"summary"}` if advertised.
+  Older versions can ignore unknown arguments and return full records.
+  Skip any call whose view is missing from the installed tool's input schema.
+- Use `{}` or `{"view":"full"}` only when you need the original JSONL and
+  token summary. The full response can include session IDs, branch names and
+  outcomes. The client can forward tool results to the model it uses.
+
+The summary returns up to five measured sessions in append order. The
+`sessions` rows include mode, status, UTC completion time, rounded elapsed
+minutes and counts for waves, agents, files, input and output tokens.
+`agentsWithTokens` counts agents with token observations. Zero coverage
+can indicate partial totals. Unknown measurements stay `null`.
+`excluded` counts unmeasured records after deduplication across the ledger.
+`state` distinguishes a missing ledger, no readable records (`empty`),
+only excluded records (`unmeasured`) and a `measured` window.
+The JSON text and the structured result contain the same object.
 
 ### Local marketplace for contributors
 
@@ -181,6 +326,22 @@ the affected source. Switch to a clean load worktree or the packed copy
 described below. Consult the owner before removing copies and rotate any
 affected values.
 
+### First session in Claude Code
+
+Start a new Claude Code session in your project or run `/reload-plugins`.
+Use the full [plugin command names](https://code.claude.com/docs/en/skills)
+in the Claude Code prompt. Send each command separately.
+
+1. In a new project, run `/session-orchestrator:bootstrap --fast --no-interview`.
+   Check the test, typecheck and lint commands in `CLAUDE.md`.
+2. Run `/session-orchestrator:session feature` and describe the task.
+3. Review the proposed plan. Run `/session-orchestrator:go` only when you agree.
+4. When the work is done, run `/session-orchestrator:close` to verify and commit it.
+
+If `/session housekeeping` returns `Unknown command`, try
+`/session-orchestrator:session housekeeping`. If that also fails, check in
+`/plugin` that the full Session Orchestrator plugin is installed and enabled.
+
 ### Headless Claude Code (`claude -p`): two commands need the namespaced form
 
 `session` and `plan` are reserved terminal-only built-in names in non-interactive
@@ -194,8 +355,7 @@ claude -p "/session-orchestrator:session deep"
 claude -p "/session-orchestrator:plan feature"
 ```
 
-Every other command keeps its bare form (`/go`, `/close`, `/test`, …), and
-interactive sessions are unaffected.
+Use the same plugin prefix in [interactive Claude Code](#first-session-in-claude-code).
 
 When loading a checkout with `claude -p --plugin-dir <checkout>`, select a
 permission mode with `--permission-mode` for `/session-orchestrator:bootstrap`.
@@ -346,24 +506,149 @@ On Claude Code, `/plugin install so-hud@kanevry` adds a status line and gates
 that refuse secret-printing commands and ask before pushes to `main`, merges,
 releases, publishes and deploys ([so-hud](../mods/so-hud/README.md)).
 
+### DeepSeek Harness (local checkout)
+
+Install Node.js 24+, pnpm, and the DeepSeek Harness CLI (`@deepseek-ai/dsh`).
+From the Session Orchestrator checkout, run:
+
+```sh
+npm ci
+dsh plugin --profile web add .
+```
+
+Start or restart `dsh web` from your target project. In the same Harness
+conversation, run `/session feature <task>` for planning, review the plan,
+then use `/go` to approve execution and `/close` to verify and close the session.
+Each command queues the existing Session Orchestrator workflow for the active
+agent. The workflow uses the active model and the tools and approvals in your
+Harness profile. The checkout remains the source of the workflow files.
+
+The adapter covers command dispatch. Session Orchestrator's host-specific
+hooks and native session-ID integration are not installed in DeepSeek Harness. That includes the destructive-command guard and the file-scope guard.
+If ownership cannot be proven, `/close` uses the existing ownership check and
+confirmation flow.
+
 ## Platform support
+
+The full plugin supports local hooks in Claude Code. Cursor IDE uses slash
+commands and Pi uses prompt templates. Session Orchestrator runs wave tasks
+sequentially in Cursor IDE and Pi.
+
+In Claude Code unterstützt die Vollversion lokale Hooks und parallele
+Agenten. Bei Cursor und Pi führt Session Orchestrator die Aufgaben einer
+Welle nacheinander aus.
 
 | | Claude Code | Codex CLI | Cursor IDE | Pi |
 |---|---|---|---|---|
 | Commands | Native slash commands | Skills (`$session-orchestrator:<name>`) | Native slash commands | Prompt templates |
 | Parallel agents | Yes | Yes | One after another | One after another |
 | Destructive-command guard | Hook | Hook | Bridge for supported commands | Bridge for supported commands |
-| File-scope guard | Hook (blocks in `strict`) | Instructions only | Bridge (blocks in `strict`) | Bridge (blocks in `strict`) |
+| File-scope guard | Hook (blocks in `strict`) | `apply_patch` hook (blocks in `strict`) | Bridge (blocks in `strict`) | Bridge (blocks in `strict`) |
 | Quality gates | Full | Full | Full | Full |
 | Lead Inbox pane (add-on) | Yes (mod) | Sessions are led; the pane runs in Claude Code | Not documented | Not documented |
 
-All four share the same skills, commands and scripts; only the hooks differ,
-because each coding tool fires different events. Codex edits files through
-`apply_patch`, which the scope guard does not read
-([why](codex-setup.md#which-pretooluse-guards-run-on-codex--the-reason-corrected)).
+DeepSeek Harness is not in this table. Its adapter only dispatches commands: no destructive-command guard and no file-scope guard run there, so `/go` and `/close` rely on the model and on the approvals in your Harness profile.
+
+All four share skills, commands and scripts. Each reports different hook
+events. In Codex, approve the hooks in `/hooks`.
+The [patch adapter](codex-setup.md#which-pretooluse-guards-run-on-codex--the-reason-corrected)
+checks supported `apply_patch` edits against the active wave's file list.
+Outside that list, `strict` blocks the edit, `warn` reports it and `off` skips
+the scope check. Other ways of writing files can bypass this check.
 On Codex the agents use `gpt-6.3-astra`; change the `model` line in
 `.codex-plugin/agents/*.toml` if you have no access to it. Event-coverage
 limits: [Cursor](cursor-setup.md), [Pi](pi-setup.md).
+
+### GitHub Copilot CLI guard probe (opt-in)
+
+We tested [GitHub Copilot CLI 1.0.129](https://github.com/github/copilot-cli/releases/tag/v1.0.129)
+on macOS with a local model. This probe covers the CLI's native `preToolUse` event.
+VS Code, the cloud agent, and PowerShell remain unverified.
+
+From a trusted full installation with Node.js 24+ and `/bin/sh`, print the configuration.
+
+```sh
+node scripts/lib/copilot-hook-bridge.mjs --print-settings
+```
+
+Check both absolute paths. Save the JSON in a new `session-orchestrator.json` in one [hook directory](https://docs.github.com/en/copilot/reference/hooks-reference).
+
+- For your CLI profile, use `$COPILOT_HOME/hooks/` (default `~/.copilot/hooks/`).
+- For one repository, use `.github/hooks/` at its root. **Review the repository configuration before trusting the folder.** Prompt mode skips repository hooks in an untrusted folder. A warning about skipped hooks means the guard is inactive.
+
+Keep the paths local. Regenerate the file if the installation moves. Remove only your registration to disable the bridge.
+
+Start Copilot at the repository root. The bridge rejects a different tool working directory.
+`bash` uses the destructive-command guard. `create` and `edit` use the scope guard.
+`apply_patch` sends the full patch through the shared multi-file guard. Scope checks require
+an existing wave manifest, such as `.claude/wave-scope.json`.
+
+Inspect the tool result and the file effect even if Copilot exits successfully.
+**Copilot can run a tool after its hook times out.** The bridge stops its guard child after 15 seconds
+to return a denial before Copilot's 30-second timeout. The host can still time out first if startup stalls.
+
+### OpenCode V2 guard probe (opt-in)
+
+With [OpenCode CLI 2.6.4](https://github.com/anomalyco/opencode/releases/tag/v2.6.4)
+on macOS, start at the project root. Use Node 24+, `/bin/sh` and a trusted full plugin
+or npm installation that ships the bridge. Create the local
+[`.opencode/plugins/session-orchestrator.js`](https://opencode.ai/docs/plugins/)
+file and replace the example URL with the bridge's absolute file URL on the server.
+
+```js
+export { default } from "file:///absolute/path/to/session-orchestrator/scripts/lib/opencode-hook-bridge.mjs";
+```
+
+Start a fresh session. The plugin checks `shell` commands and applies the current file
+scope to `write`, `edit` and `patch`. It does not create the wave scope file. Check the
+tool result and file changes. A blocked tool can still yield CLI exit 0. Remove this
+registration and start a fresh session to disable it.
+
+### Qwen Code guard probe (opt-in)
+
+This experiment covers three tools on POSIX. From a trusted full plugin or npm package with
+Node.js 24+ and `/bin/sh`, print the configuration and check both absolute paths.
+
+```sh
+node scripts/lib/qwen-hook-bridge.mjs --print-settings
+```
+
+Append the entry to `hooks.PreToolUse`, preserving existing hooks. Choose one location.
+
+- For one project, use `.qwen/settings.json`. **Run `qwen` interactively in that folder first.**
+  Review and approve the exact hook. Qwen Code 0.30.6 skips unapproved project hooks
+  in non-interactive sessions, so commands can run unchecked.
+- For all projects in one profile, use `~/.qwen/settings.json`. Only add trusted commands here.
+
+Keep machine-specific paths local. Regenerate the entry if the install moves.
+Remove just that entry to disable it.
+
+Start at the project root. The Bash guard checks `run_shell_command` and refuses
+a different shell `directory`. The scope guard checks `edit` and `write_file`
+against an existing `.claude/wave-scope.json`. The bridge does not create a wave.
+On macOS we verified that [Qwen Code 0.30.6](https://github.com/QwenLM/qwen-code/blob/v0.30.6/docs/users/features/hooks.md#block-the-action-when-a-hook-fails)
+blocks a timed-out hook with the included `onFailure: "block"` setting.
+On 0.27.3, a host timeout can still let a tool run.
+
+### Cline CLI guard probe (opt-in)
+
+On macOS with Node 24+ and `/bin/sh`, print the hook from a trusted Session
+Orchestrator install. Review both absolute paths before using it.
+
+```sh
+node scripts/lib/cline-hook-bridge.mjs --print-hook
+```
+
+In one trusted project, save the output as `.cline/hooks/PreToolUse.sh`
+and run `chmod +x .cline/hooks/PreToolUse.sh`. Preserve existing hooks.
+Start Cline CLI at the project root. Keep the script local, regenerate it
+if the installation moves and remove just that script to disable it.
+
+The [bridge for Cline CLI 3.0.77](research/harness-integration-matrix-2026-12.md#cline-cli-pretooluse-probe)
+checks every command in `run_commands`, the `editor` path against an existing
+wave scope and native `apply_patch` input against the Codex patch guards.
+A denial cancels the run. Exit 2 alone does not block a tool. Use the printed
+wrapper and verify a local file effect. VS Code uses a different hook.
 
 ## Upgrade
 
@@ -381,8 +666,15 @@ JSON (measured 2026-10-02). Later releases dropped the `overrides` block. If
 versions), or `node <installPath>/scripts/runtime-readiness.mjs --repair` once
 your installed version ships it.
 
-**From a clone, one command does all of it:** `npm run update:local`
-(`scripts/self-update.mjs`) fast-forwards the clone, packs it with `npm pack`
+**From a trusted plugin clone on `main`**, run `npm --ignore-scripts run update:local`.
+Use this form even on the first update. The running updater was loaded before
+the pull and an older copy can inherit settings that enable install scripts.
+For an npm installation, update the package with npm instead. Run
+`npm run update:local -- --skip-pull` only from a clone or linked worktree
+already at the intended revision with its dependencies installed.
+
+The updater (`scripts/self-update.mjs`) fast-forwards the clone, installs
+dependencies with `npm ci --ignore-scripts` when needed, packs it with `npm pack`
 into `~/.cache/session-orchestrator/plugin-package/` (`$XDG_CACHE_HOME` if set),
 updates the Claude Code marketplace and plugin from that packed copy, installs
 missing runtime dependencies in the plugin directory, and re-runs the Codex
@@ -402,6 +694,17 @@ with `git pull` in your clone followed by the same install script you originally
 ran. Manage npm-installed Pi packages through Pi's package manager. For Codex,
 follow the [refresh instructions](codex-setup.md#refresh-and-explicit-cache-invalidation)
 for your marketplace source, then reload the skill picker or restart Codex.
+
+### Is my installed version the latest Session Orchestrator release?
+
+For npm installs, compare the version loaded by your client with the current
+version on [npm](https://www.npmjs.com/package/session-orchestrator). To see
+what changed, read the [changelog](https://github.com/Kanevry/session-orchestrator/blob/main/CHANGELOG.md)
+for that version.
+
+The documentation server can lag behind. Without a version, `get_release_notes`
+returns the latest release covered by this server. Check `version` and
+`corpus_built_at` in the [server status](https://mcp.session-orchestrator.com/healthz).
 
 ### How you learn that you are behind
 
@@ -470,18 +773,36 @@ What you get on top:
 - **Checks before a run and before a merge.** Busy repository, low disk or memory, a pipeline that is not green on this exact commit: the lead refuses. It also refuses when it cannot measure.
 - **A trail you can check.** Decisions and merges go into an append-only, hash-chained log.
 
-Install with `npm i -g lead-session-orchestrator`, then run `lso --help`.
-Each works on its own. Together they talk only through files, and a session
-never waits for the lead. Worth knowing before you try it: version 0.x, GitLab
-only for now, tested on macOS. Setup:
-[npm page](https://www.npmjs.com/package/lead-session-orchestrator) ·
-[session-orchestrator.com/lead](https://session-orchestrator.com/lead).
+### Start with the Inbox
 
-The Inbox pane is a Claude Code mod in the same npm package (early access, not
-sandboxed, Claude Code 2.1.296 or newer). Add it once from a shell, then type
-`/inbox` in a new Claude Code session:
+Use Node.js 24 or newer and Claude Code 2.1.296 or newer. The Inbox runs as a
+Claude Code mod (early access, without a sandbox). It works without GitLab,
+a signing key or a running lead.
 
 ```sh
-claude plugin marketplace add "$(npm root -g)/lead-session-orchestrator"
-claude plugin install owner-inbox@lead-session-orchestrator
+npm i -g lead-session-orchestrator
+lso setup
+lso doctor
 ```
+
+Setup registers the package marketplace and enables the Inbox for your user.
+To preview the changes, run `lso setup --dry-run` before `lso setup`. Once the
+required Inbox checks pass, open a new Claude Code tab and type `/inbox`.
+
+### Coordinate several sessions
+
+Optionally run `lso setup --lead-home ~/lead`. In `~/lead/CLAUDE.md`, fill in
+“Your fleet” with your projects and load limits. Start the lead tab from
+your terminal.
+
+```sh
+cd ~/lead && claude --plugin-dir "$(npm root -g)/lead-session-orchestrator/mods/lead"
+```
+
+Type `/lead` in that tab. New Session Orchestrator sessions check in while
+the lead is active. Sessions already open keep working independently.
+
+For GitLab coordination on one Mac, see the [configuration guide](https://unpkg.com/lead-session-orchestrator@0.6.0/docs/configuration.md)
+for Git, authenticated `glab` and signed authority files. Installing the Inbox
+grants no approval to push or merge. See the [walkthrough](https://session-orchestrator.com/lead#start)
+and the [published package](https://www.npmjs.com/package/lead-session-orchestrator).

@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 /** Data-only lookup for the configured local bootstrap baseline. */
-import path from 'node:path';
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { loadBaselineArchetypes } from './lib/baseline-archetypes.mjs';
@@ -19,7 +18,6 @@ export async function main(argv = process.argv.slice(2)) {
     }
     options[arg === '--repo' ? 'repoRoot' : 'archetype'] = argv[++index];
   }
-  if (options.repoRoot) options.repoRoot = path.resolve(options.repoRoot);
   const result = await loadBaselineArchetypes(options);
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   return result.status === 'error' ? 2 : 0;

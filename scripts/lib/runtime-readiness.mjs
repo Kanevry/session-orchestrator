@@ -35,7 +35,7 @@
  * @module scripts/lib/runtime-readiness
  */
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -157,8 +157,13 @@ export function findEnvFileCopies({ env = process.env, home } = {}) {
     }
   }
   const codex = inspect('CODEX_HOME', () => {
-    const raw = (env.CODEX_HOME ?? '').trim();
-    return path.isAbsolute(raw) ? raw : path.join(home ?? os.homedir(), '.codex');
+    const raw = env.CODEX_HOME ?? '';
+    // Keep a valid absolute profile literal, including trailing spaces. This
+    // warning also checks legacy padded settings. It never launches a plugin.
+    const profile = path.isAbsolute(raw) ? raw : raw.trim();
+    if (!path.isAbsolute(profile)) return path.join(home ?? os.homedir(), '.codex');
+    // Joining link/.. lexically can report files in the wrong profile.
+    return profile.split(path.sep).includes('..') ? realpathSync.native(profile) : profile;
   });
   for (const base of new Set([claude, codex])) {
     if (!base) continue;
@@ -245,19 +250,52 @@ export function checkRuntimeDeps(root) {
 }
 
 /**
+ * A directory marketplace can copy its .git directory too. Check the physical
+ * layout before consulting Codex. A path or marker alone cannot prove activation.
+ * @param {string} root
+ * @param {{env?: NodeJS.ProcessEnv, home?: string}} [options]
+ * @returns {string|null}
+ */
+export function codexGitCopyPath(root, { env = process.env, home = os.homedir() } = {}) {
+  // The list command receives the unmodified profile path. Never match a sibling.
+  const profile = env.CODEX_HOME || path.join(home, '.codex');
+  try {
+    if (!path.isAbsolute(profile) || !lstatSync(path.join(root, '.git'), { throwIfNoEntry: false })?.isDirectory()) return null;
+    const cache = path.join(realpathSync.native(profile), 'plugins', 'cache');
+    const dir = realpathSync.native(root);
+    const relative = path.relative(cache, dir);
+    const parts = relative.split(path.sep);
+    if (path.isAbsolute(relative) || parts.length !== 3 || parts[0] === '..' || parts[1] !== PLUGIN_NAME) return null;
+    const manifestFile = path.join(dir, '.codex-plugin', 'plugin.json');
+    const packageFile = path.join(dir, 'package.json');
+    if (realpathSync(manifestFile) !== manifestFile || realpathSync(packageFile) !== packageFile) return null;
+    const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+    const pkg = JSON.parse(readFileSync(packageFile, 'utf8'));
+    // The Codex build suffix belongs to the manifest only (plugin-contract.mjs).
+    const stamp = /^([^+]+)\+codex\.\d{14}$/.exec(parts[2]);
+    if (!stamp || pkg.name !== PLUGIN_NAME || pkg.version !== stamp[1]) return null;
+    if (manifest.name !== PLUGIN_NAME || manifest.version !== parts[2]) return null;
+    return dir;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The command that installs the runtime dependencies in `root`. `npm ci`
  * needs a lockfile (the npm-registry package ships none → `npm install`).
  * `--ignore-scripts` is mandatory (SEC-020): no lifecycle script runs.
  * `--omit=dev` only for a plugin install: in a git checkout (`.git` dir or
  * worktree file) `npm ci --omit=dev` would wipe vitest and eslint, so a
- * checkout gets the full install.
+ * checkout gets the full install. A verified active Codex cache is an install.
  * @param {string} root
+ * @param {boolean} [activeCodexCopy]
  * @returns {{ cwd: string, argv: string[] }}
  */
-export function repairCommand(root) {
+export function repairCommand(root, activeCodexCopy = false) {
   const cwd = path.resolve(root);
   const locked = existsSync(path.join(cwd, 'package-lock.json')) || existsSync(path.join(cwd, 'npm-shrinkwrap.json'));
-  const checkout = existsSync(path.join(cwd, '.git'));
+  const checkout = !activeCodexCopy && lstatSync(path.join(cwd, '.git'), { throwIfNoEntry: false });
   return { cwd, argv: ['npm', locked ? 'ci' : 'install', ...(checkout ? [] : ['--omit=dev']), '--ignore-scripts'] };
 }
 
@@ -272,15 +310,23 @@ export function formatRepairCommand(cmd) {
   return `cd ${shellQuote(cmd.cwd)} && ${cmd.argv.join(' ')}`;
 }
 
-function dependencyWarning(root) {
+/**
+ * @param {string} root
+ * @param {{env?: NodeJS.ProcessEnv, home?: string}} context
+ */
+function dependencyWarning(root, context) {
   try {
     const deps = checkRuntimeDeps(root);
     if (deps.missing.length === 0) return null;
     const names = deps.missing.slice(0, BANNER_NAME_LIMIT).join(', ')
       + (deps.missing.length > BANNER_NAME_LIMIT ? ', …' : '');
+    // SessionStart never launches Codex. Defer the active-install check to the doctor.
+    const repair = codexGitCopyPath(deps.root, context)
+      ? `node ${shellQuote(path.join(deps.root, 'scripts', 'runtime-readiness.mjs'))} --root ${shellQuote(deps.root)} --repair`
+      : formatRepairCommand(repairCommand(deps.root));
     const message = `⚠ runtime-readiness: ${deps.missing.length} of ${deps.declared.length} runtime dependencies `
       + `missing in ${deps.root} (${names}) — skills and scripts importing them fail. `
-      + `Repair: ${formatRepairCommand(repairCommand(deps.root))} `
+      + `Repair: ${repair} `
       + '(repeat after every plugin update: each version gets a new cache dir).';
     return { message, missing: deps.missing, root: deps.root };
   } catch (err) {
@@ -327,7 +373,7 @@ function envWarning(findings, unreadable) {
  * @param {{ root?: string, env?: NodeJS.ProcessEnv, home?: string }} [opts]
  */
 export function checkRuntimeReadinessBanner({ root = ownPluginRoot(), env, home } = {}) {
-  const deps = dependencyWarning(root);
+  const deps = dependencyWarning(root, { env, home });
   const { findings, unreadable } = findEnvFileCopies({ env, home });
   const lines = [];
   if (deps) lines.push(printable(deps.message));

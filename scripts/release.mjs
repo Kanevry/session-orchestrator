@@ -30,6 +30,8 @@
 //                         route vs. the January-2027 token sunset (#1906;
 //                         SO_RELEASE_NOW overrides the clock of that row only), CI green
 //                         on HEAD, leakage gate over retained archive filenames and contents.
+//   --verify-docs-mcp     Optional read-only corpus and tool check against
+//                         --target X.Y.Z. No npm or Git operations.
 //   --publish             ADR-0018 route B, the default since 2026-12-14 (#1923;
 //                         5.23.0 was its first real run): no local npm publish.
 //                         Writes the proof, tags and pushes (the GitHub tag push
@@ -134,14 +136,16 @@ import {
 import { join, relative as relativePath, sep, basename, isAbsolute } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { httpRequest } from './lib/http-request.mjs';
 import { packedFilename } from './lib/plugin-package-stage.mjs';
 import { resolveNativeCommand, spawn, spawnSync } from './lib/native-command.mjs';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
+import { missingSiteLedgers } from './site-numbers.mjs';
 import { resolveRepoSpec } from './lib/vcs-repo-spec.mjs';
 import { enumerateRepoFiles } from './lib/validate/enumerate-repo-files.mjs';
-import { writeJsonAtomicSync } from './lib/io.mjs';
+import { sleepSync, writeJsonAtomicSync } from './lib/io.mjs';
 import { redactedEnv } from './lib/redacted-env.mjs';
 import {
   buildGithubExport,
@@ -1714,8 +1718,8 @@ const RELEASE_FOLLOWUP_TITLE = /next release|nächsten release/i;
  * to the DETAIL. Deliberate exception to fail-closed for `ok`: the row is
  * always `ok: true`, because a follow-up list is a reminder for the operator,
  * not a release defect, and glab being absent or unauthenticated on this host
- * must not block a publish. Ceiling: a full 100-item page is reported as
- * "at least N"; revisit if the area:release label ever carries that many.
+ * must not block a publish. A full 100-item page gives a lower bound when
+ * matches are visible. If all hits are filtered out, later pages may still match.
  *
  * @param {Array<{status?: number|null, stdout?: string, stderr?: string, error?: string}>} results
  * @returns {{ok: true, state: 'listed'|'none'|'not-measurable', count: number|null, detail: string}}
@@ -1746,6 +1750,7 @@ export function evaluateReleaseFollowupsRow(results) {
     }
   }
   if (byIid.size === 0) {
+    if (truncated) return notMeasurable('full glab page, further matches possible');
     return { ok: true, state: 'none', count: 0, detail: 'none open (label area:release, title "next release"/"nächsten Release")' };
   }
   const items = [...byIid.entries()].sort((a, b) => a[0] - b[0]).map(([iid, title]) => `#${iid} ${title}`);
@@ -1988,10 +1993,11 @@ export function evaluateGithubCiRow(repoSpec, ci) {
  * taken back. The refusal is a usage error (exit 2), not a check failure —
  * nothing was checked.
  *
- * @param {{publish?: boolean, 'skip-ci'?: boolean}} values
+ * @param {Record<string, string|boolean|undefined>} values
+ * @param {Array<{kind: string, name?: string}>} [tokens]  parseArgs tokens, before duplicate options collapse
  * @returns {{ok: boolean, code?: number, message?: string}}
  */
-export function validateFlags(values) {
+export function validateFlags(values, tokens = []) {
   if (values.publish && values['skip-ci']) {
     return {
       ok: false,
@@ -2004,7 +2010,7 @@ export function validateFlags(values) {
   // --reconcile is the read-only resume path after an accepted upload (#1537).
   // Combining it with a mode that writes would blur exactly the separation it
   // exists for, so every combination is a usage error rather than a precedence rule.
-  if (values.reconcile && (values.publish || values.check || values['set-version'] || values['skip-ci'])) {
+  if (values.reconcile && (values.publish || values.check || values['set-version'] !== undefined || values['skip-ci'])) {
     return {
       ok: false,
       code: 2,
@@ -2015,7 +2021,7 @@ export function validateFlags(values) {
   // writes tags and pushes, so it must never sit beside a mode that publishes or
   // rewrites the tree, and it needs an explicit version: the package.json of a
   // moved checkout may already name the next release.
-  if (values['resume-tail'] && (values.publish || values.check || values['set-version'] || values['skip-ci'] || values.reconcile)) {
+  if (values['resume-tail'] && (values.publish || values.check || values['set-version'] !== undefined || values['skip-ci'] || values.reconcile)) {
     return {
       ok: false,
       code: 2,
@@ -2025,8 +2031,15 @@ export function validateFlags(values) {
   if (values['resume-tail'] && values.target === undefined) {
     return { ok: false, code: 2, message: '--resume-tail requires --target X.Y.Z (the version npm already accepted).' };
   }
-  if (values.target !== undefined && !values.reconcile && !values['resume-tail']) {
-    return { ok: false, code: 2, message: '--target is only valid with --reconcile or --resume-tail.' };
+  if (values['verify-docs-mcp']) {
+    const options = tokens.filter(t => t.kind === 'option').map(t => t.name);
+    const extra = Object.entries(values).some(([key, value]) =>
+      !['verify-docs-mcp', 'target', 'json'].includes(key) && value !== false && value !== undefined);
+    if (!docsVersion(values.target) || extra || new Set(options).size !== options.length) {
+      return { ok: false, code: 2, message: '--verify-docs-mcp requires --target X.Y.Z and accepts only --json alongside it.' };
+    }
+  } else if (values.target !== undefined && !values.reconcile && !values['resume-tail']) {
+    return { ok: false, code: 2, message: '--target is only valid with --reconcile, --resume-tail or --verify-docs-mcp.' };
   }
   if (values.target !== undefined && !/^\d+\.\d+\.\d+$/.test(values.target)) {
     return { ok: false, code: 2, message: `invalid --target: ${values.target} (expected X.Y.Z)` };
@@ -2062,6 +2075,14 @@ export function validateFlags(values) {
   }
   if (values.direct && !values.publish) {
     return { ok: false, code: 2, message: '--direct is only valid with --publish: it selects the direct npm publish route (ends with the token route on 2027-01-01) instead of route B (ADR-0018).' };
+  }
+  // Preflight must never fall through to publication or a version rewrite.
+  // Presence matters even for --set-version= (an empty string).
+  if ((values.check && values.publish) || (values['set-version'] !== undefined && (values.check || values.publish))) {
+    return { ok: false, code: 2, message: 'Run --set-version, --check and --publish in separate commands.' };
+  }
+  if (values['skip-ci'] && !values.check) {
+    return { ok: false, code: 2, message: '--skip-ci is only valid with --check.' };
   }
   return { ok: true };
 }
@@ -2137,15 +2158,12 @@ async function settleDeferredTailSignals() {
  * Synchronous pause for the registry poll loops, in-process: native Windows has
  * no `sleep` program, so the old default (spawning it) ended every real wait
  * as `wait-failed` there (#1743). Returns the spawn-shaped success the
- * loops check. NAMED CEILING (BV-004): seven other unexported Atomics.wait
- * sleeps exist (session-lock, io x2, file-lock, agent-status, snapshot-probe,
- * backlog-refine/fetch; `rg -n "Atomics\.wait" scripts` at 6a0f28f7), so one
- * shared helper is overdue; extracting it is follow-up work on #1743.
+ * loops check.
  * @param {number} seconds
  * @returns {{status: 0}}
  */
 function pauseSeconds(seconds) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
+  sleepSync(seconds * 1000);
   return { status: 0 };
 }
 
@@ -4204,6 +4222,7 @@ export function printTrustedOutcome(outcome, target, io = {}) {
     log('  install-check passed.');
     return 1;
   }
+  log(docsMcpFollowUp(target));
   log(`\nRelease complete: ${PACKAGE_NAME}@${target} is published by the trusted workflow, tagged, released and live; install-check passed.`);
   return 0;
 }
@@ -4337,6 +4356,7 @@ export function printPublishOutcome(outcome, target, io = {}) {
   log('  1. Rotate/delete the npm token: https://www.npmjs.com/settings/<user>/tokens');
   log('  2. pi.dev gallery indexes asynchronously — do not block on it.');
   log('  3. Install the release on this host: npm run update:local -- --skip-pull, then restart the harness.');
+  log(docsMcpFollowUp(target));
   return 0;
 }
 
@@ -4444,6 +4464,85 @@ export function ensureGithubRelease(repoRoot, target, deps = {}) {
   } catch (err) {
     return { ok: false, created: false, tag, state: 'unknown', ...(recovery ? { recovery } : {}), detail: `gh could not be run: ${err.message}` };
   }
+}
+
+function docsVersion(value) {
+  return typeof value === 'string' && /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(value) &&
+    value.split('.').every(part => Number.isSafeInteger(Number(part)));
+}
+
+/** The website and the public documentation corpus deploy independently. */
+function docsMcpFollowUp(target) {
+  return `  Documentation MCP not checked. Optional read-only check: node scripts/release.mjs --verify-docs-mcp --target ${target}`;
+}
+
+/**
+ * Optional post-release probe. No tool invocation, registry query or local proof.
+ * @param {string} target
+ * @param {{request?: typeof httpRequest}} [opts]
+ */
+export async function verifyDocsMcp(target, { request = httpRequest } = {}) {
+  const { REMOTE_MCP_URL } = await import('./lib/openai-skills/package.mjs');
+  // The published CLI ships without server/mcp. A test compares this contract
+  // with the real createTools().list() whenever that inventory changes.
+  const expected = ['check_session_config', 'fetch', 'get_release_notes', 'list_skills', 'search'];
+  const read = async (url, init) => {
+    let http = null;
+    try {
+      // httpRequest never follows redirects. The current tool list is under
+      // 6 KiB. Revisit this bound if the documented schemas grow past 64 KiB.
+      const res = await request(url, { ...init, timeoutMs: 5000, maxBytes: 64 * 1024 });
+      http = res.status;
+      if (http === 200) return { http, body: await res.json() };
+    } catch { /* No response, timeout or malformed JSON. Never print remote diagnostics. */ }
+    return { http, body: null };
+  };
+
+  const headers = { 'Cache-Control': 'no-cache', Accept: 'application/json' };
+  const healthz = await read(new URL('/healthz', REMOTE_MCP_URL).href, { headers });
+  const body = healthz.body;
+  // build-corpus stamps canonical UTC. A bare status/version pair does not
+  // establish that the documentation build is what answered here.
+  const instant = s => typeof s === 'string' && Number.isFinite(Date.parse(s)) && new Date(s).toISOString() === s;
+  const counts = obj => obj && typeof obj === 'object' && !Array.isArray(obj) &&
+    Object.values(obj).every(n => Number.isSafeInteger(n) && n >= 0);
+  const healthy = body?.status === 'ok' && !Object.hasOwn(body, 'error') && instant(body.corpus_built_at) &&
+    (body.started_at === undefined || instant(body.started_at)) &&
+    [body.http_status, body.tool_calls].every(value => value === undefined || counts(value));
+  const health = healthy ? 'ok' : 'not-measured';
+  const version = healthy && docsVersion(body.version) ? body.version : null;
+  const corpus = version === null ? 'not-measured' : version === target ? 'current' : 'version-mismatch';
+
+  // This server accepts a single legacy tools/list without a session. A paged
+  // answer cannot certify the inventory. Revisit if the server adds pagination.
+  const rpc = await read(REMOTE_MCP_URL, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  const msg = rpc.body;
+  const result = msg?.result;
+  let names = null;
+  if (msg?.jsonrpc === '2.0' && msg.id === 1 && !['error', 'method', 'params'].some(key => Object.hasOwn(msg, key)) &&
+      Array.isArray(result?.tools) && !Object.hasOwn(result, 'nextCursor') && !result.isError &&
+      (result.resultType === undefined || result.resultType === 'complete')) {
+    // Validate data against the bundled meta-schema. Never compile, evaluate
+    // or dereference a schema supplied by the remote service.
+    const { getAjv2020 } = await import('./lib/ajv-loader.mjs');
+    const ajv = await getAjv2020({ strict: false, validateFormats: false });
+    const check = ajv.getSchema('https://json-schema.org/draft/2020-12/schema');
+    const objectSchema = schema => schema?.type === 'object' && check(schema);
+    try {
+      if (result.tools.every(t => objectSchema(t?.inputSchema) && objectSchema(t.outputSchema) &&
+          t.annotations?.readOnlyHint === true && t.annotations.destructiveHint === false &&
+          t.annotations.openWorldHint === false)) names = result.tools.map(t => t.name);
+    } catch { /* Excessive nesting is incomplete evidence. */ }
+  }
+  const tools = names?.every((name) => typeof name === 'string' && /^[a-zA-Z0-9_.-]{1,128}$/.test(name)) ? names.sort() : null;
+  const matches = tools?.length === expected.length && tools.every((name, i) => name === expected[i]);
+  const inventory = !tools ? 'not-measured' : matches ? 'match' : 'mismatch';
+  const ok = corpus === 'current' && inventory === 'match';
+  return { ok, target, healthHttp: healthz.http, health, version, corpus, toolsHttp: rpc.http, inventory, tools };
 }
 
 /**
@@ -4868,6 +4967,7 @@ export function printResumeTailOutcome(outcome, { json = false, log = console.lo
     return 3;
   }
   if (code === 0) {
+    log(docsMcpFollowUp(outcome.target));
     log(`\nTail complete for ${PACKAGE_NAME}@${outcome.target}: tagged, pushed, released, live and installable. A second run changes nothing.`);
     return 0;
   }
@@ -4893,7 +4993,8 @@ function printChecks(checks, asJson, version) {
 }
 
 async function main() {
-  const { values } = parseArgs({
+  const { values, tokens } = parseArgs({
+    tokens: true,
     options: {
       'set-version': { type: 'string' },
       check: { type: 'boolean', default: false },
@@ -4904,6 +5005,7 @@ async function main() {
       'skip-ci': { type: 'boolean', default: false },
       reconcile: { type: 'boolean', default: false },
       'resume-tail': { type: 'boolean', default: false },
+      'verify-docs-mcp': { type: 'boolean', default: false },
       target: { type: 'string' },
       json: { type: 'boolean', default: false },
       help: { type: 'boolean', default: false },
@@ -4911,8 +5013,8 @@ async function main() {
     },
   });
 
-  if (values.help) {
-    console.log('Usage: node scripts/release.mjs [--set-version X.Y.Z | --check [--stage] | --publish [--stage | --direct] | --reconcile [--target X.Y.Z] | --resume-tail --target X.Y.Z] [--skip-ci] [--json]');
+  if (values.help && !values['verify-docs-mcp']) {
+    console.log('Usage: node scripts/release.mjs [--set-version X.Y.Z | --check [--stage] | --publish [--stage | --direct] | --reconcile [--target X.Y.Z] | --resume-tail --target X.Y.Z | --verify-docs-mcp --target X.Y.Z] [--skip-ci] [--json]');
     console.log('Release als ein Dispatch: surface sync, preflight checks, publish, tag, and the registry receipt before the release counts.');
     console.log('  --publish  ADR-0018 route B, the default since 2026-12-14 (#1923): no local npm publish; proof, tag and push, then the GitHub');
     console.log('             workflow publishes in environment npm-publish; waits for the provenance + content receipt (SO_RELEASE_TRUSTED_WAIT_MS).');
@@ -4931,6 +5033,8 @@ async function main() {
     console.log('  Receipt boundary (--direct): before the confirmed npm receipt, failure aborts; after it, never rerun --publish.');
     console.log('  Tag/push failure after receipt skips GitHub-release and site phases and returns reconciliation guidance.');
     console.log('  --skip-ci  allowed with --check only; REFUSED with --publish (it verifies nothing).');
+    console.log('  --verify-docs-mcp --target X.Y.Z [--json]  optional read-only check of the public documentation corpus and tool list.');
+    console.log('               Exit 0 for an exact match, 1 for a mismatch or incomplete evidence, 2 for invalid usage. Never publishes.');
     console.log('  --reconcile  read-only resume after an accepted upload: proof -> available -> installable. Never publishes, tags or pushes.');
     console.log('               --target defaults to package.json version; needs .orchestrator/runtime/release-<target>.json from --publish.');
     console.log('  --resume-tail  finish an interrupted publish tail with one command: --reconcile first (no tag unless the registry serves the');
@@ -4944,7 +5048,7 @@ async function main() {
     return 0;
   }
 
-  const flags = validateFlags(values);
+  const flags = validateFlags(values, tokens);
   if (!flags.ok) {
     console.error(flags.message);
     return flags.code;
@@ -4952,6 +5056,17 @@ async function main() {
   if (values.version) {
     console.log(readPackageVersion(repoRootOf()));
     return 0;
+  }
+
+  if (values['verify-docs-mcp']) {
+    const result = await verifyDocsMcp(values.target);
+    if (values.json) console.log(JSON.stringify(result));
+    else {
+      console.log(`Documentation MCP health: ${result.health} (HTTP ${result.healthHttp ?? 'unknown'})`);
+      console.log(`Corpus: ${result.corpus} (served ${result.version ?? 'unknown'}, expected ${result.target})`);
+      console.log(`Tools: ${result.inventory} (HTTP ${result.toolsHttp ?? 'unknown'}) ${result.tools?.join(', ') ?? ''}`);
+    }
+    return result.ok ? 0 : 1;
   }
 
   const repoRoot = repoRootOf();
@@ -4981,6 +5096,15 @@ async function main() {
     const target = values['set-version'];
     if (!/^\d+\.\d+\.\d+$/.test(target)) {
       console.error(`invalid version: ${target}`);
+      return 2;
+    }
+    // A served-site write refuses snapshot ledger counts. Check before the first version edit.
+    const missing = missingSiteLedgers(repoRoot);
+    if (missing.length > 0) {
+      console.error(
+        `${missing.join(', ')} not measurable. No files changed. ` +
+        'Run --set-version with live .orchestrator/metrics ledgers here or in the main checkout.',
+      );
       return 2;
     }
     const changed = applyVersion(repoRoot, target);
@@ -5040,7 +5164,7 @@ async function main() {
     return checked.value;
   }
 
-  console.error('Nothing to do — pass --check, --publish, --reconcile, --resume-tail, or --set-version X.Y.Z (see --help).');
+  console.error('Nothing to do — pass --check, --publish, --reconcile, --resume-tail, --verify-docs-mcp, or --set-version X.Y.Z (see --help).');
   return 2;
 }
 

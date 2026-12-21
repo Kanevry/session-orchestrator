@@ -29,7 +29,7 @@
 
 import path from 'node:path';
 import { existsSync } from 'node:fs';
-import { spawnInGroup } from '../scripts/lib/process-group.mjs';
+import { projectCommandEnv, spawnInGroup } from '../scripts/lib/process-group.mjs';
 
 import { shouldRunHook } from './_lib/profile-gate.mjs';
 import { isMainModule } from '../scripts/lib/is-main-module.mjs';
@@ -138,6 +138,7 @@ function _tryWhich(name, projectRoot) {
 export async function runTypecheck(cmd, projectRoot) {
   const result = await spawnInGroup(cmd, {
     cwd: projectRoot,
+    env: projectCommandEnv(),
     timeoutMs: 2000,
     // Hook-specific ceiling: escalate quickly so an uncooperative compiler
     // cannot consume the outer 5s hook budget. Revisit if compiler cleanup

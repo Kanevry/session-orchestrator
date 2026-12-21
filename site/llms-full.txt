@@ -4,17 +4,17 @@
 
 On their own, coding agents drift from the plan, overwrite each other's files and call work done before it is checked; Session Orchestrator adds a repeatable Plan, Go, Close workflow to AI coding sessions that closes those gaps. It is a workflow layer that runs on top of the coding agent you already have (Claude Code, Codex CLI, Cursor IDE, or Pi), not a replacement for it. Maintained by one person, Bernhard Götzendorfer, Vienna; shipped as-is, without a service level agreement. Not affiliated with or endorsed by Anthropic, OpenAI, or Cursor. MIT license, local by default, no account required, telemetry strictly opt-in.
 
-Version 5.24.0 · npm package: session-orchestrator · requires Node.js >= 24 · https://session-orchestrator.com
+Version 5.25.0 · npm package: session-orchestrator · requires Node.js >= 24 · https://session-orchestrator.com
 
 Cost: the plugin is free, MIT licence. You still pay for your coding tool, and a session with several agents and rounds uses more of its quota or tokens than a single chat.
 
-macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. The Node core uses portable paths, but shell hooks and the optional MCP server need WSL or Git Bash.
+macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. Git for Windows provides the shell for hook scripts. Claude Code starts the local MCP server with Node. The default launcher in mcp/servers.json uses Bash.
 
 ## What you get
 
 - Know what to work on: /session reads git, open issues, recent commits and the last session record, recommends one scope and waits for your correction. /plan, /brainstorm and /grill help while an idea is still vague.
 - Errors stop at the next check: /go checks each implementation wave with your tests and typecheck and turns failures into fix tasks for the next wave; the full test, typecheck and lint gate runs after the Quality wave and before /close commits; /close checks every planned item against what happened; /debug looks for the root cause before a fix.
-- Agents keep to their files: declared per-agent file scopes are checked for overlap before dispatch; a destructive-command guard blocks 14 command patterns and warns on 4 (hooks on Claude Code, bridges on Cursor and Pi, a Bash hook on Codex, where the file-scope guard stays instruction-only).
+- Agents keep to their files: declared per-agent file scopes are checked for overlap before dispatch; a destructive-command guard blocks 14 command patterns and warns on 4 (hooks on Claude Code, bridges on Cursor and Pi, a Bash hook on Codex). In Codex, approved hooks check apply_patch edits against the active wave's file list.
 - Pick up where you stopped: STATE.md records each finished wave so the next /session offers to resume; a heartbeat session lock keeps two sessions from colliding in one checkout; /close files unfinished work as GitLab or GitHub issues.
 - It improves with your sessions: every session appends a record; /evolve proposes learnings with confidence scores, /reconcile drafts rules from them, and the operator approves or deletes each one. Optional mirror into a Markdown notes vault.
 - Audit, test and review on demand: a discovery scan at /close turns confirmed findings into issues; /test drives web and macOS flows end to end; /ux-grill audits a running web app (accessibility, target size, overflow); /test-audit removes tests that catch nothing; /repo-audit and /harness-audit score a repository against a checklist; /persona-panel has several reviewer personas read the same output in parallel.
@@ -22,7 +22,13 @@ macOS and Linux are checked before every release. Windows gets less testing. It 
 
 ## The loop
 
-Bootstrap once per project. In Codex, select `$session-orchestrator:bootstrap`, then `$session-orchestrator:session feature`, `$session-orchestrator:go`, and `$session-orchestrator:close` in the skill picker or invoke them in a message. The slash commands below describe the shared workflows on Claude Code, Cursor and Pi. Codex requires version 0.160 or later and a fresh task after plugin installation; review and approve the hook bundle through `/hooks`. The installer never approves it, and unapproved hooks do not run. The unattended Codex setup is `$session-orchestrator:bootstrap --fast --no-interview`.
+Bootstrap once per project.
+
+In Claude Code, run `/session-orchestrator:bootstrap`, then `/session-orchestrator:session feature`. Review the plan before running `/session-orchestrator:go`. Finish with `/session-orchestrator:close`. See the [first session](https://session-orchestrator.com/guide#first-session).
+
+In Codex, select `$session-orchestrator:bootstrap`, then `$session-orchestrator:session feature`, `$session-orchestrator:go`, and `$session-orchestrator:close` in the skill picker or invoke them in a message. Codex requires version 0.160 or later (0.177.1 or later with a ChatGPT account) and a fresh task after plugin installation; review and approve the hook bundle through `/hooks`. The installer never approves it, and unapproved hooks do not run. The unattended Codex setup is `$session-orchestrator:bootstrap --fast --no-interview`.
+
+In Cursor and Pi, run `/bootstrap` and use the short commands below.
 
 - /session [housekeeping|feature|deep] - research and Q&A: inspects git state, open issues, CI status, prior-session records, then presents one structured summary with a recommendation. Scope is agreed with the operator before any code.
 - /go - executes the agreed scope in a shape matched to the session type: one wave for housekeeping, three for a feature or five for deep (Discovery, Impl-Core, Impl-Polish, Quality, Finalization), with your tests and typecheck after each implementation wave and the full configured test, typecheck and lint gate after the Quality wave and before completion. Claude Code and Codex can dispatch parallel agents; Cursor and Pi execute sequentially. For work that outgrows five waves there is a named ultradeep profile - a profile over session-type deep, not a fourth enum value - running seven waves: Research plus Code-Discovery, a blocking coordinator Synthesis-Gate, Impl-Core, Impl-Polish, a read-only Review-Panel, Quality, Release.
@@ -41,13 +47,13 @@ Declared file scopes are checked for overlap before dispatch. Separate agent con
 ## Guardrails and workflow rules
 
 - Destructive-command guard: the policy defines 14 blocking rules and 4 warning rules over git reset/checkout-discard/clean/stash, rm -rf, force-push, SQL DROP, truncation of protected files and the harness memory, and deletion of the session ledgers. An active hooks/pre-bash-destructive-guard.mjs applies them on Claude Code and through compatible Cursor or Pi bridges. On Codex the same hook runs as a PreToolUse Bash hook and Codex honours its deny (measured 2026-10-20, codex-cli 0.160.1). Policy: .orchestrator/policy/blocked-commands.json.
-- Scope enforcement: with an active compatible handler on Claude Code, Cursor or Pi, hooks/enforce-scope.mjs blocks supported out-of-scope edits in strict mode, reports them without denial in warn mode, and skips scope checking in off mode. Codex has no compatible handler; its scope rules are instructions only.
+- With an active file list and scope check, Claude Code, Codex, Cursor and Pi check supported edits. Codex uses the approved apply_patch hook. For edits outside the list, strict blocks the edit, warn reports it and off skips the scope check. Without a separate worktree, the planner changes warn to strict for that wave.
 - Verification rule: the agent is instructed to support completion claims with fresh evidence (.claude/rules/verification-before-completion.md).
 - Full Gate: the workflow requires typecheck, tests, lint and a debug-artifact scan at the Quality wave and session end.
 - Session lock with heartbeat liveness per repo working copy (scripts/lib/session-lock.mjs)
 - Subagents are instructed to leave git add/commit/stash/push to the coordinator (PSA-007). This is a workflow rule, not a sandbox that removes access to the git index.
 - 10 autopilot kill-switches in a frozen enum; echo-stub detection catches a test command that is secretly a no-op
-- Platform note: Claude Code runs guard hooks directly; Cursor bridges preToolUse and beforeShellExecution with additional post-edit checks; Pi uses a tool-call bridge. Cursor and Pi have documented event-coverage limits. Codex runs the Bash guards (including the destructive-command guard) as PreToolUse hooks, because its shell tool reaches hooks as Bash; the file-scope guards stay unwired because Codex edits through apply_patch, which they do not read, so file-scope rules are behavioural only there. Quality checks run on all four. See docs/codex-setup.md, docs/cursor-setup.md and docs/pi-setup.md.
+- Platform note: Claude Code runs guard hooks directly; Cursor bridges preToolUse and beforeShellExecution with additional post-edit checks; Pi uses a tool-call bridge. Cursor and Pi have documented event-coverage limits. Codex runs the destructive-command guard on Bash. Its patch adapter checks both direct apply_patch calls and supported Bash heredocs. Other file writes can bypass this check. Quality checks run on all four. See docs/codex-setup.md, docs/cursor-setup.md and docs/pi-setup.md.
 
 ## Memory and self-improvement
 
@@ -65,26 +71,30 @@ aiat-llm-eval v1: an open standard for honest LLM session evaluation. Pre-regist
 
 ## Numbers
 
-The plugin has 34 commands. Its destructive-command guard has 18 rules. When its hook is active, 14 rules block a command and 4 issue a warning.
+The seven entry points are /session, /go, /close, /plan, /audit (code, repo, harness, tests, public), /test (e2e or ux) and /learn (analyze, rules, retro). All existing commands still work.
 
-### Last release snapshot
+The plugin has 36 commands. Its destructive-command guard has 18 rules. When its hook is active, 14 rules block a command and 4 issue a warning.
+
+### Repository snapshot
 
 <!-- census:start -->
-Version 5.24.0 · counted 2026-12-16 at c62b509f · skills 55 · commands 34 · agents 14 · hooks 33 · test files 953 · sessions 344 · learnings 47 · npm downloads (30d) 2940 · GitHub stars 54
+Version 5.25.0 · counted 2026-12-21 at 8d32906b3 · skills 57 · commands 36 · agents 14 · hooks 34 · test files 972 · sessions 346 · learnings 47 · npm downloads (30d) 2889 · GitHub stars 54
 <!-- census:end -->
 
-Generated by `node scripts/site-numbers.mjs --write`; the machine-readable receipt is site/_census.json. The census block above is the only place in this file with current counts; other counts are not kept here.
+Session and learning counts use the latest snapshot from a checkout with local logs. Downloads and stars use the last online measurement. Generated by `scripts/site-numbers.mjs`. The machine-readable receipt is site/_census.json.
 
 Repository session records describe development activity, not active users. npm downloads can include automated requests; neither count is a measure of adoption or productivity.
 
 ## Install
+
+The [standalone Codex package](https://session-orchestrator.com/commands#editions) has four skills and no hooks. Install the full plugin for sessions and hook checks.
 
 - Claude Code: /plugin marketplace add Kanevry/session-orchestrator then /plugin install session-orchestrator@kanevry. Current Claude Code installs the plugin's Node dependencies (the runtime imports npm packages) itself during /plugin install; older versions did not, so check once: locate the installPath of session-orchestrator@kanevry with claude plugin list --json, run npm install there only if node_modules is missing, then restart Claude Code (docs/install.md).
 - Codex CLI: git clone https://github.com/Kanevry/session-orchestrator.git ~/Projects/session-orchestrator && cd ~/Projects/session-orchestrator && npm install && node scripts/codex-install.mjs
 - Cursor IDE: same clone, then node scripts/cursor-install.mjs /path/to/your/project
 - Pi: pi install npm:session-orchestrator
 
-Portable cross-harness surface: a root AGENTS.md generated byte-identical from CLAUDE.md, a .cursor-plugin/plugin.json following the agent-plugins.org 1.0.0 schema, and a .agents/skills/<name>/SKILL.md mirror of every skill carrying only spec-legal frontmatter plus a pointer body. All three are generated by scripts/generate-agents-skills.mjs and drift-checked in scripts/validate-plugin.mjs; none is hand-edited.
+The GitHub mirror and npm package include .cursor-plugin/plugin.json and a portable entry at .agents/skills/<name>/SKILL.md for each skill and command. Follow the link in that file to the instructions in skills/ or commands/. Keep project settings in your own AGENTS.md or CLAUDE.md.
 
 Upgrade: on Claude Code, /plugin update session-orchestrator@kanevry then restart. A Codex Git marketplace installation uses codex plugin marketplace upgrade kanevry followed by codex plugin add session-orchestrator@kanevry; a local clone uses git pull, npm install and node scripts/codex-install.mjs. Start a fresh task and reopen the skill picker after either Codex path. Cursor and the Pi clone fallback use git pull and their original installer; npm-installed Pi packages are managed through Pi. Session-start compares the version of the code that is RUNNING against the published npm version and fails silent rather than claiming "up to date" from a failed lookup. Uninstall removes the plugin from the harness; .orchestrator/ (bootstrap.lock, metrics JSONL, policy, steering), STATE.md and the Session Config block stay in the user's repo as plain text.
 
@@ -92,24 +102,30 @@ Minimum config: a "## Session Config" section in CLAUDE.md on Claude Code and Cu
 
 ## Docs server (MCP)
 
-A public, read-only documentation server speaks MCP at https://mcp.session-orchestrator.com/mcp (Streamable HTTP, no sign-in, no account). It is hosted and separate from the optional local MCP server that ships with the plugin. Any MCP-capable agent can add it with this one URL; nothing is installed. Page with connect instructions per client: https://session-orchestrator.com/mcp
+https://mcp.session-orchestrator.com/mcp · Streamable HTTP · public, read-only · no sign-in. [Connect in English](https://session-orchestrator.com/mcp) or [auf Deutsch](https://session-orchestrator.com/de/mcp). No plugin installation needed to ask a question.
 
-Five tools: search (search the public documentation of the released plugin version), fetch (read one documentation section in full), list_skills (find the skill that fits a task), check_session_config (check a pasted Session Config block for keys that have no effect, with the likely intended key), get_release_notes (latest version and what changed). All five are marked read-only.
+The hosted docs can lag behind the installed plugin. Check `version` and `corpus_built_at` at https://mcp.session-orchestrator.com/healthz before giving version-specific advice.
 
-It answers from the documentation of the released version. It does not install the plugin, has no hooks, runs no command, changes nothing and cannot see the user's repository; it only checks text sent to it. The server stores no input and keeps no log of requests or IP addresses; a Session Config block sent for checking is checked in memory and not stored. Connect from Claude Code with claude mcp add --transport http session-orchestrator https://mcp.session-orchestrator.com/mcp, or from Codex CLI with codex mcp add session-orchestrator --url https://mcp.session-orchestrator.com/mcp. The full plugin (planning, waves, quality gates, close-out) is still installed as described under Install.
+- Claude Code · `claude mcp add --transport http so-docs https://mcp.session-orchestrator.com/mcp`
+- Codex CLI · `codex mcp add so-docs --url https://mcp.session-orchestrator.com/mcp`
+- Pi · `pi mcp add so-docs --url https://mcp.session-orchestrator.com/mcp` (global)
+
+Use so-docs for public questions only. This name keeps it separate from the plugin's local MCP server. Ask before changing client settings. Check the connection by calling `list_skills` with `query` set to `debug` and look for the debug skill and its link. A saved entry alone does not prove connectivity.
+
+Start with one result from `search` (for example `query` set to `install codex` and `limit` set to 1). Pass the chosen section ID to `fetch`. Use `get_release_notes` for changes in a version covered by the server. Try `check_session_config` with a fictional block if a key looks misspelled. Never send a private config, session record, path or secret. The hosted service cannot inspect a repository, invoke hooks or install anything. For planning, checks and handoff, install the plugin.
 
 ## Common questions
 
 - Is this itself an AI that writes code? No. It adds a workflow for planning, working and checking results. Your coding tool writes the code. Technical enforcement depends on the tool and guard configuration.
-- Which tools does it work with? Claude Code runs the guard hooks directly. Cursor and Pi use bridges with documented limits. Codex CLI offers selectable workflow skills and runs the destructive-command guard as a Bash hook that blocks; its file-scope rules are instructions only, because Codex edits files through apply_patch, which the scope guard does not read. Parallel agents are available on Claude Code and Codex; Cursor and Pi run tasks sequentially.
+- Which tools does it work with? Claude Code runs the guard hooks directly. Cursor and Pi use bridges with documented limits. Codex CLI offers the workflow as skills. Once approved, its hooks check Bash commands and compare apply_patch edits with the active wave's file list. Parallel agents are available on Claude Code and Codex; Cursor and Pi run tasks sequentially.
 - Can a team use it? Yes. Each person installs the plugin in their own coding tool. The Session Config in CLAUDE.md and the session records under .orchestrator/ live in the repository and are committed, so the next person's session reads what the last one left. Commits land on the branch you are on; /close pushes that branch. It creates a new branch only when you accept a worktree offer or run /autopilot.
 - What happens to my existing CLAUDE.md? /bootstrap never overwrites it. It only adds the sections it needs (## Session Config, ## Dispatcher Autonomy and a short rules section) when they are missing.
 - Does it work with Jira or Linear? No. Issues are read and written on GitHub or GitLab only.
 - What is different from just using Claude Code? It adds a repeatable session workflow: read the project, agree the scope, divide the work into steps with declared files, and check the results between steps. The session record carries progress and unfinished work into the next session.
 - Does it send data anywhere? Runs on your machine. Two background checks are on by default: an update check against npm, and a security check that sends the package names and versions from your lockfile to OSV. You can switch off each one. Telemetry only with your consent. In detail: the plugin runs locally without its own account. Optional usage telemetry is off until you consent. By default two background connections are active: the update check asks the public npm registry for the newest release (cached 24 hours per repository; a failed request or cache write may cause another request at the next session), and the security check (security-pulse) fetches the Node release index and the CISA KEV feed, sends the names and versions of your lockfile packages (private packages filtered out) to OSV and, for GitHub remotes, queries open private vulnerability reports through your gh login. SO_DISABLE_UPDATE_CHECK=1 switches off the update check and SO_SECURITY_PULSE_REFRESH=off the security check; DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC switches off both. Your coding tool and configured services still use their own network connections. This website uses cookieless Vercel Web Analytics, described in its privacy policy.
-- Does it work on Windows? macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. The Node core uses portable paths, but the shell-based hooks and optional MCP server need WSL or Git Bash.
+- Does it work on Windows? macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. Git for Windows provides the shell for hook scripts. Claude Code starts the local MCP server with Node. The default launcher in mcp/servers.json uses Bash.
 - What does it cost? Nothing for the plugin. It is free and open source under the MIT licence. You still pay for your coding tool, and a session with several agents and rounds uses more of its quota or tokens than a single chat.
-- Can it break my project? It can still make mistakes. On Claude Code and Codex, an active destructive-command hook applies 14 blocking rules and 4 warning rules. Cursor and Pi use bridges with documented limits. Codex does not enforce the file-scope guard. For supported edits with an active scope hook, strict blocks violations, warn reports them, and off disables the check. Review changes and keep backups; the checks do not guarantee correct code.
+- Can it break my project? It can still make mistakes. On Claude Code and Codex, an active destructive-command hook applies 14 blocking rules and 4 warning rules. Cursor and Pi use bridges with documented limits. In Codex, the approved scope hook checks apply_patch edits against the active file list. For supported edits outside that list, strict blocks the edit, warn reports it and off skips this check. Review changes and keep backups; the checks do not guarantee correct code.
 - Who maintains it? Me, Bernhard Götzendorfer. I answer questions on GitHub myself (https://github.com/Kanevry/session-orchestrator/issues). It is shipped as-is, maintained by one person, with no service level agreement.
 
 ## Links

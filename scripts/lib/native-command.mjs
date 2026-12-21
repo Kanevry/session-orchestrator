@@ -61,27 +61,51 @@ export function spawnNativeSync(cmd, args, options = {}) {
 }
 
 /**
- * Test for a command using the host's executable locator, without a shell.
- * Windows runs where.exe by its absolute System32 path: a bare `where.exe`
- * resolves the current directory first, so a copy planted in the working repo
- * would run (NoDefaultCurrentDirectoryInExePath does not prevent that).
+ * Test for a command the launchers of this module can start, without a shell.
+ * Windows asks the same lookup `resolveNativeCommand` uses (`resolveExecutable`:
+ * `.com`/`.exe` on a trusted PATH entry, never the working directory) and spawns
+ * nothing. The former `where.exe` probe also found `.cmd`/`.bat` shims, which
+ * the shell-free launchers cannot start, so a caller saw "present" and then a
+ * failed spawn (#1743, Note 435276 point 5).
  * @param {string} bin
- * @param {{platform?: string, spawn?: typeof childProcess.spawnSync, env?: NodeJS.ProcessEnv}} [context] Host overrides for platform regression tests.
+ * @param {{platform?: string, spawn?: typeof childProcess.spawnSync, env?: NodeJS.ProcessEnv, exists?: (file: string) => boolean}} [context] Host overrides for platform regression tests.
  * @returns {boolean}
  */
-export function commandOnPath(bin, { platform = process.platform, spawn = childProcess.spawnSync, env = process.env } = {}) {
-  let locator;
+export function commandOnPath(bin, { platform = process.platform, spawn = childProcess.spawnSync, env = process.env, exists = existsSync } = {}) {
   if (platform === 'win32') {
-    const systemRoot = env.SystemRoot || env.windir || 'C:\\Windows';
-    // Fail closed ("not found") rather than spawn a name the cwd could shadow.
-    if (!path.win32.isAbsolute(systemRoot)) return false;
-    locator = path.win32.join(systemRoot, 'System32', 'where.exe');
-  } else {
-    locator = hookProgram('which', process.cwd(), env);
+    try {
+      resolveExecutable(bin, { platform, env, exists });
+      return true;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return false;
+      throw error;
+    }
   }
-  return spawn(locator, [bin], {
+  return spawn(hookProgram('which', process.cwd(), env), [bin], {
     encoding: 'utf8', timeout: 10_000, shell: false,
   }).status === 0;
+}
+
+/**
+ * Windows only: is `bin` present solely as a `.cmd`/`.bat` shim (an npm global
+ * install), on the same trusted PATH entries {@link commandOnPath} reads? Such a
+ * CLI is installed but not startable shell-free, so a caller should report it as
+ * a failure with this reason, not as "not on PATH" (#1743, review note 462440).
+ * @param {string} bin
+ * @param {{platform?: string, env?: NodeJS.ProcessEnv, exists?: (file: string) => boolean, cwd?: string}} [context]
+ * @returns {boolean}
+ */
+export function windowsShimOnly(bin, { platform = process.platform, env = process.env, exists = existsSync, cwd = process.cwd() } = {}) {
+  if (platform !== 'win32' || commandOnPath(bin, { platform, env, exists })) return false;
+  return pathEntries(env).some((dir) => isTrustedPathEntry(dir, cwd)
+    && ['.cmd', '.bat'].some((ext) => exists(path.win32.join(dir, `${bin}${ext}`))));
+}
+
+/** The reason a caller gives when `bin` cannot be started: shim-only on Windows, else absent. */
+export function commandMissingReason(bin, context) {
+  return windowsShimOnly(bin, context)
+    ? `${bin} is installed only as a .cmd/.bat shim, which the shell-free launcher cannot start (#1743)`
+    : `${bin} is not on PATH`;
 }
 
 // ---------------------------------------------------------------------------

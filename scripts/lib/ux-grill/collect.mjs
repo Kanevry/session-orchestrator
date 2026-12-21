@@ -1220,8 +1220,12 @@ function parseViewport(value) {
 }
 
 /** Keep the display text alongside the recorded measurement scope. */
-function skipEntry(what, reason, scope) {
-  return { what, reason, scope };
+function skipEntry(what, reason, scope, { message, width, expectedWidth } = {}) {
+  const entry = { what, reason, scope };
+  if (message !== undefined) entry.message = message;
+  if (Number.isFinite(width)) entry.width = width;
+  if (Number.isFinite(expectedWidth)) entry.expectedWidth = expectedWidth;
+  return entry;
 }
 
 /** One report row per label. The ledger still records each affected scope. */
@@ -1261,8 +1265,8 @@ function noMeasurementsMessage(skipped) {
  * @returns {Promise<{runId: string, runDir: string, findings: object[], runRecord: object,
  *   skipped: object[], skipSummary: Array<{what: string, reasons: string[], count: number}>,
  *   exitCode: number, message: string|null}>}
- * @throws {CollectError} on a precondition failure, or when the first login or
- *   route open fails (`base-url-unreachable` — the app is not running)
+ * @throws {CollectError} on a precondition failure, or when the preparatory
+ *   open or first login or route open fails (`base-url-unreachable`)
  */
 export async function collect({
   repoRoot,
@@ -1396,25 +1400,39 @@ export async function collect({
   const ranRoutes = new Set();
   const targetSizeExempt = { inline: 0, hit_area: 0, partial: false };
   let isFirstOpen = true;
+  let hasAppDocument = false;
   let measured = false;
 
-  const run = (args, opts) => exec([...args, '--session', session], opts);
+  const run = async (args, opts) => {
+    const result = await exec([...args, '--session', session], opts);
+    if (args[0] === 'open' && commandSucceeded(result)) hasAppDocument = true;
+    return result;
+  };
   const relative = (absolute) => path.relative(runDir, absolute);
 
   try {
+    // Device widths need the app's viewport meta. Keep the first login/route
+    // open independent: a journey or this preparation can load the page first.
+    const ensureAppDocument = async () => {
+      if (hasAppDocument || !isFirstOpen) return;
+      if (!commandSucceeded(await run(['open', baseUrl]))) {
+        throw new CollectError('base-url-unreachable', 'cannot open base URL — is the build running?');
+      }
+    };
+
     for (const viewport of viewports) {
       const vpName = String(viewport?.name ?? 'viewport');
-      const applied = await applyViewport(run, viewport, measuresNs);
+      const applied = await applyViewport(run, viewport, measuresNs, ensureAppDocument);
       if (!applied.ok) {
         const { reason } = applied;
         const what = `viewport:${displayName(vpName)}${reason === SKIP_REASONS.MEASURE_FAILED ? '|eval:viewport-width' : ''}`;
         for (const route of routes) {
           const scope = { kind: 'route', name: String(route?.path ?? '/'), viewport: vpName };
-          skipped.push(skipEntry(what, reason, scope));
+          skipped.push(skipEntry(what, reason, scope, applied));
         }
         for (const journey of journeys) {
           const scope = { kind: 'journey', name: String(journey?.name ?? 'journey'), viewport: vpName };
-          skipped.push(skipEntry(what, reason, scope));
+          skipped.push(skipEntry(what, reason, scope, applied));
         }
         continue;
       }
@@ -1718,6 +1736,19 @@ async function captureFullPage(run, viewport, file) {
   return captured;
 }
 
+/** CLI errors may echo arguments and local paths. Only report known causes or the exit code. */
+function viewportFailureMessage(result) {
+  if (Object.hasOwn(PROCESS_FAILURE_MESSAGES, result?.processFailure)) return PROCESS_FAILURE_MESSAGES[result.processFailure];
+  const error = parseEvalOutput(result?.stdout).value?.error;
+  // agent-browser 0.43: "Session name '…' is too long. Socket path would be 173 bytes (max 103)."
+  const socketTooLong = /socket path would be \d+ bytes/i;
+  if ([result?.stderr, error].some((text) => typeof text === 'string' && socketTooLong.test(text))) {
+    return 'agent-browser socket path is too long';
+  }
+  if (!Number.isInteger(result?.code)) return 'agent-browser failed to apply the viewport';
+  return `agent-browser exited with code ${result.code}${result.code === 0 ? ' but reported failure' : ''}`;
+}
+
 /**
  * Apply one viewport entry and VERIFY it took effect (PRD § 5 device-mismatch risk).
  *
@@ -1732,10 +1763,10 @@ async function captureFullPage(run, viewport, file) {
  * under a `mobile` label — the exact mislabelling this verification exists to
  * prevent. A viewport that cannot be verified is worth less than no viewport.
  *
- * @returns {Promise<{ok: boolean, width: number|null, reason?: string}>}
+ * @returns {Promise<{ok: boolean, width: number|null, reason?: string, message?: string, expectedWidth?: number|null}>}
  *   `reason` ∈ `apply-failed` | `measure-failed` | `device-mismatch`
  */
-async function applyViewport(run, viewport, measuresNs) {
+async function applyViewport(run, viewport, measuresNs, ensureAppDocument) {
   const size = parseViewport(viewport?.viewport);
   let expected = Number.isFinite(Number(viewport?.['expected-width'])) ? Number(viewport['expected-width']) : null;
   let applyResult;
@@ -1748,7 +1779,10 @@ async function applyViewport(run, viewport, measuresNs) {
   } else {
     return { ok: false, width: null, reason: SKIP_REASONS.DEVICE_MISMATCH };
   }
-  if (!commandSucceeded(applyResult)) return { ok: false, width: null, reason: SKIP_REASONS.APPLY_FAILED };
+  if (!commandSucceeded(applyResult)) {
+    return { ok: false, width: null, reason: SKIP_REASONS.APPLY_FAILED, message: viewportFailureMessage(applyResult) };
+  }
+  if (!size) await ensureAppDocument();
 
   const measuredRead = await evalJson(run, measuresNs.VIEWPORT_WIDTH_EVAL);
   if (!measuredRead.ok) return { ok: false, width: null, reason: SKIP_REASONS.MEASURE_FAILED };
@@ -1757,7 +1791,7 @@ async function applyViewport(run, viewport, measuresNs) {
   if (!Number.isFinite(measured)) return { ok: false, width: null, reason: SKIP_REASONS.MEASURE_FAILED };
   return measured === expected
     ? { ok: true, width: measured }
-    : { ok: false, width: measured, reason: SKIP_REASONS.DEVICE_MISMATCH };
+    : { ok: false, width: measured, expectedWidth: expected, reason: SKIP_REASONS.DEVICE_MISMATCH };
 }
 
 /**

@@ -19,6 +19,9 @@ import { SESSION_KEY_ALIASES, WAVE_KEY_ALIASES } from './constants.mjs';
 // Keyed by session_id (or '<unknown>'). Each unique id warns at most once
 // per process, preventing log-spam on large sessions.jsonl files.
 const _warnedMissingSchemaVersion = new Set();
+// One warning per process for model-visible history. A symbol cannot collide
+// with any real session ID or suppress a later diagnostic in the local CLI.
+const ANONYMOUS_HISTORY = Symbol('anonymous history');
 
 // ---------------------------------------------------------------------------
 // Internal helper (intentional duplication — Option 1 submodule isolation,
@@ -147,9 +150,10 @@ export function normalizeWaveKeys(entry) {
  * Idempotent: normalize(normalize(x)) deep-equals normalize(x).
  *
  * @param {any} entry
+ * @param {{includeSessionIds?: boolean}} [options] Set false for model-visible diagnostics.
  * @returns {any} normalized entry (or original if non-object)
  */
-export function normalizeSession(entry) {
+export function normalizeSession(entry, options = {}) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
 
   const next = { ...entry };
@@ -172,11 +176,12 @@ export function normalizeSession(entry) {
     // Preserve existing version.
   } else {
     next.schema_version = 0;
-    const warnKey = next.session_id ?? '<unknown>';
+    const warnKey = options?.includeSessionIds === false ? ANONYMOUS_HISTORY : (next.session_id ?? '<unknown>');
     if (!_warnedMissingSchemaVersion.has(warnKey)) {
       _warnedMissingSchemaVersion.add(warnKey);
+      const diagnosticId = warnKey === ANONYMOUS_HISTORY ? '<redacted>' : warnKey;
       console.error(
-        `[sessions] WARN: record missing schema_version (session_id=${warnKey}); treating as schema_version=0 (pre-versioning legacy)`
+        `[sessions] WARN: record missing schema_version (session_id=${diagnosticId}); treating as schema_version=0 (pre-versioning legacy)`
       );
     }
   }

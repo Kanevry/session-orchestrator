@@ -1,8 +1,11 @@
 import { isBuiltin } from 'node:module';
-import { dirname, relative, resolve } from 'node:path';
+import { dirname, relative as nativeRelative, resolve, sep } from 'node:path';
 import { parse } from '@babel/parser';
 import { build } from 'esbuild';
 import { syntaxNodes } from './claude-full-assets.mjs';
+
+// esbuild metadata and ESM specifiers use '/', even with Windows paths.
+const relative = (from, to) => nativeRelative(from, to).split(sep).join('/');
 
 const options = { charset: 'utf8', platform: 'node', target: 'node24', format: 'esm', write: false, bundle: true, minify: true, logLevel: 'silent' };
 
@@ -142,15 +145,53 @@ export async function groupSharedChunks(repoRoot, outDir, result, outputs) {
       }
     }
   }
-  if (!groups.size) return;
+  // The compiler sometimes emits an entry that only renames a chunk's
+  // exports. Reuse its public path if this preserves the exact static load
+  // order. Dynamic imports must keep their original namespace.
+  const promoted = new Map();
+  const canonical = path => membership.get(path)?.file ?? path;
+  function staticClosure(target) {
+    const loaded = new Set([target]);
+    for (const dep of loaded) {
+      for (const member of groups.get(dep) ?? [dep]) {
+        for (const edge of meta.get(member).imports) {
+          if (!edge.external && edge.kind === 'import-statement') loaded.add(canonical(resolve(repoRoot, edge.path)));
+        }
+      }
+    }
+    return loaded;
+  }
+  for (const [file, info] of meta) {
+    if (chunk(file) || !outputs.has(file) || !info.entryPoint || Object.keys(info.inputs).length || !info.exports.length) continue;
+    if (!info.imports.length || info.imports.some(edge => edge.external || edge.kind !== 'import-statement')) continue;
+    const target = resolve(repoRoot, info.imports[0].path);
+    const impl = meta.get(target);
+    if (!impl || !chunk(target) || !outputs.has(target) || impl.entryPoint || dynamic.has(target) || membership.has(target) ||
+        !Object.hasOwn(impl.inputs, info.entryPoint) || impl.exports.length !== info.exports.length ||
+        !Number.isFinite(signature(target).depth)) continue;
+    // Additional side-effect imports must already run via the first import.
+    const loaded = staticClosure(target);
+    if (info.imports.some(edge => !loaded.has(canonical(resolve(repoRoot, edge.path))))) continue;
+    const [head, ...rest] = parse(Buffer.from(outputs.get(file)).toString(), { sourceType: 'module' }).program.body;
+    const tail = rest.pop();
+    if (head?.type !== 'ImportDeclaration' || tail?.type !== 'ExportNamedDeclaration' || tail.source ||
+        !rest.every(n => n.type === 'ImportDeclaration' && !n.specifiers.length)) continue;
+    const names = new Map(tail.specifiers.map(s => [s.local?.name, s.exported?.name]));
+    const aliases = new Map(head.specifiers.map(s => [s.imported?.name, names.get(s.local?.name)]));
+    if (aliases.size !== impl.exports.length || !impl.exports.every(name => aliases.get(name))) continue;
+    promoted.set(file, [target]);
+    membership.set(target, { file, aliases });
+  }
+  if (!groups.size && !promoted.size) return;
   function exportList(file, reverse) {
-    const { prefix } = membership.get(file);
+    const { prefix, aliases } = membership.get(file);
+    if (aliases) return [...aliases].map(([key, name]) => name + ' as ' + key).join(', ');
     return meta.get(file).exports.map((name) => reverse ? prefix + name + ' as ' + name : name + ' as ' + prefix + name).join(', ');
   }
   const rewritten = new Map();
   for (const file of [...outputs.keys(), ...groups.keys()]) {
     if (membership.has(file)) continue;
-    const members = groups.get(file) ?? [];
+    const members = groups.get(file) ?? promoted.get(file) ?? [];
     const externalPath = (target) => './' + relative(dirname(file), target);
     const compiled = await build({
       ...options, entryPoints: [file], outfile: file,
@@ -169,10 +210,19 @@ export async function groupSharedChunks(repoRoot, outDir, result, outputs) {
           // A lazy consumer needs the original namespace, including live
           // bindings, without moving evaluation into the entry's static imports.
           let contents = Buffer.from(outputs.get(path)).toString();
-          if (contents.includes('import(')) {
+          if (/\bimport\s*['"(]/.test(contents)) {
             const ast = parse(contents, { sourceType: 'module', createImportExpressions: true });
             const edits = [];
             for (const node of syntaxNodes(ast.program)) {
+              // Importing for side effects needs no bindings from the facade.
+              if (node.type === 'ImportDeclaration' && !node.specifiers.length) {
+                const target = resolve(dirname(path), node.source.value);
+                const dep = membership.get(target);
+                if (dep && !members.includes(target)) {
+                  const url = './' + relative(dirname(path), dep.file);
+                  edits.push({ start: node.source.start, end: node.source.end, expr: JSON.stringify(url) });
+                }
+              }
               if (node.type !== 'ImportExpression' || node.source.type !== 'StringLiteral') continue;
               const group = membership.get(resolve(dirname(path), node.source.value));
               if (!group) continue;

@@ -96,16 +96,32 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2rem 0; }
 .brand:hover { color: var(--accent); }
 .brand-version { color: var(--fg-2); font: 400 .7rem var(--font-body); letter-spacing: 0; }
 .brand-mark { width: 30px; height: 30px; flex: 0 0 30px; background: url("/brand/a3-terminalmodule/mark-on-dark.svg") center / contain no-repeat; }
-.nav { display: flex; gap: 24px; align-items: center; }
+.nav { display: flex; gap: 16px; align-items: center; }
+.top > .wrap > .nav a { min-width: 44px; justify-content: center; }
 .nav a { display: inline-flex; align-items: center; min-height: 44px; color: var(--fg-2); font-size: .8rem; text-decoration: none; }
 .nav a:hover { color: var(--fg); }
 .lang { display: flex; align-items: center; gap: 4px; margin: 0; font-size: .7rem; }
 .lang a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; padding: 8px 6px; text-decoration: none; color: var(--fg-2); }
 .lang [aria-current] { color: var(--accent); }
 .nav-menu { position: relative; display: none; }
-.nav-menu > summary { list-style: none; cursor: pointer; padding: 10px; border: 1px solid var(--line); border-radius: 5px; min-height: 44px; font-size: .8rem; }
+.nav-menu > summary { min-width: 44px; text-align: center; list-style: none; cursor: pointer; padding: 10px; border: 1px solid var(--line); border-radius: 5px; min-height: 44px; font-size: .8rem; }
 .nav-menu > summary::-webkit-details-marker { display: none; }
-.nav-menu > .nav { position: absolute; right: 0; top: calc(100% + 12px); min-width: 220px; padding: 14px 20px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 18px 50px #0006; display: flex; align-items: stretch; flex-direction: column; gap: 0; }
+.nav-menu > summary:focus-visible { outline-offset: -3px; }
+.nav-menu > .nav {
+  /* Keep the language link reachable in landscape below the sticky header. */
+  max-height: calc(100vh - var(--top-h) - 12px);
+  max-height: calc(100dvh - var(--top-h) - 12px);
+  overflow-y: auto;
+  position: absolute; right: 0; top: calc(100% + 12px); min-width: 220px; padding: 14px 20px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 18px 50px #0006; display: flex; align-items: stretch; flex-direction: column; gap: 0; }
+/* A browser minimum font size can widen the German links without changing
+   the computed em. Let their rendered character width trigger the menu too. */
+.top { container-type: inline-size; }
+@container (width < max(30em + 480px, 90ch + 250px)) {
+  .top > .wrap > .nav, .top > .wrap:has(.top-install) > .lang { display: none; }
+  .nav-menu { display: block; }
+  .top .brand { white-space: normal; }
+}
+
 .hero-sec { padding: 60px 0 0; }
 .hero-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; align-items: center; }
 .hero-copy { padding-block: 26px 32px; min-width: 0; }
@@ -189,12 +205,18 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2rem 0; }
 .install-body p.small { font-size: .85rem; max-width: 84ch; }
 .install-deps > summary { cursor: pointer; padding-block: 12px; font-size: .85rem; color: var(--fg-2); }
 .install-guide { color: var(--fg-2); margin: 24px 0 0; font-size: .85rem; }
-.cmd { position: relative; padding: 15px 98px 15px 18px; border: 1px solid var(--line); border-radius: 7px; background: var(--code-bg); max-width: 100%; margin: 0 0 16px; }
-.cmd > code,.cmd > span { display: block; overflow-x: auto; white-space: nowrap; min-width: 0; padding-block: 2px; font-size: var(--text-code); }
-.cmd > pre.code { background: transparent; border: 0; padding: 2px 0; margin: 0; white-space: pre; min-width: 0; font-size: var(--text-code); }
+.cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 8px 8px 8px 18px; border: 1px solid var(--line); border-radius: 7px; background: var(--code-bg); max-width: 100%; margin: 0 0 16px; }
+.cmd > code,.cmd > span,.cmd > pre.code { flex: 1 1 12rem; min-width: 0; white-space: break-spaces; overflow-wrap: anywhere; padding-block: 2px; font-size: var(--text-code); }
+#top .cmd > code { word-break: break-all; text-wrap: balance; }
+.cmd > pre.code { background: transparent; border: 0; padding-inline: 0; margin: 0; }
 .code { border: 1px solid var(--line); border-radius: 7px; background: var(--code-bg); color: var(--fg); font-family: var(--font-mono); font-size: var(--text-code); line-height: 1.65; padding: 16px 18px; overflow-x: auto; margin: 0 0 1rem; max-width: 100%; }
-.copy { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); min-width: 72px; min-height: 44px; padding: 4px 8px; border: 1px solid #555c62; border-radius: 5px; background: var(--surface); color: var(--fg); cursor: pointer; font-size: .73rem; }
+.cmd > .copy { margin-left: auto; }
+.copy { min-width: 72px; min-height: 44px; padding: 4px 8px; border: 1px solid #555c62; border-radius: 5px; background: var(--surface); color: var(--fg); cursor: pointer; font-size: .73rem; }
+.cmd-row .copy:focus-visible { outline-offset: -3px; }
 .copy:hover { border-color: var(--accent); color: var(--accent); }
+/* ui.js moves the live region directly under body once copy is wired.
+   Reserve the button space while loading to keep commands in place. */
+body:not(:has(> .sr[role="status"][aria-live="polite"])) button.copy[data-copy] { visibility: hidden; }
 .technical-sec { background: #141618; }
 .technical-detail { border-top: 1px solid var(--line); scroll-margin-top: 96px; }
 .technical-detail:last-child { border-bottom: 1px solid var(--line); }
@@ -232,6 +254,8 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2rem 0; }
 .end-grid { display: flex; gap: 40px; justify-content: space-between; align-items: center; }
 .end p:not(.eyebrow) { color: var(--fg-2); max-width: 48ch; margin-bottom: 0; }
 .end .btn { flex-shrink: 0; }
+#support .end-grid { flex-wrap: wrap; }
+html:has(#support .end-grid) { scroll-padding-bottom: 12px; }
 .foot { padding-block: 38px 30px; border-top: 1px solid var(--line); }
 .footer-main { display: flex; align-items: center; flex-wrap: wrap; gap: 18px; margin-bottom: 28px; }
 .footer-main p { margin: 0; font-size: .75rem; color: var(--fg-2); }
@@ -240,7 +264,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2rem 0; }
 .footer-main p a { display: inline-block; padding-block: 4px; }
 .footer-links { display: flex; justify-content: space-between; align-items: center; gap: 24px; font-size: .75rem; }
 .footer-links nav { display: flex; flex-wrap: wrap; gap: 8px 24px; }
-.footer-links a { color: var(--fg-2); display: inline-flex; align-items: center; justify-content: center; min-height: 32px; min-width: 24px; }
+.footer-links a { color: var(--fg-2); display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; }
 .footer-links .support-link { color: var(--fg-2); text-decoration-color: #697078; }
 .foot .cols { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 28px; margin-bottom: 24px; }
 .foot .cols ul { padding: 0; list-style: none; }.foot .cols a { color: var(--fg-2); }
@@ -263,7 +287,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2rem 0; }
   html[lang='de'] .hero-copy .h-display { font-size: clamp(2.85rem,4.45vw,3.875rem); }
 }
 @media (max-width: 1100px) {
-  .top > .wrap { gap: 16px; }.nav { gap: 16px; }.brand-version { display: none; }
+  .top > .wrap { gap: 16px; }.nav { gap: 12px; }.brand-version { display: none; }
   .hero-grid { gap: 28px; }
   .hero-copy .cta { gap: 10px; }.hero-copy .btn { font-size: .8rem; padding-inline: 15px; gap: 10px; }
   .harness-strip { gap: 22px; }.harness-strip ul { gap: 20px; font-size: 1rem; }.harness-strip > a { display: none; }
@@ -287,12 +311,17 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2rem 0; }
   .grid-12 { display: block; }.grid-12 > * + * { margin-top: 22px; }
   .footer-links { flex-direction: column; align-items: flex-start; gap: 12px; }
   .guide-page #top { padding-top: 50px; }
-  .cmd > code,.cmd > pre.code,pre.code { white-space: pre-wrap; overflow-wrap: anywhere; }
+  pre.code { white-space: pre-wrap; overflow-wrap: anywhere; }
 }
 @media (max-width: 600px) {
   .feature-grid { grid-template-columns: 1fr; }.feature { padding: 24px 20px; }.go-steps { grid-template-columns: 1fr; gap: 16px; }
   :root { --sec-pad: 58px; --top-h: 67px; }.wrap { padding-inline: 20px; }
   body { font-size: .9375rem; }.brand { font-size: .9rem; gap: 8px; }.brand-mark { width: 26px; height: 26px; flex-basis: 26px; }
+  @container (width < 20em) {
+    .top > .wrap { flex-wrap: wrap; }
+    .nav-menu { position: static; }
+    .nav-menu > .nav { inset-inline: 14px; --top-h: 4rem; }
+  }
   .top > .wrap { min-height: 66px; gap: 8px; }.lang { gap: 0; }.lang a { padding-inline: 5px; font-size: .65rem; }
   .nav-menu > summary { padding: 10px 8px; font-size: .7rem; }
   .hero-sec { padding-top: 22px; }.hero-copy .h-display { font-size: clamp(2.2rem,8.3vw,3.125rem); margin-bottom: 22px; letter-spacing: -.055em; }
@@ -309,7 +338,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2rem 0; }
   .handover p { flex-direction: column; align-items: flex-start; gap: 4px; }.workflow-note { grid-template-columns: 1fr; gap: 12px; }.workflow-note a { grid-column: 1; }
   .story-copy p { font-size: 1rem; }.install-option > summary { min-height: 80px; flex-wrap: wrap; gap: 2px; }.install-name { flex-basis: 100%; min-width: 0; font-size: 1.35rem; }
   .install-option > summary > .meta { font-size: .7rem; }.install-body p.small { font-size: .8rem; }
-  .cmd { padding: 13px 90px 13px 12px; }.cmd > code,.cmd > pre.code { font-size: .72rem; }.copy { min-height: 44px; min-width: 67px; font-size: .68rem; }
+  .cmd { padding-left: 12px; }.cmd > code,.cmd > pre.code { font-size: .72rem; }.copy { min-height: 44px; min-width: 67px; font-size: .68rem; }
   .technical-detail > summary { font-size: 1.15rem; min-height: 80px; }.table,.kv { table-layout: fixed; font-size: .8rem; }.table th,.table td,.kv th,.kv td { padding: 10px 6px; overflow-wrap: anywhere; }
   .proof,.proof tbody,.proof tr,.proof td { display: block; width: 100%; }.proof thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }.proof tr { border-bottom: 1px solid var(--line); padding-block: 10px; }.proof td { border: 0; padding-inline: 0; }.proof td::before { content: attr(data-label); display: block; color: var(--fg); font-size: .65rem; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 5px; }
   .measured-line { gap: 12px; font-size: .85rem; margin-bottom: 24px; }.measured-line > .n { font-size: 1.9rem; }
@@ -394,6 +423,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2rem 0; }
 .how-sec .film { margin-top: 64px; }
 
 .choose-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.choose-grid.choose-pairs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .choose-card { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 22px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 .choose-start { border-color: var(--accent); }
 .choose-when { margin: 0; font: 500 1.2rem/1.3 var(--font-display); letter-spacing: -.02em; }
@@ -467,7 +497,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2rem 0; }
   .choose-grid, .connect-facts { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 600px) {
-  .choose-grid, .connect-facts { grid-template-columns: 1fr; }
+  .choose-grid, .choose-grid.choose-pairs, .connect-facts { grid-template-columns: 1fr; }
   .how-stage { aspect-ratio: 640 / 300; }
   .tools-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .tools-table, .tools-table tbody, .tools-table tr, .tools-table th, .tools-table td { display: block; width: 100%; }
@@ -499,7 +529,6 @@ h1, h2, h3, h4 { overflow-wrap: break-word; hyphens: auto; }
 }
 /* Footer links: 44px+ hit area on small screens, visible spacing unchanged (#1767). */
 @media (max-width: 600px) {
-  .footer-links a { min-height: 44px; margin-block: -6px; }
   .foot .cols a { display: inline-block; padding-block: 9px; margin-block: -9px; }
 }
 /* #1776: Codex form in the hero, glossary, phone layout for strip, tools, artifacts, diagram. */
@@ -560,7 +589,6 @@ h1, h2, h3, h4 { overflow-wrap: break-word; hyphens: auto; }
 .home .top > .wrap { gap: 28px; min-height: 72px; }
 .top-install { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border: 1px solid var(--accent); border-radius: 8px; color: var(--accent); font: 500 .86rem/1 var(--font-display); text-decoration: none; white-space: nowrap; }
 .top-install:hover { background: var(--accent); color: var(--accent-fg); }
-.nav-menu .menu-de { margin-top: 6px; border-top: 1px solid var(--line); }
 
 /* Hero */
 .home .hero-top { position: relative; padding-top: clamp(20px, 2.8vw, 40px); }
@@ -601,7 +629,7 @@ h1, h2, h3, h4 { overflow-wrap: break-word; hyphens: auto; }
 .home .lab .h-cmd { display: block; margin: 0 0 10px; font: 500 1rem/1 var(--font-mono); letter-spacing: 0; color: var(--accent); }
 .home .lab-yes { font-size: 1.9rem; line-height: 1.04; letter-spacing: -.04em; }
 .home .lab-rounds { left: 0; right: 0; padding-top: calc(1rem + 10px); text-align: center; white-space: normal; font-size: 1.32rem; text-wrap: balance; }
-.home .lab-done { white-space: normal; width: 200px; }
+.home .lab-done { white-space: normal; width: min(16vw, 200px); }
 /* The real line from /session: sits above the dashed plan, left of the yes. */
 .home .yes-card { position: absolute; z-index: 8; bottom: 30px; right: -26px; width: min(300px, 23vw); padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 18px 50px #0006; text-align: left; white-space: normal; transition: opacity .18s ease, transform .18s ease; }
 .home .yes-card .ck { display: block; margin-bottom: 6px; font: 400 .8rem/1.3 var(--font-body); color: var(--fg-2); }
@@ -628,6 +656,9 @@ h1, h2, h3, h4 { overflow-wrap: break-word; hyphens: auto; }
 .home .job-n { margin: 6px 0 0; font-size: .95rem; color: var(--fg-2); }
 .home .job-line { position: relative; min-height: 96px; }
 .home .callout { margin: 18px 0 0; padding: 12px 0 0; max-width: 620px; }
+/* Reserve the space used by rowThread() before the first #install jump.
+   The final margins still come from the SVG layout in thread.js. */
+.js .home .callout { margin: 131px 0 0 255px; }
 .home .callout code { display: block; font: 400 .84rem/1.55 var(--font-mono); color: var(--fg-2); }
 .home .callout code + code { margin-top: 4px; }
 .home .callout strong { color: var(--fg); font-weight: 500; }
@@ -680,7 +711,9 @@ h1, h2, h3, h4 { overflow-wrap: break-word; hyphens: auto; }
 .home .toolbox { display: grid; grid-template-columns: 380px minmax(0, 1fr); column-gap: 48px; margin-top: 56px; align-items: start; }
 .home .tool-list { display: flex; flex-direction: column; gap: 6px; }
 html:not(.js) .home .tool-list { display: none; }
+html:not(.js) .home .panel { grid-column: 1 / -1; }
 .home .tool { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 16px; width: 100%; padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: transparent; color: var(--fg); text-align: left; cursor: pointer; }
+.home .tool:focus-visible { outline-offset: -3px; }
 .home .tool[aria-selected="true"] { background: var(--surface); border-color: color-mix(in srgb, var(--fg-2) 40%, var(--line)); }
 .home .tool b { font: 500 1.3rem/1.1 var(--font-display); letter-spacing: -.03em; color: var(--fg); }
 .home .tool small { grid-column: 1; font-size: .9rem; color: var(--fg-2); }
@@ -697,11 +730,16 @@ html:not(.js) .home .pane + .pane { margin-top: 26px; padding-top: 20px; border-
 .home .pane p strong { color: var(--fg); font-weight: 600; }
 .home .pane .then { margin-top: 14px; }
 .home .pane code.i { color: var(--accent); font-size: .86em; white-space: nowrap; }
+.home #p-claude code.i, .home .cmd-row .nw { white-space: normal; }
 .home .cmd-row { display: flex; align-items: stretch; margin: 0 0 6px; background: var(--code-bg); border-radius: 8px; overflow: hidden; }
 .home .cmd-row code { flex: 1; min-width: 0; padding: 10px 12px; font-size: .8rem; line-height: 1.45; color: var(--fg); overflow-wrap: anywhere; }
 .home .cmd-row code b { color: var(--accent); font-weight: 400; }
 .home .cmd-row .copy { position: static; transform: none; flex: 0 0 auto; min-width: 66px; min-height: 44px; padding: 0 14px; border: 0; border-left: 1px solid var(--line); border-radius: 0; background: transparent; color: var(--fg-2); font: 500 .8rem/1 var(--font-body); }
 .home .cmd-row .copy:hover { color: var(--fg); }
+/* thread.js sets .js separately from the copy handlers in ui.js. */
+@media (scripting: none) {
+  button.copy[data-copy] { display: none; }
+}
 /* ux-grill target-size-floor: standalone links in the lead band and the
    install notes measured 20 to 22 px high. */
 .home #lead p a, .home #install p a { display: inline-block; padding-block: 3px; }
@@ -739,12 +777,31 @@ html:not(.js) .home .pane + .pane { margin-top: 26px; padding-top: 20px; border-
   .home .act { width: 320px; }
   .home .lab-yes { font-size: 1.6rem; }
   .home .lab { font-size: 1.22rem; }
-  .home .lab-done { width: 160px; }
+  .home .lab-done { width: min(16vw, 160px); }
   .home .toolbox { grid-template-columns: 320px minmax(0, 1fr); }
+}
+@media (max-width: 1024px) {
+  /* Leave room for the offset example under the second loop. */
+  .home .job { grid-template-columns: minmax(0, 1fr); row-gap: 14px; }
+  /* The home header scrolls away. Clear the page and section insets on
+     anchor navigation, keeping at least 24px before the heading. */
+  .home #install { scroll-margin-top: -168px; }
+  .home #install .h2 { max-width: none; font-size: clamp(1.75rem, 7vw, 2.4rem); line-height: 1.04; }
+  .home .toolbox { grid-template-columns: minmax(240px, 32%) minmax(0, 1fr); gap: 12px 20px; margin-top: 16px; }
+  .home .tool { padding: 5px 12px; gap: 0 10px; line-height: 1.15; }
+  .home .tool .str svg { width: 50px; height: 20px; }
+  .home .panel { padding: 12px 14px; }
+  .home .panel .need { margin-bottom: 8px; padding-bottom: 6px; }
+  .home .pane code.i { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (min-width: 721px) and (max-width: 1024px) {
+  /* Keep the caption to the left of the thread drawn through the center. */
+  .home #next .cap { max-width: calc(50% - 60px); }
 }
 @media (max-width: 959px) {
   .home .top > .wrap { gap: 14px; }
-  .home .top > .wrap > .lang { display: none; }
+  /* Keep the language link in the mobile menu beside the install action. */
+  .top > .wrap:has(.top-install) > .lang { display: none; }
 }
 /* Phone: the thread runs down the left edge, everything sits right of it. */
 @media (max-width: 720px) {
@@ -777,17 +834,16 @@ html:not(.js) .home .pane + .pane { margin-top: 26px; padding-top: 20px; border-
   .home .h-proof { row-gap: 34px; margin-top: 40px; }
   .home .said .mono, .home .fl { font-size: .8rem; }
   .home .jobs { margin-top: 36px; }
-  .home .job { grid-template-columns: minmax(0, 1fr); row-gap: 14px; padding: 22px 0; }
+  .home .job { padding: 22px 0; }
   .home .job-line { min-height: 64px; }
   .home .callout { padding-top: 6px; }
+  .js .home .callout { margin: 96px 0 0; }
   .home .callout code { font-size: .78rem; }
   .home .lesson { margin-top: 48px; row-gap: 30px; }
   .home .stops { flex-direction: column; gap: 22px; }
   .home .stop, .home .stop:last-child, .home .stop:nth-child(2) { text-align: left; padding: 0 0 0 26px; max-width: none; }
   .home .stop .sdot, .home .stop:nth-child(2) .sdot, .home .stop:last-child .sdot { left: 0; right: auto; margin-left: 0; top: .7em; }
-  .home .toolbox { margin-top: 36px; row-gap: 16px; }
-  .home .tool { padding: 13px 14px; }
-  .home .panel { padding: 16px 14px; }
+  .home #install .h-lede { margin-top: 8px; }
   .home .limits { grid-template-columns: minmax(0, 1fr); gap: 20px; margin-top: 32px; }
   .home .band { padding-top: 88px; padding-left: calc(var(--pad) + 46px); }
   .home .band-in { grid-template-columns: minmax(0, 1fr); row-gap: 18px; }
@@ -798,17 +854,45 @@ html:not(.js) .home .pane + .pane { margin-top: 26px; padding-top: 20px; border-
   .home .what { font-size: 1.08rem; margin: 0 0 18px; }
   .home .foot { margin-top: 80px; }
 }
-@media (max-width: 400px) { .home .pane code.i { white-space: normal; overflow-wrap: anywhere; } }
 /* Keep a flag whole when the command wraps at 320 px: break at spaces, never at "--no-|interview" (#2087). */
 .home .pane code.i .nw { white-space: nowrap; }
-@media (max-width: 359px) { .top-install { display: none; } }
+@media (max-width: 359px) {
+  /* On /commands the header is the only direct route to installation. */
+  .home .top > .wrap { gap: 6px; padding-inline: 14px; }
+  .top .brand { white-space: normal; }
+  .nav-menu:has(+ .top-install) > .nav { min-width: 190px; }
+}
+
+/* A minimum font size can leave less room than the wordmark needs.
+   Keep the full link name for assistive technology and show the mark
+   when even "orchestrator" cannot fit beside the menu and install link. */
+@media (max-width: 720px) {
+  .top > .wrap:has(.top-install) > .brand {
+    flex: 1 1 0;
+    min-width: 44px;
+    container: wordmark / inline-size;
+  }
+  @container wordmark (width < calc(10ch + 34px)) {
+    .brand-mark { display: block; }
+    .brand > span:not([class]) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+  }
+  /* Align the open menu to the header even when its button moves left. */
+  .top .nav-menu:has(+ .top-install) { position: static; }
+  .top .nav-menu:has(+ .top-install) > .nav { inset-inline: 14px; }
+}
+
 @media print { .thread-svg, .top-install, .home .tool-list { display: none; } .home .pane[hidden] { display: block; } }
 
 /* ---- #2472 w2-1: one header on every page, hero with canon text and the install line. */
 /* Same header inset everywhere: the home page widens .wrap to 1440px, so the header does too. */
 .top > .wrap { max-width: 1440px; }
 .nav-menu .menu-de { margin-top: 6px; border-top: 1px solid var(--line); }
-@media (max-width: 959px) { .commands-page .top > .wrap > .lang { display: none; } }
 @media (max-width: 600px) { .top-install { padding: 0 12px; font-size: .82rem; } }
 
 /* Hero: headline left, subline + install line + button right, all in the flow. */

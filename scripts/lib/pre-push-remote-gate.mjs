@@ -9,7 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { readConfigFile } from './config/io.mjs';
 import { _parseRemoteHosts } from './config/remote-hosts.mjs';
 import { isMainModule } from './is-main-module.mjs';
-import { admitSuiteCounts, joinGateKillFields } from './gates/gate-helpers.mjs';
+import { admitSuiteCounts, gateDurationsFromEnvelope, joinGateKillFields } from './gates/gate-helpers.mjs';
 import { resolveWaveNumber } from './quality-gate-wave.mjs';
 import { spawnSync } from './native-command.mjs';
 
@@ -387,11 +387,14 @@ export async function runRemoteGate({ tree, sha, ledgerRoot, env = process.env, 
       // Why a red test step got no re-run (#1673) — never beside a re-run that ran.
       const rerunSkipped = hasRerun ? null : admitRerunSkipped(report?.test?.rerun_skipped);
       const waveNumber = resolveWaveNumber(ledgerRoot);
+      // Per-check run times measured on the remote host (#2392); `host` says which.
+      const gateDurations = gateDurationsFromEnvelope(report);
       await emitEvent(`orchestrator.quality_gate.${passed ? 'passed' : 'failed'}`, {
         variant: 'full-gate', exit_code: passed ? 0 : 1, remote_host: alias, host: alias, host_source: hostSource, duration_ms: durationMs,
         pushed_sha: sha, ...sessionAttribution(ledgerRoot),
         ...joinGateKillFields({ outer: {}, gateStdout: JSON.stringify(report) }),
         ...(counts ? { counts } : {}),
+        ...(gateDurations ? { gate_durations: gateDurations } : {}),
         ...(waveNumber !== null ? { wave_number: waveNumber } : {}),
         ...(report?.test?.failed_files?.length ? { failed_files: report.test.failed_files } : {}),
         ...(hasRerun ? { rerun: { files: report.test.rerun.files, status: report.test.rerun.status } } : {}),

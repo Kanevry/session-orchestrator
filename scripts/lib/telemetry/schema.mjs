@@ -16,7 +16,7 @@
  *   schema_version   1
  *   anon_id          set downstream by ensureAnonId (anon-id.mjs) — NOT here
  *   sent_at          ISO 8601 string (passed in as `now`)
- *   plugin_version   package.json version at SO_PLUGIN_ROOT, or 'unknown'
+ *   plugin_version   package.json or shipped Claude manifest version, or 'unknown'
  *   platform         claude|codex|cursor|pi (+ 'other' fallback)
  *   os               normalizeOs(process.platform) — closed set, else 'other'
  *   arch             normalizeArch(process.arch) — closed set, else 'other'
@@ -31,11 +31,13 @@
  * The builder returns the record WITHOUT anon_id — the caller sets it via
  * ensureAnonId so the ID-rotation concern stays isolated in anon-id.mjs.
  *
- * This module reads files (package.json, the roster surface dirs) but writes
+ * This module reads files (version manifests, the roster surface dirs) but writes
  * none and holds no mutable runtime state.
  */
 
-import { getPlatform, getPluginRoot } from '../platform.mjs';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { getPlatform } from '../platform.mjs';
 import { enumerateSurface } from '../sunset/walker.mjs';
 import { readPluginVersionFromPackageJson } from '../bootstrap-lock-freshness.mjs';
 import { VALID_SESSION_PROFILES } from '../session-schema/constants.mjs';
@@ -168,12 +170,8 @@ export const SHARED_LIST_BOUNDS = Object.freeze({
 
 /** Enum fallbacks. */
 const VALID_PLATFORMS = Object.freeze(['claude', 'codex', 'cursor', 'pi']);
-// DELIBERATE ASYMMETRY, not a drift: this is the TELEMETRY type set and omits
-// `'unknown'`, which session-schema/constants.mjs VALID_SESSION_TYPES carries.
-// There `unknown` is a storable ledger value; here it is a NORMALIZER FALLBACK
-// (SESSION_TYPE_UNKNOWN below) that must never be reachable from the input set,
-// or "we could not tell" would be indistinguishable from a measured type. Not
-// unified with constants.mjs for exactly that reason.
+// Only measured modes belong here. Backfill stores the separate 'unknown'
+// sentinel when no mode was measured.
 const VALID_SESSION_TYPES = Object.freeze(['housekeeping', 'feature', 'deep']);
 const PLATFORM_OTHER = 'other';
 const SESSION_TYPE_OTHER = 'other';
@@ -274,10 +272,14 @@ export function projectUsagePing(input) {
 // Roster loader
 // ---------------------------------------------------------------------------
 
+// Keep both the allowed names and version tied to the executing installation.
+// An inherited PLUGIN_ROOT can point at an unrelated project.
+const INSTALL_URL = new URL('../../../', import.meta.url);
+const INSTALL_ROOT = fileURLToPath(INSTALL_URL);
+
 /**
  * Load the shipped plugin roster (skills + commands) from the on-disk surface.
- * Uses enumerateSurface() against SO_PLUGIN_ROOT (never process.cwd()) so the
- * roster reflects the INSTALLED plugin, not the operator's working directory.
+ * An isolated fixture can supply its own root.
  *
  * skills are returned prefixed with 'session-orchestrator:' (matching the names
  * recorded in skill-invocations.jsonl); commands are bare.
@@ -290,17 +292,7 @@ export function projectUsagePing(input) {
  * @returns {{skills: Set<string>, commands: Set<string>}}
  */
 export function loadRoster({ pluginRoot } = {}) {
-  const root = (typeof pluginRoot === 'string' && pluginRoot.trim() !== '')
-    ? pluginRoot
-    : getPluginRoot();
-
-  if (!isNonEmptyString(root)) {
-    process.stderr.write(
-      "[telemetry] WARN: plugin root unresolved — roster empty, all skill/command names project to 'other'\n",
-    );
-    return { skills: new Set(), commands: new Set() };
-  }
-
+  const root = typeof pluginRoot === 'string' && pluginRoot.trim() ? pluginRoot : INSTALL_ROOT;
   try {
     const surface = enumerateSurface(root);
     const skills = new Set((surface.skills ?? []).map((name) => `${SKILL_PREFIX}${name}`));
@@ -432,15 +424,27 @@ export function deriveDurationBucket(startedAtISO, completedAtISO) {
 // Field derivation helpers
 // ---------------------------------------------------------------------------
 
-/**
- * Plugin version from package.json at SO_PLUGIN_ROOT; 'unknown' on any failure.
- * Single-sourced through readPluginVersionFromPackageJson (bootstrap-lock-freshness.mjs),
- * whose null return (missing/unparseable package.json or non-string version) maps to 'unknown'.
- */
+// Claude Full ships the plugin manifest and omits package.json.
 function resolvePluginVersion() {
-  const root = getPluginRoot();
-  if (!isNonEmptyString(root)) return 'unknown';
-  return readPluginVersionFromPackageJson(root) ?? 'unknown';
+  let version = readPluginVersionFromPackageJson(INSTALL_ROOT);
+  if (version === null) {
+    try {
+      const file = new URL('.claude-plugin/plugin.json', INSTALL_URL);
+      const manifest = JSON.parse(readFileSync(file, 'utf8'));
+      if (manifest.name === 'session-orchestrator') version = manifest.version;
+    } catch { /* Missing or malformed manifest. */ }
+  }
+  return isUsagePingVersion(version) ? version : 'unknown';
+}
+
+/**
+ * Apply the client suffix policy and ingest length cap to fresh and queued v1 pings.
+ * @param {unknown} version
+ * @returns {boolean}
+ */
+export function isUsagePingVersion(version) {
+  return typeof version === 'string' && version.length <= 32 &&
+    /^\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]+)?$/.test(version);
 }
 
 /** Normalize the detected platform to the closed enum (+ 'other' fallback). */
@@ -450,6 +454,7 @@ function normalizePlatform(platform) {
 
 /** Normalize the session type to the closed enum (+ 'other' fallback). */
 function normalizeSessionType(sessionType) {
+  if (sessionType === SESSION_TYPE_UNKNOWN) return SESSION_TYPE_UNKNOWN;
   if (VALID_SESSION_TYPES.includes(sessionType)) return sessionType;
   // ABSENT ≠ UNRECOGNISED. A missing/blank value means nothing was measured
   // (`unknown`); a present-but-unlisted value means something WAS measured and

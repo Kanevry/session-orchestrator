@@ -230,10 +230,13 @@ export function runImportCheck(absFile, timeoutMs) {
       // scripts/lib/sunset/walker.mjs walks the repo for ~3.9 s and is then
       // SIGTERMed at the budget). The path travels in the environment instead.
       // The env is minimal and deliberately drops NODE_OPTIONS — an inherited
-      // --require/--import would run foreign code inside the probe.
+      // --require/--import would run foreign code inside the probe. BUN_OPTIONS
+      // is kept for the same reason: run-node.sh sets it, and a Bun child
+      // without it reads .env and bunfig.toml of its cwd (#2516).
       env: {
         PATH: process.env.PATH ?? '',
         HOME: process.env.HOME ?? '',
+        BUN_OPTIONS: process.env.BUN_OPTIONS ?? '',
         SO_HOOK_PROFILE: 'off',
         SO_IMPORT_PROBE_TARGET: absFile,
       },
@@ -245,9 +248,9 @@ export function runImportCheck(absFile, timeoutMs) {
   // Node echoes the offending SOURCE line before the diagnostic, and that echo
   // also contains the word "Error" — anchor on the diagnostic shape
   // ("ReferenceError: x is not defined") so the report names the fault, not the
-  // source text that triggered it.
+  // source text that triggered it. Bun prints a plain Error as "error: boom".
   const lines = String(res.stderr ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
-  const diagnostic = lines.find((s) => /^[A-Za-z]*Error(:|\b)/.test(s));
+  const diagnostic = lines.find((s) => /^(?:[A-Za-z]*Error(:|\b)|error: )/.test(s));
   return diagnostic || lines.find((s) => /Error/.test(s)) || `import failed with exit ${res.status}`;
 }
 

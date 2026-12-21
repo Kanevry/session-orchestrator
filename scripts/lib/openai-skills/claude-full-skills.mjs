@@ -3,24 +3,34 @@ import { join, posix } from 'node:path';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 
+import { TEXT_BYTE_LIMIT } from '../directory-preflight.mjs';
+import { ExportRefusedError } from './package.mjs';
 import { instructionReferences } from './claude-full-census.mjs';
+import { OUTPUT_REWRITES } from './claude-full-checks.mjs';
 
 const markdown = unified().use(remarkParse);
+const rewrittenLater = new Set(OUTPUT_REWRITES.map(({ file }) => file));
 
 // Test suites and their fixtures exercise the source tree; they never run in
 // an installed plugin.
 export const TEST_PATH = /(?:^|\/)(?:tests|__tests__)\/|\.(?:test|spec)\.[^/]*$/;
 
-// _shared has no SKILL.md. Only these documents can lose their individual
-// paths. Other shared files are opened directly by installed skills.
+// _shared has no SKILL.md. These guides are reached through section links
+// and code spans. Keep direct reads and file-specific rewrites at their paths.
 const SHARED_REFERENCES = new Set([
   'skills/_shared/research-evidence.md',
   'skills/_shared/private-capability-context.md',
   'skills/_shared/lead-guided-mode.md',
+  'skills/_shared/monitor-patterns.md',
+  'skills/_shared/platform-tools.md',
 ]);
 
+// Group one-page guides without adding files to the directory edition.
+// Prefix each anchor with the skill name to distinguish identically named guides.
+const sharedGuides = /^skills\/(?:(?:brainstorm|debug|grill|peekaboo-driver|playwright-driver)\/soul|write-executable-plan\/plan-template)\.md$/;
+
 function referenceSection(skill, file) {
-  const path = posix.relative(skill, file);
+  const path = posix.relative(sharedGuides.test(file) ? 'skills' : skill, file);
   const anchor = 'ref-' + path.replace(/[^a-zA-Z0-9-]/gu, (ch) => '_' + ch.codePointAt(0).toString(16) + '_');
   return { file, anchor, dest: skill + '/references.md', header: '<a id="' + anchor + '"></a>\n\n## ' + path + '\n\n' };
 }
@@ -72,6 +82,42 @@ function namesMerged(merged, file, value) {
     [...merged.keys()].some((key) => key.startsWith(skill) && posix.basename(key) === posix.basename(path)));
 }
 
+// Only these inline code spans direct a runner to import a library. A CLI,
+// fenced example or link keeps its own path. Keys are stable within this
+// edition and keep same-named exports in separate module namespaces.
+const runnerLibraries = new Set([
+  'persona-panel/compare', 'persona-panel/threshold',
+  'autopilot/telemetry', 'discovery/helpers', 'test-runner/fingerprint',
+  'ux-grill/manifest', 'ux-grill/collect', 'ux-grill/compare', 'ux-grill/reconcile',
+  'ux-grill/pencil-coverage', 'ux-grill/paths', 'ux-grill/schema',
+  'session-schema/filters', 'learnings/sizing-subject', 'learnings/schema',
+  'hardware-pattern-detector', 'evolve/autopilot-effectiveness', 'evolve/autonomy-verdict',
+  'skill-evolution/candidate-intake', 'skill-evolution/blast-radius-classifier',
+  'skill-evolution/config-validation-gate', 'skill-evolution/engine', 'skill-evolution/mr-opener',
+]);
+
+export const RUNNER_API = 'scripts/lib/skill-api.mjs';
+
+function runnerMention(file, value, libraries) {
+  if (!/^skills\/(?:test-runner|ux-grill|evolve|persona-panel)\//.test(file)) return;
+  let id = /^scripts\/lib\/([\w/-]+)\.mjs(?::\d+)?$/.exec(value)?.[1];
+  let prefix = '';
+  if (file === 'skills/ux-grill/SKILL.md') {
+    if (value === 'schema.mjs' || value === 'reconcile.mjs') id = 'ux-grill/' + value.slice(0, -4);
+    if (value === 'findingsPath(repoRoot, runId)') {
+      id = 'ux-grill/paths';
+      prefix = '`' + value + '` and the other path helpers from ';
+    }
+  }
+  if (file === 'skills/persona-panel/SKILL.md' && value === 'scripts/lib/persona-panel/threshold.mjs::parseThreshold()') {
+    id = 'persona-panel/threshold';
+    prefix = '`parseThreshold()` from ';
+  }
+  if (!runnerLibraries.has(id)) return;
+  libraries.add(id);
+  return prefix + '`await load("' + id + '")`';
+}
+
 // Keep the source text, including fences, labels, titles and whitespace.
 // mdast positions identify actual links, reference definitions and code spans.
 // BV-004: a code span is rewritten when its whole value is a merged file path,
@@ -82,17 +128,34 @@ function namesMerged(merged, file, value) {
 // paths after other text, paths relative to skills/, and bare basenames of
 // files in a subdirectory (ambiguous by construction). Revisit when that
 // count grows or one of these forms gets an unambiguous resolution.
-function rewriteLinks(body, file, output, merged, files, stats) {
+function rewriteLinks(body, file, output, merged, files, stats, libraries, mirror) {
+  let firstLibrary;
   const from = posix.dirname(file);
   const to = posix.dirname(output);
   // Only the referring document moved. Resolve against its original directory.
   function relocatedPath(path) {
     if (from === to || !path || /^(?:\/|skills\/|[a-z][\w+.-]*:)/i.test(path)) return null;
     const target = posix.join(from, path);
+    if (target.endsWith('/') && [...files.keys()].some(f => f.startsWith(target))) return posix.relative(to, target) + '/';
     return files.has(target) && !merged.has(target) && !TEST_PATH.test(target) ? posix.relative(to, target) : null;
   }
   const pending = [[markdown.parse(body), false]];
   const edits = [];
+  const firstRead = new Map();
+  function readHint(node, target) {
+    if (!target?.readHint) return;
+    const at = node.position.end.offset;
+    // A guide moved into _shared is no longer a sibling of the calling skill.
+    const note = sharedGuides.test(target.file) &&
+      /^(?: in this skill directory| \(same directory as this SKILL\.md\))/.exec(body.slice(at));
+    const hint = { start: at, end: at + (note ? note[0].length : 0), url: target.readHint };
+    if (SHARED_REFERENCES.has(target.file)) { edits.push(hint); return; }
+    // Keep literal rewrite sites intact and never advertise a range that can still move.
+    if (!file.endsWith('/SKILL.md') || rewrittenLater.has(file) || rewrittenLater.has(target.dest)) return;
+    if (node.value?.includes('§') || /^\s*§/.test(body.slice(at))) return;
+    // A guide can be cited many times. Annotate its first whole-file reference only.
+    if (!firstRead.has(target) || at < firstRead.get(target).start) firstRead.set(target, hint);
+  }
   while (pending.length) {
     const [node, inLink] = pending.pop();
     const linkLike = ['link', 'linkReference'].includes(node.type);
@@ -103,8 +166,18 @@ function rewriteLinks(body, file, output, merged, files, stats) {
       }
     }
     // A code span inside link text is a label; the link destination is rewritten.
-    if (node.type === 'inlineCode' && !inLink) {
+    if (node.type === 'inlineCode' && !inLink && !mirror) {
       const value = node.value.trim();
+      const call = runnerMention(file, value, libraries);
+      if (call) {
+        const edit = { start: node.position.start.offset, end: node.position.end.offset, url: call };
+        // A second source-line pointer (filters.mjs:60 / :71) has no
+        // meaning in a compiled module. Preserve every surrounding line.
+        if (/:\d+$/.test(value)) edit.end += /^ \/ `:\d+`/.exec(body.slice(edit.end))?.[0].length ?? 0;
+        edits.push(edit);
+        if (!firstLibrary || edit.start < firstLibrary.start) firstLibrary = edit;
+        continue;
+      }
       const mention = MENTION.exec(value);
       const relocated = mention && relocatedPath(mention[1]);
       const found = !relocated && mention && mention[1].endsWith('.md') && mergedTarget(merged, file, mention[1]);
@@ -118,6 +191,7 @@ function rewriteLinks(body, file, output, merged, files, stats) {
           continue;
         }
         const { target, base } = found;
+        readHint(node, target);
         const path = base === 'rooted' ? target.dest : posix.relative(to, target.dest);
         edits.push({ start, end: start + mention[1].length + (fragment?.length ?? 0), url: path + '#' + target.anchor });
         if (stats) stats[base]++;
@@ -132,7 +206,9 @@ function rewriteLinks(body, file, output, merged, files, stats) {
     try { decoded = decodeURIComponent(href); } catch { continue; }
     const target = merged.get(posix.join(from, decoded)) ?? merged.get(decoded);
     const path = target ? posix.relative(to, target.dest) : relocatedPath(decoded);
-    if (!path) continue;
+    const remote = !path && mirror && decoded && !/^(?:\/|[a-z][\w+.-]*:)/i.test(decoded)
+      ? mirror(posix.join(from, decoded)) : null;
+    if (!path && !remote) continue;
     const start = node.children?.at(-1)?.position.end.offset ?? node.position.start.offset;
     const tail = body.slice(start, node.position.end.offset);
     const opener = node.type === 'definition' ? /^\s*\[(?:\\.|[^\]\\])*\]:\s*/ : /\]\(\s*/;
@@ -153,20 +229,83 @@ function rewriteLinks(body, file, output, merged, files, stats) {
       else if (ch === '(') depth++;
     }
     const suffix = target ? '#' + target.anchor : node.url.slice(href.length);
-    const url = path.split('/').map(encodeURIComponent).join('/') + suffix;
+    const url = (remote || path.split('/').map(encodeURIComponent).join('/')) + suffix;
+    if (node.type === 'link') readHint(node, target);
     edits.push({ start: start + destStart, end: start + end, url });
     // Some skills display the path itself as the link label, also in backticks.
     const label = node.children?.[0];
-    if ((!target || SHARED_REFERENCES.has(target.file)) && node.children?.length === 1 && label.value === href) {
+    if (!remote && (!target || SHARED_REFERENCES.has(target.file)) && node.children?.length === 1 && label.value === href) {
       const start = label.position.start.offset;
       const end = label.position.end.offset;
       edits.push({ start, end, url: body.slice(start, end).replace(href, url) });
     }
   }
+  // Each source document can be read separately by offset. Add no lines.
+  if (firstLibrary) firstLibrary.url += ' (use the named ESM export `load` from `${CLAUDE_PLUGIN_ROOT}/' + RUNNER_API + '`)';
+  edits.push(...firstRead.values());
   for (const edit of edits.sort((a, b) => b.start - a.start)) {
     body = body.slice(0, edit.start) + edit.url + body.slice(edit.end);
   }
   return body;
+}
+
+// Reuse the Markdown destination parser after a command moves or the final
+// inventory becomes available. A mirror only changes link destinations.
+export function rewriteDocumentLinks(body, file, output, files, mirror = undefined) {
+  return rewriteLinks(body, file, output, new Map(), files, undefined, new Set(), mirror);
+}
+
+// The profile schema returns absolute project paths. Only when a stock
+// file is absent can the evaluator use its merged section in this edition.
+function rewriteTestRubric(body, merged, runner) {
+  const script = "import { loadProfiles, getProfile } from 'scripts/lib/profiles/registry.mjs';";
+  const fallback = "const RUBRIC = hit.ok ? hit.profile.rubric : 'skills/test-runner/rubric-v2.md';";
+  if (!body.includes(script) && !body.includes(fallback)) return body;
+  const block = [script, 'const reg = await loadProfiles();', 'const hit = reg.ok ? getProfile(reg.profiles, PROFILE) : { ok: false };', fallback];
+  const start = body.indexOf(script);
+  const end = body.indexOf(fallback) + fallback.length;
+  const lines = body.slice(start, end).split('\n').map((line) => line.split('//')[0].trim());
+  if (body.split(script).length !== 2 || body.split(fallback).length !== 2 ||
+      lines.length !== block.length || lines.some((line, i) => line !== block[i])) {
+    throw new ExportRefusedError('Unexpected test-runner rubric selection');
+  }
+  const rows = [1, 2].map((version) => {
+    const file = 'skills/test-runner/rubric-v' + version + '.md';
+    const target = merged.get(file);
+    if (!target) throw new ExportRefusedError('Missing test-runner rubric: ' + file);
+    return `  [resolve('${file}'), '${target.dest}#${target.anchor}'],`;
+  });
+  // Keep the 24 KB agy skill body free of filesystem policy. Resolve the
+  // existing registry beside the built ESM entry, only when requested.
+  runner.rubric = `
+import { accessSync, constants, lstatSync, realpathSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
+export async function resolveRubric(projectRoot, profile) {
+  if (!isAbsolute(projectRoot) || realpathSync(projectRoot) !== realpathSync(process.cwd())) throw new Error('Run from the project root');
+  const { loadProfiles, getProfile } = await import(new URL('./profiles/registry.mjs', import.meta.url));
+  const reg = await loadProfiles();
+  if (!reg.ok && reg.error.code !== 'FILE_NOT_FOUND') throw reg.error;
+  const hit = reg.ok && getProfile(reg.profiles, profile);
+  const local = hit?.ok ? hit.profile.rubric : resolve('skills/test-runner/rubric-v2.md');
+  const section = new Map([
+${rows.join('\n')}
+  ]).get(local);
+  if (section) {
+    for (const path of [resolve('skills'), resolve('skills/test-runner'), local]) {
+      const entry = lstatSync(path, { throwIfNoEntry: false });
+      if (!entry) return section;
+      if (path === local ? !entry.isFile() : !entry.isDirectory()) throw new Error('Invalid rubric path');
+    }
+  } else if (!lstatSync(local).isFile()) throw new Error('Invalid rubric path');
+  accessSync(local, constants.R_OK);
+  return local;
+}`;
+  return body.slice(0, start) + `// Supply the confirmed PROJECT_ROOT and installed PLUGIN_ROOT as absolute paths, plus PROFILE.
+import { isAbsolute, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+if (!isAbsolute(PLUGIN_ROOT)) throw new Error('Expected an absolute plugin root');
+const { resolveRubric } = await import(pathToFileURL(resolve(PLUGIN_ROOT, '${RUNNER_API}')));
+const RUBRIC = await resolveRubric(PROJECT_ROOT, PROFILE);` + body.slice(end);
 }
 
 // Inline node -e examples execute in the user's project. Resolve their imports
@@ -191,9 +330,10 @@ function rewriteImports(body, output, files) {
  * documents merge into `<skill>/references*.md`; links and code-span
  * mentions of them are rewritten to the merged anchors. Test subtrees are
  * dropped, and files in `handledSeparately` are bundled or copied verbatim by the caller.
- * @returns {{ split_violations: object[], backticks: { relative: number, rooted: number, skill_root: number, remaining: object[], fenced: number } }}
+ * @returns {{ runner: { libraries: Set<string>, rubric: string }, split_violations: object[], backticks: { relative: number, rooted: number, skill_root: number, remaining: object[], fenced: number } }}
  */
 export function copyInstructions(repoRoot, files, write, handledSeparately = new Set()) {
+  const runner = { libraries: new Set(), rubric: '' };
   const merged = new Map();
   const groups = new Map();
   const documents = new Map();
@@ -209,14 +349,16 @@ export function copyInstructions(repoRoot, files, write, handledSeparately = new
     if (skill === 'skills/_shared') {
       if (!SHARED_REFERENCES.has(file)) continue;
     } else if (!file.startsWith('skills/') || file === skill + '/SKILL.md' || !files.has(skill + '/SKILL.md')) continue;
-    const section = referenceSection(skill, file);
+    const group = sharedGuides.test(file) ? 'skills/_shared' : skill;
+    const section = referenceSection(group, file);
     merged.set(file, section);
-    if (!groups.has(skill)) groups.set(skill, []);
-    groups.get(skill).push(section);
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(section);
   }
   function render(file, stats) {
     const dest = merged.get(file)?.dest ?? file;
-    return rewriteLinks(rewriteImports(documents.get(file), dest, files), file, dest, merged, files, stats);
+    const body = rewriteLinks(rewriteImports(documents.get(file), dest, files), file, dest, merged, files, stats, runner.libraries);
+    return file === 'skills/test-runner/SKILL.md' ? rewriteTestRubric(body, merged, runner) : body;
   }
   // Splitting one skill can lengthen links in another. Only move boundaries
   // forward into new parts, and measure the actual UTF-8 after every change.
@@ -228,11 +370,27 @@ export function copyInstructions(repoRoot, files, write, handledSeparately = new
   let changed;
   do {
     changed = false;
+    // Offsets are one-based. Hints add no lines. Recompute after each split.
+    const lines = new Map();
+    function measureRange(section, body) {
+      const offset = (lines.get(section.dest) ?? 0) + section.header.split('\n').length;
+      const rows = body.split('\n').length;
+      const limit = rows - Number(body.endsWith('\n'));
+      section.readHint = body ? ' (Read offset=' + offset + ' limit=' + limit + ')' : '';
+      // The next header follows the two newlines in bodies.join().
+      lines.set(section.dest, offset + rows);
+    }
+    // Shared links also occur inside merged documents. Measure them before sizing.
+    for (const section of groups.get('skills/_shared') ?? []) measureRange(section, render(section.file));
     for (const [skill, sections] of groups) {
       let bytes = 0;
       let part = 1;
-      const sizes = sections.map(s => Buffer.byteLength(s.header + render(s.file)));
-      if (sizes.reduce((a, b) => a + b + 2, -2) > 262144) splitSkills.add(skill);
+      const sizes = sections.map(s => {
+        const body = render(s.file);
+        if (skill !== 'skills/_shared' && sections.length > 1) measureRange(s, body);
+        return Buffer.byteLength(s.header + body);
+      });
+      if (sizes.reduce((a, b) => a + b + 2, -2) >= TEXT_BYTE_LIMIT) splitSkills.add(skill);
       if (!splitSkills.has(skill)) continue;
       sections.forEach((section, i) => {
         if (bytes && bytes + 2 + sizes[i] > 250000) { part++; bytes = 0; }
@@ -260,5 +418,5 @@ export function copyInstructions(repoRoot, files, write, handledSeparately = new
     }
     write(dest, body);
   }
-  return { split_violations, backticks };
+  return { split_violations, backticks, runner };
 }

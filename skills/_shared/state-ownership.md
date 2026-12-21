@@ -153,7 +153,7 @@ The Ownership Model above resolves *STATE.md* specifically, but the same discipl
 - **Designated single-writer agent** — one agent in the wave owns the file in its declared file-scope; every other agent that would otherwise touch it is scoped away from it and reports its intended change (if any) back to the coordinator instead of editing directly.
 - **Coordinator-direct defer** — no agent in the wave touches the file at all; the coordinator applies the accumulated edits itself at the inter-wave checkpoint, after all agents report.
 
-This is the wave-plan-time analog of PSA-007 (subagents never race the shared git index) applied one layer up, to shared *files* rather than the git index — see [`../../.claude/rules/parallel-sessions.md`](../../.claude/rules/parallel-sessions.md) § PSA-007.
+This is the wave-plan-time analog of PSA-007 (subagents never race the shared git index) applied one layer up, to shared *files* rather than the git index — see [`../../.claude/rules/parallel-sessions.md`](https://github.com/Kanevry/session-orchestrator/blob/main/.claude/rules/parallel-sessions.md) § PSA-007.
 
 ### `wave-scope.json` Session Binding (#1123)
 
@@ -194,7 +194,7 @@ STATE.md is NOT safe for concurrent access. Only one session should be active pe
 
 **Foreign-plan guard (#2451):** `writeStateMd()`, and with it every `*OnDisk` helper, refuses (`reason: 'foreign-state-md'`, one stderr line, file unchanged) when the file's `session-id` names another session still registered on this host, or when the host registry cannot be read. A `/clear` predecessor is deregistered and does not block. `opts.takeover: true` skips the check, only after a person chose resume or start fresh, never lead-guided or headless. Not covered: a process without a measurable own id, a direct Edit of STATE.md, and a live owner whose registry entry was swept after 60 silent minutes (one long turn).
 
-- **Discovery grep-verification** — distributional claims in W1 outputs (e.g., "N of M callers", "100% adopt pattern X") MUST quote the executed grep + file scope + count. See [`../../.claude/rules/parallel-sessions.md`](../../.claude/rules/parallel-sessions.md) § PSA-006.
+- **Discovery grep-verification** — distributional claims in W1 outputs (e.g., "N of M callers", "100% adopt pattern X") MUST quote the executed grep + file scope + count. See [`../../.claude/rules/parallel-sessions.md`](https://github.com/Kanevry/session-orchestrator/blob/main/.claude/rules/parallel-sessions.md) § PSA-006.
 
 ## STATE.md Write-Size Guard (#739)
 

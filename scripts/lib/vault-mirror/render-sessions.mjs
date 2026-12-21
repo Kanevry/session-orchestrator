@@ -17,6 +17,7 @@
 
 import { toDate, buildTag, slugifyIdSafe, noteIdFor, yamlNoteId } from './utils.mjs';
 import { stableHostname } from '../host-identity.mjs';
+import { waveAgentCount } from '../session-schema/filters.mjs';
 import { sourceRecordValue, sourceRecordLine } from './render-learnings.mjs';
 import { sessionNarrativeText } from './retention.mjs';
 
@@ -112,7 +113,7 @@ function renderDuration(durationSeconds, durationMinutes) {
  * @returns {number|undefined} the count, or `undefined` to continue the chain.
  */
 function waveCount(value) {
-  if (typeof value === 'number') return value;
+  if (Number.isSafeInteger(value) && value >= 0) return value;
   if (Array.isArray(value)) return value.length;
   return undefined;
 }
@@ -525,12 +526,7 @@ export function generateSessionNote(entry, options = {}) {
       const completedAgents = waveCount(w.agent_count_completed) ?? waveCount(w.agents_completed);
       const plannedAgents = waveCount(w.agent_count_planned) ?? waveCount(w.agents_planned);
       const agentsCell =
-        waveCount(w.agent_count) ??
-        waveCount(w.agents) ??
-        waveCount(w.agents_dispatched) ??
-        waveCount(w.dispatched) ??
-        waveCount(w.agent_count_started) ??
-        waveCount(w.agents_started) ??
+        waveAgentCount(w) ??
         (completedAgents === undefined ? undefined : `${completedAgents} completed`) ??
         (plannedAgents === undefined ? MISSING_CELL : `${plannedAgents} planned`);
       const filesCell = waveCount(w.files_changed) ?? waveCount(w.files) ?? MISSING_CELL;

@@ -81,6 +81,11 @@
  *   token_input_uncached   = raw usage.input_tokens          (additive)
  *   token_cache_read       = usage.cache_read_input_tokens   (additive)
  *   token_cache_creation   = usage.cache_creation_input_tokens (additive)
+ *   token_cache_creation_1h = Σ usage.cache_creation.ephemeral_1h_input_tokens, the
+ *                            1-hour share of token_cache_creation (#2436); the key is
+ *                            OMITTED when no kept turn carries a `usage.cache_creation`
+ *                            object — unknown, not 0 — and the rollup then prices
+ *                            every write at the 5-minute rate, as before
  *   model                  = message.model, or null          (additive; enables pricing)
  *   gen_ai.usage.input_tokens stays the RAW UNCACHED value (OTel semantic), so
  *   it is deliberately ≠ token_input under v2. Two new OTel aliases carry the
@@ -113,7 +118,7 @@ import { getProjectDir } from '../scripts/lib/platform.mjs';
 import { resolveLedgerPath } from '../scripts/lib/ledger-path.mjs';
 import { resolveSubagentSidecar } from './_lib/subagent-paths.mjs';
 import { readTailWindow } from '../scripts/lib/tail-window.mjs';
-import { COST_BASIS } from '../scripts/lib/telemetry/pricing.mjs';
+import { COST_BASIS, promptTierFor, TIERED_PRICING } from '../scripts/lib/telemetry/pricing.mjs';
 import { setLifecycle } from '../scripts/lib/agent-status.mjs';
 import { rawPayloadSessionId, resolveOwnLockRoot } from './_lib/hook-root.mjs';
 import { ownWaveFields } from './_lib/own-wave.mjs';
@@ -437,30 +442,41 @@ function readStdinJson() {
  *
  * Four buckets, not two (#1244 / schema_version 2): `input_tokens`,
  * `cache_read_input_tokens`, `cache_creation_input_tokens` and `output_tokens`
- * are accumulated SEPARATELY per deduped turn, because they are billed at three
- * different rates. `model` is what makes a cost estimate possible at all
+ * are accumulated SEPARATELY per deduped turn, each at its own rate.
+ * `model` is what makes a cost estimate possible at all
  * downstream, so it names only a model that actually carried tokens (#1470): a
  * kept turn is token-bearing when its four clamped buckets sum to > 0. Exactly
  * one distinct `message.model` across the token-bearing turns → that model;
  * zero-token turns of another model (a trailing `<synthetic>` turn) are ignored.
  * Two or more, or a token-bearing turn that names no model → null, an honest
  * unknown, with the token sums unchanged. No token-bearing turn at all → the
- * last kept block that carries one (null when absent). Two or more models with
- * every token-bearing turn named → `modelsUsage` carries the four buckets per
- * model, so the session rollup can price each part; otherwise it is null.
+ * last kept block that carries one (null when absent). With every token-bearing
+ * turn named, mixed models or even one tiered model produce `modelsUsage`.
+ * Parts group turns by model and, for tiered models, by prompt length (#2494).
+ * Unknown tiers get their own part without `prompt_tier`.
+ *
+ * The 1-hour share of the cache writes (#2436) is read from the per-turn split
+ * `usage.cache_creation.ephemeral_1h_input_tokens`, clamped to that turn's
+ * `cache_creation_input_tokens` (a share never exceeds its total). It is null —
+ * unknown, not 0 — when no kept turn carries a `usage.cache_creation` object;
+ * A `modelsUsage` part carries no `token_cache_creation_1h` key when none of
+ * ITS OWN turns carried the split, even if another tier's turns did.
  *
  * @param {string|undefined|null} transcriptPath — absolute path from stdin
  * @returns {{ tokenInputUncached: number|null, tokenCacheRead: number|null,
- *   tokenCacheCreation: number|null, tokenOutput: number|null, model: string|null,
- *   modelsUsage: Array<{ model: string, token_input_uncached: number,
+ *   tokenCacheCreation: number|null, tokenCacheCreation1h: number|null,
+ *   tokenOutput: number|null, model: string|null,
+ *   modelsUsage: Array<{ model: string, prompt_tier?: 'up-to-100k'|'over-100k',
+ *     token_input_uncached: number,
  *     token_cache_read: number, token_cache_creation: number,
- *     token_output: number }>|null }}
+ *     token_cache_creation_1h?: number, token_output: number }>|null }}
  */
 function extractTranscriptUsage(transcriptPath) {
   const nullResult = {
     tokenInputUncached: null,
     tokenCacheRead: null,
     tokenCacheCreation: null,
+    tokenCacheCreation1h: null,
     tokenOutput: null,
     model: null,
     modelsUsage: null,
@@ -548,73 +564,166 @@ function extractTranscriptUsage(transcriptPath) {
     let tokenInputUncached = 0;
     let tokenCacheRead = 0;
     let tokenCacheCreation = 0;
+    let tokenCacheCreation1h = 0;
+    /** True once a kept turn carries the `usage.cache_creation` split object (#2436). */
+    let sawCacheSplit = false;
+    /** Parts with at least one kept turn carrying that split. */
+    const splitParts = new Set();
     let tokenOutput = 0;
     /** Last non-null model over ALL kept turns — the zero-token fallback. */
     let model = null;
-    /** Per-model bucket sums of the token-bearing kept turns (#1470). */
-    const billedModels = new Map();
-    /** A token-bearing turn that names no model: its price is unknowable. */
+    const billedModels = new Set();
+    const parts = new Map();
+    let hasTieredModel = false;
+    /** A missing model or inconsistent Advisor breakdown prevents a complete price. */
     let unattributed = false;
     // Per-turn clamp (#624): a turn's value counts ONLY when it is a non-negative
     // integer. A poisoned value (negative, NaN, float like 10.5) contributes 0 so
     // the good turns survive. An absent side contributes 0, not null.
-    const clamp = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
-    for (const { usage, model: turnModel } of kept) {
+    const validCount = (value) => Number.isInteger(value) && value >= 0;
+    const clamp = (value) => (validCount(value) ? value : 0);
+    // The header already totals all executor messages. Advisor calls are
+    // billed separately at their own models' rates. Expand only the retained
+    // snapshot of each request (#2436).
+    // https://platform.claude.com/docs/en/agents-and-tools/tool-use/advisor-tool#usage-and-billing
+    const buckets = ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens'];
+    const hasCounts = (step) => buckets.every((k) => Number.isSafeInteger(step[k]) && step[k] >= 0);
+    const agrees = (steps, usage) => steps.every(hasCounts) &&
+      buckets.every((k) => steps.reduce((sum, s) => sum + s[k], 0) === usage[k]);
+    // A one-hour share alone suffices on old executor turns. When both
+    // counters are present they must account for every observed write.
+    function hourShare(usage, requireBoth) {
+      const writes = usage.cache_creation_input_tokens;
+      const { ephemeral_5m_input_tokens: five, ephemeral_1h_input_tokens: hour } = usage.cache_creation ?? {};
+      if (writes === 0) return 0;
+      if (!validCount(hour) || hour > writes) return null;
+      if (five === undefined && !requireBoth) return hour;
+      return validCount(five) && five + hour === writes ? hour : null;
+    }
+    function executorHourShare(usage) {
+      const hour = hourShare(usage, false);
+      if (hour !== null || !Array.isArray(usage.iterations)) return hour;
+      // The header can contain only the first split (#1960). Recover
+      // the share only from complete, matching executor iterations.
+      const steps = usage.iterations.filter((s) => s?.type === 'message');
+      if (!agrees(steps, usage)) return null;
+      let total = 0;
+      for (const step of steps) {
+        const part = hourShare(step, true);
+        if (part === null) return null;
+        total += part;
+      }
+      return total;
+    }
+    let unknownSplit = false;
+    const calls = kept.flatMap((turn) => {
+      const steps = turn.usage.iterations;
+      if (!Array.isArray(steps)) return turn;
+      const advisors = steps.filter((s) => s?.type === 'advisor_message');
+      if (advisors.length === 0) return turn;
+      const executor = steps.filter((s) => s?.type === 'message');
+      // Keep just the observed header and withhold the price if it could
+      // already include advisor tokens or the breakdown is incomplete.
+      if (executor.length === 0 || executor.length + advisors.length !== steps.length ||
+          !agrees(executor, turn.usage) || !advisors.every(hasCounts)) {
+        unattributed = true;
+        return turn;
+      }
+      return [turn, ...advisors.map((usage) => ({
+        usage, advisor: true, model: typeof usage.model === 'string' && usage.model.trim() ? usage.model : null,
+      }))];
+    });
+    for (const { usage, model: turnModel, advisor } of calls) {
       const inTok = clamp(usage.input_tokens);
       const cacheRead = clamp(usage.cache_read_input_tokens);
       const cacheCreation = clamp(usage.cache_creation_input_tokens);
+      const split = usage.cache_creation;
+      const hasSplit = split !== null && split !== undefined;
+      if (hasSplit) sawCacheSplit = true;
+      // Preserve the historical 5m fallback for executors without a split.
+      // An inconsistent split invalidates the price, never the token count.
+      let cacheCreation1h = 0;
+      if (cacheCreation > 0 && (advisor || hasSplit)) {
+        const hour = advisor ? hourShare(usage, true) : executorHourShare(usage);
+        if (hour === null) unknownSplit = true;
+        else cacheCreation1h = hour;
+      }
       const outTok = clamp(usage.output_tokens);
       tokenInputUncached += inTok;
       tokenCacheRead += cacheRead;
       tokenCacheCreation += cacheCreation;
+      tokenCacheCreation1h += cacheCreation1h;
       tokenOutput += outTok;
       const billed = inTok + cacheRead + cacheCreation + outTok > 0;
       if (turnModel === null) {
         if (billed) unattributed = true;
         continue;
       }
-      model = turnModel;
+      const tiered = Object.hasOwn(TIERED_PRICING, turnModel.trim());
+      model = tiered ? turnModel.trim() : turnModel;
+      // Missing inputs count as zero. Clamping a corrupt input to zero could
+      // put the whole request in the cheaper tier, so keep its tier unknown.
+      // Ceiling (#2495, BV-004): an ABSENT prompt field is read as 0, so if a
+      // later harness format carried cache tokens under another name, those
+      // turns would land in the cheaper tier. Revisit when a Haiku 5.5
+      // transcript turn lacks one of the three prompt fields.
+      let tier = null;
+      if (tiered && [usage.input_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens]
+        .every((value) => value === undefined || validCount(value))) {
+        tier = promptTierFor(model, inTok + cacheRead + cacheCreation);
+      }
+      const key = JSON.stringify(tiered ? [model, tier] : model);
+      if (hasSplit) splitParts.add(key);
       if (!billed) continue;
-      let part = billedModels.get(turnModel);
+      billedModels.add(model);
+      if (tiered) hasTieredModel = true;
+      let part = parts.get(key);
       if (part === undefined) {
         part = {
-          model: turnModel,
+          model,
+          ...(tier === null ? {} : { prompt_tier: tier }),
           token_input_uncached: 0,
           token_cache_read: 0,
           token_cache_creation: 0,
+          token_cache_creation_1h: 0,
           token_output: 0,
         };
-        billedModels.set(turnModel, part);
+        parts.set(key, part);
       }
       part.token_input_uncached += inTok;
       part.token_cache_read += cacheRead;
       part.token_cache_creation += cacheCreation;
+      part.token_cache_creation_1h += cacheCreation1h;
       part.token_output += outTok;
     }
 
     // Model attribution (#1470): only a token-bearing turn is an observation of
     // its model; one distinct model → that model, two or more → null, none →
-    // the fallback above. A token-bearing turn that names no model also gives
-    // null: its tokens must not be priced at whichever other model was named.
-    // A mixed-model record carries its per-model sums as `modelsUsage`, which
-    // the session rollup prices part by part (#1470). Measured 2026-09-29 over
-    // 10,745 subagent transcripts under `~/.claude/projects`: 17 (0.16%)
-    // contained more than one model on token-bearing turns (0 of 917 in this
-    // repo), while 273 contained more than one model id only through zero-token
-    // `<synthetic>` turns, which this rule ignores. A model-less token-bearing
-    // turn gets no breakdown: its tokens belong to no part, so the record stays
-    // unpriced. The ledger now tells a mixed-model null (`models_usage`
-    // present) from a missing model (absent). The fallback also names the LAST
-    // model of a transcript whose turns all carry 0 tokens — measured 2026-09-29,
-    // 31 of 10,479 records, all `<synthetic>`; the session rollup prices a record
-    // whose four buckets are all 0 at $0 regardless of its model (#1474), so that
-    // name is harmless.
+    // the fallback above. Tiers never count as models (#2494). A token-bearing
+    // turn that names no model also gives null: its tokens must not be priced
+    // at whichever other model was named, and the record gets no parts.
+    // Measured 2026-09-29 over 10,745 subagent transcripts under
+    // `~/.claude/projects`: 17 (0.16%) contained more than one model on
+    // token-bearing turns (0 of 917 in this repo), while 273 contained more
+    // than one model id only through zero-token `<synthetic>` turns, which this
+    // rule ignores. The fallback also names the LAST model of a transcript whose
+    // turns all carry 0 tokens — measured 2026-09-29, 31 of 10,479 records, all
+    // `<synthetic>`; the session rollup prices a record whose four buckets are
+    // all 0 at $0 regardless of its model (#1474), so that name is harmless.
+    // Parts (`modelsUsage`) are written for a mixed-model record (#1470) and for
+    // any record with a prompt-length-tiered model (#2494), even a single-model
+    // one, because only the per-tier sums can be priced.
+    if (unknownSplit) unattributed = true;
+    if (unattributed || billedModels.size > 1) model = null;
+    else if (billedModels.size === 1) [model] = billedModels;
     let modelsUsage = null;
-    if (unattributed) model = null;
-    else if (billedModels.size > 1) {
-      model = null;
-      modelsUsage = [...billedModels.values()];
-    } else if (billedModels.size === 1) [model] = billedModels.keys();
+    if (!unattributed && (billedModels.size > 1 || hasTieredModel)) {
+      modelsUsage = [...parts].map(([key, part]) => {
+        if (splitParts.has(key)) return part;
+        const { token_cache_creation_1h: _unknown, ...rest } = part;
+        return rest;
+      });
+    }
 
     // The aggregates are guaranteed non-negative integers by per-turn clamping
     // above (Σ of non-negative integers), so emit them directly.
@@ -622,6 +731,7 @@ function extractTranscriptUsage(transcriptPath) {
       tokenInputUncached,
       tokenCacheRead,
       tokenCacheCreation,
+      tokenCacheCreation1h: sawCacheSplit && !unknownSplit ? tokenCacheCreation1h : null,
       tokenOutput,
       model,
       modelsUsage,
@@ -853,13 +963,22 @@ async function main() {
     // NO fallback to input.transcript_path: that path is the parent session
     // transcript, and reading it is the #949 defect (every stop inherited the
     // parent's running totals). A phantom stop gets null — the honest value.
-    const { tokenInputUncached, tokenCacheRead, tokenCacheCreation, tokenOutput, model, modelsUsage } =
+    const {
+      tokenInputUncached,
+      tokenCacheRead,
+      tokenCacheCreation,
+      tokenCacheCreation1h,
+      tokenOutput,
+      model,
+      modelsUsage,
+    } =
       subagentTranscriptFound
         ? extractTranscriptUsage(subagentTranscriptPath)
         : {
             tokenInputUncached: null,
             tokenCacheRead: null,
             tokenCacheCreation: null,
+            tokenCacheCreation1h: null,
             tokenOutput: null,
             model: null,
             modelsUsage: null,
@@ -875,6 +994,8 @@ async function main() {
       record.token_input_uncached = tokenInputUncached;
       record.token_cache_read = tokenCacheRead;
       record.token_cache_creation = tokenCacheCreation;
+      // #2436 — the 1-hour share, only when the transcript carried the split.
+      if (tokenCacheCreation1h !== null) record.token_cache_creation_1h = tokenCacheCreation1h;
     }
     if (tokenOutput !== null) record.token_output = tokenOutput;
 
@@ -884,8 +1005,7 @@ async function main() {
     // applied by the session rollup, so this hot-path hook keeps its import
     // graph unchanged.
     record.model = model;
-    // Per-model breakdown (#1470) — written only for a mixed-model record, so
-    // the rollup can price it part by part; absent on every other record.
+    // Fully attributed mixed-model (#1470) or prompt-tiered (#2494) usage.
     if (modelsUsage !== null) record.models_usage = modelsUsage;
 
     // Cost is best-effort (#624): retain the native payload value when valid,

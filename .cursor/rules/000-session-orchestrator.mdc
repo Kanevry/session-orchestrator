@@ -13,8 +13,15 @@ Native Cursor surface (this repo and `scripts/cursor-install.mjs` targets):
 - Skills: `.cursor/skills/<name>/SKILL.md` wrappers that point at canonical `skills/<name>/SKILL.md`
 - Hooks: `.cursor/hooks.json` → `scripts/lib/cursor-hook-bridge.mjs`
 
-**There is no Skill tool on Cursor.** When a command says to invoke a skill, Read `skills/<name>/SKILL.md` and follow it. Supporting files (`soul.md`, phase docs) live in that same directory.
+Before following a Session Orchestrator wrapper, locate its package once from the project root.
 
+```sh
+node -e "const fs=require('node:fs'),p=require('node:path'),root=p.resolve(fs.realpathSync('.cursor/rules/000-session-orchestrator.mdc'),'../../..'); if(JSON.parse(fs.readFileSync(p.join(root,'package.json'),'utf8')).name==='session-orchestrator') console.log(root); else process.exit(1)"
+```
+
+Resolve the wrapper's `commands/`, `skills/` and `scripts/` paths and its `${CLAUDE_PLUGIN_ROOT}` and `$SO_PLUGIN_ROOT` placeholders against the printed directory. Keep the project as the working directory for its config, state and checks. If lookup fails, stop and report the missing installation.
+
+When a command invokes a skill, read `skills/<name>/SKILL.md` from that package and follow it. Resolve supporting files relative to the skill.
 
 ## Platform Context
 

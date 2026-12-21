@@ -96,7 +96,7 @@ import {
   QUALITY_SWEEP_EVENT,
   TIER_INTERVAL_DAYS,
   countTrackedCodeLines,
-  sizeTierFor,
+  tierForCount,
 } from './quality-pulse/tier.mjs';
 
 /**
@@ -174,6 +174,46 @@ export const BACKLOG_REFINE_INTERVAL_DAYS = 7;
  * answers `undeterminable` too.
  */
 export const REQUIRED_EVENTS_WINDOW_DAYS = Math.max(BACKLOG_REFINE_INTERVAL_DAYS, MAX_TIER_INTERVAL_DAYS);
+
+/**
+ * The window THIS repo's questions need (#2498): the static
+ * {@link REQUIRED_EVENTS_WINDOW_DAYS} assumes the `small` tier, so a `large`
+ * repo whose ring covered 29 of 30 days got a retention warning although both
+ * of its bounded questions look back only 7 days (one large fleet repo, 4 of 4
+ * warnings 2026-12-06/07). Same size count and tier as the quality-sweep
+ * question below (`tierForCount`). The static value is the strictest window
+ * and the fallback whenever the tier cannot be measured (a git timeout
+ * included), so an unmeasured repo is judged as strictly as before.
+ *
+ * NAMED CEILING (BV-004): the retention probe counts the lines a second time,
+ * synchronously, on every session start with a ledger (bounded by `stopAbove`,
+ * 52–288 ms measured in `countTrackedCodeLines`; worst case its 2000 ms
+ * `git ls-files` timeout, twice per start inside the 10 s SessionStart hook).
+ * The probe's own `work_ms` cannot show that cost: the runner subtracts a
+ * synchronous probe's own blocking (`session-start-probes.mjs`
+ * `startLoopBlockedMeter`). For #2498, group this repo's
+ * `orchestrator.probes.completed` records by `total` (probe count). Compare
+ * the last 20 starts before the merge with the first 20 after deployment
+ * in each group. For medium and large repos, start the new window at the
+ * first `events-retention` record with `measure.required_days` of 14 or 7. For
+ * small repos use the merge time because both versions report 30 days.
+ * With fewer than 20 starts on either side, leave that comparison open.
+ * REVISIT TRIGGER: share one count between the two probes if the median
+ * top-level `duration_ms` rises by more than 300 ms within any group, or
+ * any post-deployment start has `timed_out` > 0, even before 20 starts.
+ *
+ * @param {{repoRoot: string}} opts
+ * @returns {number} days, finite and > 0
+ */
+export function requiredEventsWindowDaysFor({ repoRoot }) {
+  try {
+    const { tier } = tierForCount(countTrackedCodeLines({ repoRoot, stopAbove: MEDIUM_MAX_LINES }));
+    if (tier === null) return REQUIRED_EVENTS_WINDOW_DAYS;
+    return Math.max(BACKLOG_REFINE_INTERVAL_DAYS, TIER_INTERVAL_DAYS[tier]);
+  } catch {
+    return REQUIRED_EVENTS_WINDOW_DAYS;
+  }
+}
 
 /** Pending-proposal sidecars, repo-relative (owned by auto-dream / auto-dialectic). */
 const PENDING_SIDECARS = ['.orchestrator/pending-dream.md', '.orchestrator/dialectic-pending.md'];
@@ -674,10 +714,12 @@ export async function computeMaintenanceDue(opts = {}) {
     const size = countTrackedCodeLines({ repoRoot, stopAbove: MEDIUM_MAX_LINES });
     if (!size.ok && size.reason === 'not-a-git-repo') {
       skipped.push('quality-sweep');
-    } else if (!size.ok) {
+    } else if (tierForCount(size).tier === null) {
+      // Unreadable git, or too many tracked files missing to size the repo —
+      // the pulse reads the same rule, so both say "not measurable" (#2393).
       undeterminable.push('quality-sweep');
     } else {
-      const tier = sizeTierFor(size.lines);
+      const { tier } = tierForCount(size);
       const days = TIER_INTERVAL_DAYS[tier];
       const lines = size.complete ? `${size.lines}` : `>${MEDIUM_MAX_LINES}`;
       windowQuestions.push({

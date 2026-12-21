@@ -28,7 +28,7 @@ DELETIONS=$(git diff --shortstat "$WAVE_START_REF" "$WAVE_END_REF" \
 WAVE_DIFF_SIZE=$((${INSERTIONS:-0} + ${DELETIONS:-0}))
 
 # Ratio against peak diff (peak = max diff_size across all waves in session)
-PEAK_DIFF_SIZE=$(jq -s 'map(.diff_size) | max' <<< "$WAVE_HISTORY_JSON")
+PEAK_DIFF_SIZE=$(jq -s 'map(.diff_size) | max' <<< "$WAVE_HISTORY_JSON" | tr -d '\r')
 SD_VALUE=$(echo "scale=3; $WAVE_DIFF_SIZE / $PEAK_DIFF_SIZE" | bc)
 ```
 
@@ -119,9 +119,9 @@ PASS_RATES=$(jq -s --arg session "$SESSION_START_REF" '
 ' events.jsonl)
 
 # Latest value:
-PR_VALUE=$(echo "$PASS_RATES" | jq 'last')
+PR_VALUE=$(echo "$PASS_RATES" | jq 'last' | tr -d '\r')
 # Prior value:
-PR_PRIOR=$(echo "$PASS_RATES" | jq '.[length - 2] // 0')
+PR_PRIOR=$(echo "$PASS_RATES" | jq '.[length - 2] // 0' | tr -d '\r')
 ```
 
 If `quality.incremental` events are absent (test runner not configured), set

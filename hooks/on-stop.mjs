@@ -16,7 +16,7 @@
  * JSONL format (`.orchestrator/metrics/events.jsonl`) — emitted via the canonical
  * `emitEvent()` so the JSONL record and the optional Clank webhook always carry the
  * SAME dotted event name (was: bare `stop`/`subagent_stop` in JSONL vs dotted in webhook):
- *   Stop:        {"timestamp":<ISO>,"event":"orchestrator.turn.stopped","session_id":"...","semantic_session_id":"...","wave":<int>,"branch":"...","commit":"...","duration_ms":<int>,"duration_source":"session-lock"}
+ *   Stop:        {"timestamp":<ISO>,"event":"orchestrator.turn.stopped","session_id":"...","semantic_session_id":"...","wave":<int|null>,"branch":"...","commit":"...","duration_ms":<int>,"duration_source":"session-lock"}
  *                + the SAME payload under the DEPRECATED legacy name (one generation, removal 2027-03-06):
  *                {"timestamp":<ISO>,"event":"orchestrator.session.stopped",…same fields…,"deprecated":true}
  *                (`session_id` / `semantic_session_id` are omitted when unresolvable — #1068 AC1.
@@ -48,9 +48,9 @@ import { shouldRunHook } from './_lib/profile-gate.mjs';
 import { readTailWindow } from '../scripts/lib/tail-window.mjs';
 import { AGENT_ID_RE, resolveSubagentSidecar } from './_lib/subagent-paths.mjs';
 
-import { emitEvent } from '../scripts/lib/events.mjs';
+import { attributionForRecord, emitEvent } from '../scripts/lib/events.mjs';
 import { detectPlatform, getProjectDir, resolveSessionRoot } from '../scripts/lib/platform.mjs';
-import { resolveOwnLockRoot } from './_lib/hook-root.mjs';
+import { rawPayloadSessionId, resolveOwnLockRoot } from './_lib/hook-root.mjs';
 import { findOwnScopeFile } from '../scripts/lib/scope-gate.mjs';
 import { ownWaveFields } from './_lib/own-wave.mjs';
 import {
@@ -230,22 +230,25 @@ async function gitInfo(projectRoot) {
  * Read the wave number from THIS session's wave-scope manifest at the session
  * root — the same root and the same `.pi` > `.cursor` > `.codex` > `.claude`
  * precedence the scope guards use (#1504 point 4). A peer's manifest in the
- * same working copy is skipped; a peer-only result is "no own wave" → 0.
- * Returns 0 too when the manifest is absent or cannot be parsed.
+ * same working copy is skipped; a peer-only result is "no own wave" → `null`.
+ * Returns `null` too when the manifest is absent, holds no positive safe
+ * integer (waves are 1-indexed, same guard as `hooks/_lib/own-wave.mjs`), or
+ * cannot be parsed: an unknown wave is null, never 0 (HR-105, #2493). `emitEvent`'s
+ * envelope fill may still replace that `null` with a wave it proves as own.
  *
  * @param {string} sessionRoot  `resolveSessionRoot(input.cwd)`
  * @param {object|null} input   the hook payload (its `session_id` is ours)
- * @returns {Promise<number>}
+ * @returns {Promise<number|null>}
  */
 async function readWaveNumber(sessionRoot, input) {
   const ownIds = new Set(readProcessLocalSessionIds({ hookInput: input }));
   const { path: scopePath } = findOwnScopeFile(sessionRoot, ownIds, classifyManifestSession);
-  if (scopePath === null) return 0;
+  if (scopePath === null) return null;
   try {
     const obj = JSON.parse(await fs.readFile(scopePath, 'utf8'));
-    return typeof obj?.wave === 'number' ? obj.wave : 0;
+    return Number.isSafeInteger(obj?.wave) && obj.wave > 0 ? obj.wave : null;
   } catch {
-    return 0; // unreadable or unparseable — no wave known
+    return null; // unreadable or unparseable — no wave known
   }
 }
 
@@ -786,8 +789,28 @@ async function handleSubagentStop(input, reaperTrigger = null) {
   let waveFields = { wave: null };
   try { waveFields = ownWaveFields(input); } catch { /* telemetry never blocks the hook */ }
 
+  // `session_id` fallback (#2496). The envelope fill writes the session keys
+  // only when a process-local id equals the lock at the attribution root, so a
+  // worktree or a session without its own lock left 78 of 225 stops (2026-12-12
+  // .. 12-17) unattributed. The SubagentStop payload names the coordinator's own
+  // session (the same id `subagent-telemetry.mjs` records as
+  // `parent_session_id`), so it is used — but ONLY when the envelope proves
+  // nothing: a payload session key suppresses the envelope's
+  // `semantic_session_id` fill (events.mjs rule 1), and a proven stop must keep
+  // both keys exactly as before.
+  let sessionFallback = {};
   try {
-    await emitEvent('orchestrator.agent.stopped', { ...payload, ...waveFields, ...reaperTriggerField(reaperTrigger) });
+    const proven = attributionForRecord(getProjectDir());
+    const ownId = rawPayloadSessionId(input);
+    if (proven.session_id === undefined && proven.semantic_session_id === undefined && ownId !== null) {
+      sessionFallback = { session_id: ownId };
+    }
+  } catch { /* telemetry never blocks the hook — omit rather than guess */ }
+
+  try {
+    await emitEvent('orchestrator.agent.stopped', {
+      ...sessionFallback, ...payload, ...waveFields, ...reaperTriggerField(reaperTrigger),
+    });
   } catch { /* telemetry never blocks the hook (#1183) */ }
   return null;
 }

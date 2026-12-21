@@ -873,7 +873,8 @@ export const PROBES = [
     spec: local('./sessions-integrity-banner.mjs'),
     fn: 'checkSessionsIntegrity',
     network: false,
-    args: ({ repoRoot }) => ({ repoRoot }),
+    // The hook forwards the banner to the model. Keep ledger IDs local.
+    args: ({ repoRoot }) => ({ repoRoot, includeSessionIds: false }),
   },
   {
     id: 'owner-config',
@@ -947,12 +948,14 @@ export const PROBES = [
     fn: 'checkProjectHygiene',
     network: false,
     // #84: the sizing walk is synchronous, so the race below cannot stop it;
-    // the probe's own budget becomes its deadline instead. Evaluated at call
-    // time. Ceiling: time a sibling held the loop before this call is not
+    // pass one deadline and its monotonic clock at invocation (#2463).
+    // Ceiling: time a sibling held the loop before this call is not
     // deducted — the hook's start gate (budget + margin) still bounds the run.
     args: ({ repoRoot, budgetMs }) => ({
       repoRoot,
-      ...(Number.isFinite(budgetMs) ? { deadline: Date.now() + budgetMs } : {}),
+      ...(Number.isFinite(budgetMs)
+        ? { deadline: performance.now() + budgetMs, clock: () => performance.now() }
+        : {}),
     }),
     // #2196: the finding's `check` plus its magnitude (commits, MB, files).
     // Ceiling: several findings of one `check` (ci-audit-job) share one key,
@@ -1366,6 +1369,8 @@ export function judgeRepeat(prev, facts, nowMs) {
  * @param {object} [opts.env=process.env] — environment passed to env-reading
  *   probes and consulted for `SO_PROBES_INCLUDE_NETWORK`.
  * @param {number} [opts.timeoutMs=PROBE_BUDGET_MS] — wall-clock budget.
+ * @param {string} [opts.sessionId] — this hook's own start id, local ledger only.
+ * @param {string|null} [opts.semanticSessionId] — its matching label, if known.
  * @param {boolean} [opts.display=false] — whether the caller WILL show
  *   `bannerLines` to an operator (#2196). Only then does the repeat gate record
  *   a line as reported; otherwise it judges (outcome and `suppressed` stay
@@ -1687,7 +1692,18 @@ export async function runSessionStartProbes(opts = {}, deps = {}) {
   // Telemetry is best-effort like every other side effect here: a ledger that
   // cannot be written must not cost the operator his banners.
   try {
-    await emit('orchestrator.probes.completed', event, { repoRoot });
+    // SessionStart knows its own id even when the harness exports no id.
+    // Keep that binding local and leave standalone callers on the normal emitter.
+    if (typeof opts.sessionId === 'string' && opts.sessionId.trim()) {
+      const bound = {
+        ...event,
+        session_id: opts.sessionId,
+        ...(opts.semanticSessionId ? { semantic_session_id: opts.semanticSessionId } : {}),
+      };
+      await emit('orchestrator.probes.completed', bound, { repoRoot, webhookPayload: event });
+    } else {
+      await emit('orchestrator.probes.completed', event, { repoRoot });
+    }
   } catch { /* never block the caller */ }
 
   return { bannerLines, results, event };

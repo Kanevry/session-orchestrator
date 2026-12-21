@@ -12,6 +12,12 @@ function ledgerRows(path) {
   }
 }
 
+// hooks-codex.json and hooks-pi.json do not run subagent-telemetry.mjs.
+// A shared ledger may exist solely because another harness uses this checkout.
+function lacksLifecycleWriter(platform) {
+  return platform === 'codex' || platform === 'pi';
+}
+
 function sessionRows(rows, idField, sessionId) {
   return rows.filter(row =>
     row?.[idField] === sessionId && typeof row.agent_id === 'string'
@@ -97,14 +103,13 @@ function summarize(intervals, duration, sources) {
  * once. Both metrics are lower bounds when lifecycle telemetry is incomplete.
  * A reported total_agents of zero is not timing evidence (e.g. backfills).
  */
-export function measureDelegatedBreadth({ subagentPaths = [], eventsFile, sessionId, startedAt, completedAt }) {
+export function measureDelegatedBreadth({ subagentPaths = [], eventsFile, sessionId, platform, startedAt, completedAt }) {
   const windowStart = Date.parse(startedAt);
   const windowEnd = Date.parse(completedAt);
   let intervals = new Map();
   const sources = [];
   if (typeof sessionId === 'string' && sessionId.trim() && windowEnd > windowStart) {
     const lifecycle = subagentPaths.map(ledgerRows).filter(rows => rows !== null);
-    if (lifecycle.length) sources.push('subagents.jsonl');
     intervals = subagentIntervals(
       lifecycle.flatMap(rows => sessionRows(rows, 'parent_session_id', sessionId)), windowStart, windowEnd);
     // on-stop measures from the sidecar birth time. Prefer a recorded
@@ -112,6 +117,12 @@ export function measureDelegatedBreadth({ subagentPaths = [], eventsFile, sessio
     const pairedIds = new Set(intervals.keys());
     const seenStops = new Set(pairedIds);
     const ledger = ledgerRows(eventsFile) ?? [];
+    // Trust measured intervals even from custom hooks. For a zero, use only
+    // this record or its own start, never the environment replaying it.
+    const noWriter = lacksLifecycleWriter(platform) || ledger.some(row =>
+      row?.event === 'orchestrator.session.started' && row.session_id === sessionId
+      && lacksLifecycleWriter(row.platform));
+    if (lifecycle.length && (intervals.size || !noWriter)) sources.push('subagents.jsonl');
     // If a previous stop rotated away, birthtime could span an idle period.
     const rotation = ledger.find(row => row?.event === 'orchestrator.events.rotated');
     const retainedFrom = rotation ? Date.parse(rotation.timestamp) : -Infinity;

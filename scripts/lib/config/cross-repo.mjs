@@ -11,7 +11,7 @@
  * supported by the KV regex. Scans for a `cross-repo:` block and then reads `projects:`.
  */
 
-// `readConfigFile` is imported from the dependency-free leaf config/io.mjs (a
+// `readConfigFile` is imported from the parser-independent I/O module config/io.mjs (a
 // sibling), NOT from config.mjs. This avoids the former length-2 cycle
 // config.mjs ⇄ config/cross-repo.mjs (config.mjs imports `_parseCrossRepo` from
 // here). We deliberately do NOT import `parseSessionConfig` — calling it from

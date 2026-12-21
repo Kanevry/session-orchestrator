@@ -10,7 +10,7 @@
  *
  * Flags:
  *   --dry-run          Never write to disk (passes dryRun: true to writePortfolio)
- *   --repo <slug|id>   Restrict to a single repo by slug or repo identifier
+ *   --repo <slug|id>   Preview one repo by slug or repo identifier (implies --dry-run)
  *   --vault-dir <path> Override the vault-dir from Session Config
  *   --config <path>    Override the Session Config file path (for tests)
  *   --json             Emit a single JSON summary line to stdout
@@ -161,7 +161,7 @@ USAGE
 
 FLAGS
   --dry-run           Never write to disk; show what would be written.
-  --repo <slug|id>    Restrict to a single repo by slug or repo identifier.
+  --repo <slug|id>    Preview one repo by slug or repo identifier (implies --dry-run).
   --vault-dir <path>  Override the vault-dir from Session Config.
   --config <path>     Override the Session Config file path.
   --json              Emit a single JSON summary line to stdout.
@@ -287,6 +287,19 @@ EXIT CODES
     }
   }
 
+  // The result map and dashboard share the repo identifier as their key.
+  // Filter first so either vault slug works for a single-repo preview.
+  const unique = new Map();
+  for (const entry of reposToProcess) {
+    const prior = unique.get(entry.repo);
+    if (prior && prior.vcs !== entry.vcs) {
+      process.stderr.write('gitlab-portfolio: ambiguous repo identifier across hosts. Qualify the repo names.\n');
+      return { exitCode: 2, action: 'error', reposScanned: 0, reposFailed: 0 };
+    }
+    unique.set(entry.repo, entry);
+  }
+  reposToProcess = [...unique.values()];
+
   // ── Fetch issues in parallel ───────────────────────────────────────────────
   const staleDays = portfolioConfig['stale-days'] ?? 30;
   const criticalLabels = portfolioConfig['critical-labels'] ?? ['priority::critical', 'priority::high'];
@@ -319,15 +332,7 @@ EXIT CODES
       if (!flagJson) {
         process.stderr.write(`gitlab-portfolio: WARN: failed to fetch ${repo}: ${result?.error ?? 'no result'}\n`);
       }
-      // Provide an empty summary for the failed repo so it still appears in the output
-      summariesMap.set(repo, {
-        openCount: 0,
-        criticalCount: 0,
-        staleCount: 0,
-        nextMilestone: null,
-        lastActivity: null,
-        topThree: [],
-      });
+      summariesMap.set(repo, null); // Unknown counts must remain distinct from a successful empty repo.
       continue;
     }
 
@@ -340,6 +345,14 @@ EXIT CODES
     totalOpen += summary.openCount;
     totalCritical += summary.criticalCount;
     totalStale += summary.staleCount;
+  }
+
+  const reposScanned = reposToProcess.length;
+  if (reposFailed > 0 && mode === 'strict') {
+    const failure = { action: 'error', reposScanned, reposFailed };
+    process.stderr.write(`gitlab-portfolio: ${reposFailed} repo(s) failed to fetch and mode is strict → exit 2\n`);
+    if (flagJson) process.stdout.write(JSON.stringify(failure) + '\n');
+    return { exitCode: 2, ...failure };
   }
 
   // ── Render markdown ────────────────────────────────────────────────────────
@@ -369,7 +382,7 @@ EXIT CODES
       outputPath,
       content,
       now: currentTime,
-      dryRun: flagDryRun,
+      dryRun: flagDryRun || optRepo !== null,
       fs: injectedFs,
     });
   } catch (err) {
@@ -379,16 +392,6 @@ EXIT CODES
 
   const action = writeResult.action;
   const writtenPath = writeResult.path;
-  const reposScanned = reposToProcess.length;
-
-  // ── Apply error mode ───────────────────────────────────────────────────────
-  let exitCode = 0;
-  if (reposFailed > 0 && mode === 'strict') {
-    exitCode = 2;
-    process.stderr.write(
-      `gitlab-portfolio: ${reposFailed} repo(s) failed to fetch and mode is strict → exit 2\n`,
-    );
-  }
 
   // ── Emit output ────────────────────────────────────────────────────────────
   const summary = {
@@ -413,7 +416,7 @@ EXIT CODES
     printField('stale total', String(totalStale));
   }
 
-  return { exitCode, ...summary };
+  return { exitCode: 0, ...summary };
 }
 
 // ── CLI guard — prevent process.exit during test-time imports ─────────────────

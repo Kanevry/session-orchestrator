@@ -47,11 +47,12 @@ import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 import { readLockDetailed, loadOwnerProof, release, writeReleaseMarker } from './lib/session-lock.mjs';
+import { readProcessLocalSessionIds } from './lib/session-identity/own-session.mjs';
 import { LOCK_RELEASED_EVENT } from './lib/session-transition.mjs';
 import { emitEvent } from './lib/events.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { registrySessionRoot, resolveOwnLockRootFor } from './lib/own-lock-root.mjs';
-import { dotGitAncestor } from './lib/platform.mjs';
+import { dotGitAncestor, resolveProjectParents } from './lib/platform.mjs';
 
 /**
  * `caller` value stamped into the breadcrumb, so this fourth release site stays
@@ -67,8 +68,8 @@ USAGE
 
 WHAT IT DOES
   1. Reads <repo-root>/.orchestrator/session.lock.
-  2. Releases it IFF its raw session_id equals --session-id (owner-proof gated,
-     exactly as hooks/on-session-end.mjs gates it).
+  2. Requires --session-id to match the lock's raw session_id and any
+     unambiguous native process id. The owner-proof check still applies.
   3. Emits orchestrator.session.lock.released with the ids read BEFORE the
      delete, plus caller="${PHASE_CALLER}".
   4. RE-READS the lock path and exits 0 only when our lock is provably gone.
@@ -80,7 +81,8 @@ FLAGS
   --session-id <id>   REQUIRED. The RAW (physical) session id that owns the lock
                       — .orchestrator/session.lock "session_id", never STATE.md
                       "session" and never the semantic id. A lock owned by a
-                      different id is NEVER released.
+                      different id is NEVER released. A conflicting native
+                      Claude or Codex id also prevents an absent-lock marker.
   --repo-root <path>  Repo whose lock is released. Default: the checkout whose
                       lock carries --session-id — the host registry's
                       session_root, the cwd's checkout, its main checkout, or a
@@ -105,7 +107,7 @@ OUTCOMES
 EXIT CODES
   0 — the lock is provably absent (released now, or nothing to release)
   1 — user/input or ownership error: missing/empty --session-id, unknown flag,
-      or a lock owned by a different session (nothing is touched)
+      or a mismatch with the native session or lock owner (nothing is touched)
   2 — system error: unreadable/corrupt lock, filesystem error, owner-proof
       mismatch, the lock still present after release, or the breadcrumb could
       not be written
@@ -117,6 +119,10 @@ EXIT CODES
  * @param {{outcome: string, verified: boolean, session_id: string, event_emitted: boolean}} result
  */
 function printHuman(result) {
+  if (result.outcome === 'session-mismatch') {
+    process.stdout.write('session-lock: session-mismatch — nothing released.\n');
+    return;
+  }
   if (result.outcome === 'absent') {
     process.stdout.write('session-lock: nothing to release — no lock file (no event written).\n');
     return;
@@ -243,8 +249,16 @@ export async function main({ argv = process.argv.slice(2) } = {}) {
   // checkout, or the shell cwd reset to the main checkout while the lock is in
   // a worktree. Reading at the cwd answered `absent` with exit 0 and the lock
   // stayed. An explicit --repo-root is taken as given.
-  const resolved = values['repo-root'] !== undefined
-    ? { root: path.resolve(values['repo-root']), source: 'flag' }
+  let explicit;
+  if (values['repo-root'] !== undefined) {
+    try { explicit = path.resolve(resolveProjectParents(values['repo-root'])); }
+    catch {
+      process.stderr.write('release-session-lock: cannot resolve --repo-root. Nothing touched.\n');
+      return 1;
+    }
+  }
+  const resolved = explicit !== undefined
+    ? { root: explicit, source: 'flag' }
     : resolveOwnLockRootFor({ sessionId, cwd: process.cwd() });
   const repoRoot = resolved.root;
 
@@ -253,6 +267,18 @@ export async function main({ argv = process.argv.slice(2) } = {}) {
     if (values.json) process.stdout.write(JSON.stringify(located, null, 2) + '\n');
     else printHuman(located);
   };
+
+  // A shared lock and its proof can both belong to a peer. Veto a proven
+  // contradiction before even the absent-lock marker (#1651). Without a
+  // native identity the explicit raw-id and proof checks below still apply.
+  const [nativeId] = readProcessLocalSessionIds();
+  if (nativeId && nativeId !== sessionId) {
+    process.stderr.write('release-session-lock: --session-id disagrees with the native session id — nothing touched.\n');
+    await emitResult({
+      ok: false, outcome: 'session-mismatch', verified: false, session_id: sessionId, event_emitted: false,
+    });
+    return 1;
+  }
 
   // -- Step 1: read the lock, and capture the ids BEFORE anything is deleted --
   const lockDetail = readLockDetailed({ repoRoot });

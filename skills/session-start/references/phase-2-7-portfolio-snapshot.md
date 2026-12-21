@@ -1,6 +1,6 @@
 # Phase 2.7: GitLab Portfolio Snapshot (#41)
 
-> Sub-file of the session-start skill (#1157 — agentskills.io: SKILL.md core < 500 lines, procedure in `references/`). Extracted VERBATIM from `skills/session-start/SKILL.md`; `SKILL.md` keeps a one-line stub naming this phase and its gate condition.
+> Sub-file of the session-start skill (#1157 — agentskills.io: SKILL.md core < 500 lines, procedure in `references/`). Extracted from `skills/session-start/SKILL.md`; `SKILL.md` keeps a one-line stub naming this phase and its gate condition.
 
 ## Phase 2.7: GitLab Portfolio Snapshot (#41)
 
@@ -26,50 +26,38 @@ fi
 
 ### Dispatch
 
-Invoke `scripts/lib/gitlab-portfolio/cli.mjs` in dry-run mode (same orchestrator used by `/portfolio`):
+Give the whole command an eight-second deadline using the host’s process timeout. Never retry a timeout during session-start.
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/scripts/lib/gitlab-portfolio/cli.mjs" \
-  --vault-dir "$VAULT_DIR" \
-  --dry-run \
-  --session-start-snapshot   # instructs cli.mjs to emit the compact JSON summary for banner rendering
-```
-
-The CLI emits a single-line JSON to stdout:
-
-```json
-{ "repos": 16, "openIssues": 42, "critical": 3, "stale": 5, "lastRefresh": "2026-05-16T08:00:00Z" }
+  --vault-dir "$VAULT_DIR" --dry-run --json
 ```
 
 ### Banner rendering
 
-Parse the JSON and render the banner into the Session Overview:
+Read the single JSON line. For `action: dry-run`, use the following fields and omit the local output path. For example, the CLI may report
 
+```json
+{"action":"dry-run","reposScanned":16,"reposFailed":1,"openIssues":42,"critical":3,"stale":5}
 ```
-📊 Portfolio: 16 repos · 42 open issues · 3 critical · 5 stale (>30d)
-    Last refresh: 2026-05-16 08:00 UTC
-    Run /portfolio to refresh.
+
+Show the number of successful repositories as `reposScanned - reposFailed`. When any failed, mark the counts as partial. Use the configured stale threshold.
+
+```text
+Portfolio (partial) · 15 of 16 repos · 42 open issues · 3 critical · 5 stale (>30d)
+Run /portfolio to refresh.
 ```
+
+Skip `disabled` or `no-repos`. A preview does not report the last refresh time.
 
 ### Failure behavior
 
-Governed by the `mode` field from `gitlab-portfolio:` config:
+Continue to Phase 3 after any failure. A nonzero exit, invalid JSON or unexpected action means counts are unavailable. Show one warning and suggest `/portfolio --dry-run` for details. Never infer zero counts from a failure. Under `strict`, a failed fetch exits 2 before any dashboard write.
 
-- `warn` (default): if the CLI exits non-zero or emits invalid JSON, append `⚠ partial (<X>/<N> repos failed)` to the banner and continue session-start normally. Do NOT halt.
-- `strict`: if the CLI fails, emit a single-line banner `❌ portfolio snapshot failed — run /portfolio for details` into the Session Overview. Do NOT halt session-start — session-start must never be blocked by portfolio failures.
-- `off`: silent no-op (already handled by the config check above).
-
-### Performance budget
-
-Must complete within **8 seconds** for portfolios of ≤16 repos (matches the D3 timeout used by vault-staleness and CI-status probes). If the CLI has not exited after 8 seconds, terminate it, skip banner rendering, and emit a single WARN line to `.orchestrator/metrics/sweep.log`:
+On timeout skip the banner and append a single warning to `.orchestrator/metrics/sweep.log` with the current UTC time.
 
 ```json
 {"timestamp":"<ISO>","event":"portfolio-snapshot-timeout","detail":{"timeout_ms":8000}}
 ```
 
-Proceed to Phase 3 without blocking.
-
-### Cross-reference
-
-See `skills/portfolio/SKILL.md` for the `/portfolio` command (full write path, `--dry-run`, `--repo` single-repo testing).
-
+See [the portfolio command](../../portfolio/SKILL.md) for the manual refresh and single-repository preview.

@@ -119,8 +119,10 @@ Dedupe anchors — dropping a pair regenerates that learning.
 - learning-id: `6f0caca5-689d-494d-83a1-020b0ca2b3e8`  <!-- markers only (folded: § Ein Config-Key, den nur der Konsument kennt: Leser mit Default, aber kein Producer emittiert ihn) -->
 - learning-key: `anti-pattern/eine-hook-warnung-mit-einem-woertlichen-pfad-ist-ein-pfad-keine-formatierungsmacke`
 - learning-id: `eca56714-89b0-4d73-bc5f-63d419e25f2d`
+- vault-note: `40-learnings/session-orchestrator/eine-hook-warnung-mit-einem-woertlichen-pfad-ist-ein-pfad-keine-formatierungsmacke.md`
 - learning-key: `anti-pattern/ein-checker-ueber-die-form-eines-konstrukts-ist-blind-fuer-dessen-abwesenheit`
 - learning-id: `cef9230f-2aed-409d-817c-4b8cd59c185b`
+- vault-note: `40-learnings/session-orchestrator/ein-checker-ueber-die-form-eines-konstrukts-ist-blind-fuer-dessen-abwesenheit.md`
 - learning-key: `anti-pattern/changing-tokenizer-operator-semantics-for-one-runner-breaks-the-runners-that-re-join-argv-into-a-shell-line`
 - learning-id: `4b9a2f6e-1c3d-4e8f-9a17-2d5c6b7e8f01`
 - learning-key: `proven-pattern/a-new-guard-reading-added-beside-the-base-readings-union-cannot-make-the-guard-weaker-prove-it-with-a-head-vs-worktree-pair-census`

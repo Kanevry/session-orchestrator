@@ -44,6 +44,12 @@
  *                                  scripts/load-worktree.mjs and release.mjs. A
  *                                  leading ~ expands to the home directory. Never committed;
  *                                  env SO_LOAD_WORKTREE overrides.)
+ *     quota-file: string ('' = no override; #2485 — absolute path of the quota state file an
+ *                                  external operator tool writes (schema-version 1, rest per
+ *                                  channel); read by scripts/lib/wave-executor/quota-routing.mjs to
+ *                                  route routine roles to agy when Claude runs low or agy is behind
+ *                                  the clock, and for the session-start quota line. Never executed.
+ *                                  A leading ~ expands. Never committed; env SO_QUOTA_FILE overrides.)
  *   dispatcher:             (optional; host-local cross-repo dispatcher autonomy override — #679)
  *     autonomy: string      ('' = no override; resolver enum off | advisory | autonomous-gated;
  *                            precedence env SO_DISPATCHER_AUTONOMY > this > committed > off)
@@ -340,7 +346,6 @@ const SAFETY_HOOKS = [
   'pre-edit-sessions-ledger-guard',
   'config-protection',
   'pre-task-scope-disjoint',
-  'pre-bash-staging-fence',
   'codex-apply-patch-guard',
 ];
 
@@ -424,6 +429,7 @@ export function getDefaults() {
       'confidential-names-file': '',
       'projects-root': '',
       'load-worktree': '',
+      'quota-file': '',
     },
     dispatcher: {
       autonomy: '',
@@ -576,7 +582,7 @@ export function validateOwnerSections(obj) {
       if (!isPlainObject(paths)) {
         errors.push('paths must be an object when present');
       } else {
-        for (const key of ['vault-dir', 'baseline-path', 'namespace-map-path', 'confidential-names-file', 'projects-root', 'load-worktree']) {
+        for (const key of ['vault-dir', 'baseline-path', 'namespace-map-path', 'confidential-names-file', 'projects-root', 'load-worktree', 'quota-file']) {
           const v = paths[key];
           if (v !== undefined && v !== null && typeof v !== 'string') {
             errors.push(`paths.${key} must be a string`);

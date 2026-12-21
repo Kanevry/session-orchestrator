@@ -3,7 +3,7 @@
  * memory emergency brake, as code (#1959). Logic for `hooks/pre-agent-cap.mjs`.
  *
  * Before #1959 both existed only as prose (`skills/_shared/fleet-protocol.md`
- * § Standard-Auflagen, `wave-loop-dispatch.md`). Measured 2026-11-05: 0 of 6
+ * § Standard-Auflagen, `wave-loop-preflight.md`). Measured 2026-11-05: 0 of 6
  * build sessions held the cap (peaks of 3–5 concurrent background agents per
  * session); the M4 went 14.3 GB into swap. A cap in prose is a rule, not a gate.
  *
@@ -11,7 +11,7 @@
  *
  * - STARTED: an `agent-<id>.meta.json` sidecar under
  *   `<dirname(transcript)>/<session>/subagents/` — the same started-signal as
- *   `wave-loop-dispatch.md` § Started-Set Verification, never the launch ack.
+ *   `wave-loop-preflight.md` § Started-Set Verification, never the launch ack.
  *   The sidecar carries `agentType` and `toolUseId`.
  * - FINISHED: first the sidecar's own `"finished": true`, which the harness
  *   writes when the agent ends and drops again while a resumed agent runs

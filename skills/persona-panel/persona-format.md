@@ -1,7 +1,8 @@
 # Persona File Format
 
 > Specification for persona catalog files used by `skills/persona-panel/SKILL.md`.
-> Catalog location: `.claude/personas/*.md` (per-repo, never plugin-central).
+> Project personas live in `.claude/personas/*.md`. Only `/persona-panel` uses
+> `skills/persona-panel/presets/` when the default project catalog is missing or empty.
 
 ## File Layout
 
@@ -19,7 +20,7 @@ Files live at `.claude/personas/<name>.md` where `<name>` matches the frontmatte
 
 ## YAML Frontmatter (Required Fields)
 
-All six fields below are REQUIRED. Files missing any field are rejected at catalog load time
+All eight fields below are REQUIRED. Files missing any field are rejected at catalog load time
 (Phase 1 failure mode d).
 
 ```yaml

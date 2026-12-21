@@ -3,8 +3,9 @@
  * .orchestrator/policy/ecosystem.json and the ecosystem-health block in Session Config.
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { configEditTarget } from '../config/edit-target.mjs';
 import {
   findSessionConfigBlock,
   SESSION_CONFIG_HEADING,
@@ -176,7 +177,7 @@ export function readExistingEcosystemConfig(repoRoot) {
   if (!existsSync(policyPath)) return null;
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync(policyPath, 'utf8'));
+    parsed = JSON.parse(readFileSync(configEditTarget(policyPath, repoRoot).path, 'utf8'));
   } catch {
     return null;
   }
@@ -202,9 +203,10 @@ export function readExistingEcosystemConfig(repoRoot) {
  * @returns {'written' | 'skipped' | 'error'}
  */
 export function writeSessionConfigBlock(configFilePath, config, dryRun, overwrite = false) {
-  let text;
+  let text, target;
   try {
-    text = readFileSync(configFilePath, 'utf8');
+    target = configEditTarget(configFilePath);
+    text = readFileSync(target.path, 'utf8');
   } catch {
     return 'error';
   }
@@ -226,7 +228,7 @@ export function writeSessionConfigBlock(configFilePath, config, dryRun, overwrit
     // happens when the existing file has an equivalent but differently formatted placeholder.
     if (newText === text) return 'skipped';
     if (!dryRun) {
-      try { writeFileSync(configFilePath, newText, 'utf8'); } catch { return 'error'; }
+      try { target.write(newText); } catch { return 'error'; }
     }
     return 'written';
   }
@@ -234,7 +236,7 @@ export function writeSessionConfigBlock(configFilePath, config, dryRun, overwrit
   // Insert path: append ecosystem-health block to Session Config section
   const newText = _insertEcosystemBlock(text, block, snippetLines);
   if (!dryRun) {
-    try { writeFileSync(configFilePath, newText, 'utf8'); } catch { return 'error'; }
+    try { target.write(newText); } catch { return 'error'; }
   }
   return 'written';
 }
@@ -248,8 +250,13 @@ export function writeSessionConfigBlock(configFilePath, config, dryRun, overwrit
  * @returns {'written' | 'skipped' | 'error'}
  */
 export function writePolicyFile(repoRoot, config, dryRun) {
-  const policyDir = join(repoRoot, '.orchestrator', 'policy');
-  const policyPath = join(policyDir, 'ecosystem.json');
+  let target;
+  try {
+    target = configEditTarget(join(repoRoot, '.orchestrator', 'policy', 'ecosystem.json'), repoRoot, { create: true });
+  } catch {
+    return 'error';
+  }
+  const policyPath = target.path;
 
   // Idempotency: read existing — if contents are identical, skip
   if (existsSync(policyPath)) {
@@ -268,8 +275,8 @@ export function writePolicyFile(repoRoot, config, dryRun) {
   const policy = buildPolicyObject(config);
   if (!dryRun) {
     try {
-      mkdirSync(policyDir, { recursive: true });
-      writeFileSync(policyPath, JSON.stringify(policy, null, 2) + '\n', 'utf8');
+      mkdirSync(dirname(policyPath), { recursive: true });
+      target.write(JSON.stringify(policy, null, 2) + '\n');
     } catch {
       return 'error';
     }
