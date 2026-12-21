@@ -146,6 +146,7 @@ coverage/
 .orchestrator/scratch/
 .orchestrator/session-artifacts/
 .orchestrator/metrics/test-runs/
+.orchestrator/review/runs/
 
 # Per-session research scratch (canonical copies live under docs/); never committed
 .orchestrator/research/

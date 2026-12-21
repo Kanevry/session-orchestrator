@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo '🎯 Session Orchestrator v5.25.0 — Set up once with /bootstrap · /session-orchestrator:session [housekeeping|feature|deep] · /go · /close'",
+            "command": "echo '🎯 Session Orchestrator v5.26.0 — Set up once with /bootstrap · /session-orchestrator:session [housekeeping|feature|deep] · /go · /close'",
             "async": false
           },
           {

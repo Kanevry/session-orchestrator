@@ -60,6 +60,8 @@ Present to the user:
 - [LOW] <finding> — <file:line>
 
 ### Metrics
+
+- Review-Checks: <verdict> @ <sha8> (<reason_codes>)
 - Duration: [total wall-clock time]
 - Waves: [N completed]
 - Agents: [total dispatched] ([X complete, Y partial, Z failed])

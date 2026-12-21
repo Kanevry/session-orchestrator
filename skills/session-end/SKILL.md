@@ -221,6 +221,8 @@ Co-Authored-By: Claude Opus 4.6 (1M context) <noreply@anthropic.com>
 
 For sessions with many changes, prefer ONE commit per logical unit (not one mega-commit).
 
+After the final commit, follow [Review-Checks](references/phase-4-review-checks.md) on that HEAD and report the advisory verdict without blocking the push.
+
 ### 4.3 Push
 When a navigator fleet runs this session (an active lease, `scripts/lib/fleet-protocol.mjs`) and its instructions name a push route, push through that route — `push-check --execute <worktree>`, which measures the hook, pushes and starts exactly one MR pipeline (#1897). It must not be preceded by a plain `git push`. Otherwise:
 ```bash

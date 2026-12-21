@@ -90,6 +90,8 @@
  *     brake-engage-pct: number | 'off'             precedence env > this > Session Config >
  *     brake-release-pct: number                    default. A bad value warns and is skipped;
  *                            any other key drops ONLY this section)
+ *   quota-routing:          (optional host default for quota routing — #2485)
+ *     agy-model: string     (used when agent-mapping has no agy entry)
  *   quality:                (optional; host-local quality-sweep autonomy — #2391)
  *     autonomy: string      (resolver enum report | propose | act; precedence env
  *                            SO_QUALITY_AUTONOMY > this > propose, see
@@ -111,7 +113,7 @@
  *   validateOwnerConfig(obj)   — pure validation, no I/O; thin wrapper over validateOwnerSections
  *   loadOwnerConfig({path?})   — reads file; per-section tolerance for OPTIONAL
  *                                sections (paths/dispatcher/vault-integration/drift-check/learnings/hooks/
- *                                notifications/agent-caps/quality/vaults/baselines/vault-dirs) — #820
+ *                                notifications/agent-caps/quality/quota-routing/vaults/baselines/vault-dirs) — #820
  *   writeOwnerConfig(config, {path?}) — validates, writes YAML, creates dir
  *   getDefaults()              — returns sensible default config object
  *   parseSwitch(value)         — on/off reader for SO_STOP_NOTIFICATION + notifications.stop (#1936)
@@ -307,9 +309,10 @@ const REQUIRED_SECTIONS = /** @type {const} */ (['owner', 'tone', 'efficiency', 
  * `quality` (#2391) has none: absent means the `propose` default. Registered
  * here so a valid `quality.autonomy: report` survives a whole-file discard
  * caused by another section instead of silently widening to `propose`.
+ * `quota-routing` (#2485) has none. Without it only agent-mapping can supply an agy model.
  */
 export const OPTIONAL_OBJECT_SECTIONS = /** @type {const} */ (
-  Object.freeze(['paths', 'dispatcher', 'vault-integration', 'drift-check', 'learnings', 'hooks', 'notifications', 'agent-caps', 'quality'])
+  Object.freeze(['paths', 'dispatcher', 'vault-integration', 'drift-check', 'learnings', 'hooks', 'notifications', 'agent-caps', 'quality', 'quota-routing'])
 );
 
 /**
@@ -788,6 +791,21 @@ export function validateOwnerSections(obj) {
       }
     }
     sections['agent-caps'] = { valid: errors.length === 0, errors };
+  }
+
+  // Loose like `dispatcher`: an empty `quota-routing:` (null) is absent, and the
+  // model syntax is checked by resolveAgyRouting (#2485).
+  {
+    const errors = [];
+    const routing = obj['quota-routing'];
+    if (routing !== undefined && routing !== null) {
+      if (!isPlainObject(routing)) {
+        errors.push('quota-routing must be an object when present');
+      } else if (routing['agy-model'] !== undefined && typeof routing['agy-model'] !== 'string') {
+        errors.push('quota-routing.agy-model must be a string');
+      }
+    }
+    sections['quota-routing'] = { valid: errors.length === 0, errors };
   }
 
   // ── quality (optional; host-local quality-sweep autonomy — #2391) ─────────

@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.26.0] - 2026-12-21
+
+`agy:` runs are now held to their worktree by the operating system: on macOS they start under a write profile, on Linux and Windows they are refused (**BREAKING** there, see Security, GL-2549). A repo can keep its own review checks as Markdown files and get a deterministic recommendation for a merge (GL-2529).
+
+### Security
+
+- **`agy:` runs can no longer write outside their worktree** (GL-2549). agy's `--sandbox` limits its terminal, not its file tools: measured, `write_file` created files outside the worktree. `dispatchForeign` and `review-checks` now start agy through `sandbox-exec` with a write profile. It allows the worktree (for `review-checks` not even that), a private run folder, agy's own state folder and login file, and `/dev`. A self-test runs before each start, and without a working profile the run is refused (`dispatchForeign` returns an `agy-sandbox-*` reason, `review-checks` records the check as `error`). Reads and network access stay open. `cursor:` and `codex:` runs do not use this profile.
+  - **BREAKING on Linux and Windows: `agy:` no longer starts there.** Before, it ran without a write limit. Replacement: point the role in `agent-mapping` at a Claude agent, `codex:<model>` or `cursor:<model>`, and run review checks through Codex.
+- **What a run leaves behind can no longer steer the measurement after it** (GL-2549). After a dispatched `agy:` run its process group is ended, the worktree is moved to `<runId>.sealed` and gets a fresh `.git` file. The git calls that measure the result run under the same profile, with a small environment and write access to a scratch folder only. Use `result.worktreePath`; the path the run wrote to no longer exists. A run that changed `.git` ends as `worktree-git-tampered`.
+- **`agy:` runs do not use the shared agy server** (GL-2549). Both calls pass `--no-server`, so the `agy:` channel now needs agy 1.6.0 or later.
+
+### Added
+
+- **Review checks per repo** (GL-2529, GL-2544). `scripts/review-checks.mjs run` reads Markdown checks from `.orchestrator/review/checks/*.md` and runs each one read-only through Codex or agy, with the commit it is bound to named in the Codex prompt (GL-2543). `approvability` then recommends `would-approve`, `needs-human` or `skipped`, bound to the commit and to the hashes of the rules. Missing, stale or failed evidence, no matching check, or a changed path that no check covers never yields `would-approve`. `/close` runs it after the final commit as a warning only; it never merges.
+- **A host-wide agy model for quota routing** (GL-2485). `quota-routing.agy-model` in `owner.yaml` supplies the model when a repo's `agent-mapping` names no `agy:<model>`. A repo's own entry still wins, and without the key nothing changes. The key applies only when the repo's Session Config is readable or absent: a config that does not parse may pin `docs` to Claude, so then nothing moves (`session-config-invalid`). The decision event records the source as `model_source`.
+
+### Fixed
+
+- **A failed measurement no longer reads as "no changes"** (GL-2549). When a git call after a foreign run fails or exceeds 60 seconds, the run ends as `measurement-failed`, on all three foreign channels. Before, the changed files went missing and one new file could still make the run `ok`.
+- **A foreign run's process group is ended with the run** (GL-2549), not only on a timeout. A process that opened its own session can survive, and Windows has no process groups.
+
+### Changed
+
+- **Submodules no longer count as changes of a foreign run** (GL-2549). A run that touches nothing but a submodule ends as `empty-diff`.
+
 ## [5.25.0] - 2026-12-21
 
 A wave role can now run on an OpenAI model: `agent-mapping` accepts `codex:<model>`, and quota routing follows the weekly clock while keeping private docs on Claude (GL-2485). The hooks can be checked and run on Bun, headless runs get an opt-in Stop gate, and `acceptance-contract.mjs verify` counts a check as green only when it can turn red. This release also brings the full chain of 88 reviewed changes from the Codex integration branches: a safer Cursor installer, complete portfolio counts, exact MCP request IDs, a DeepSeek Harness adapter without guard hooks, and many fixes for Pi, Cursor, telemetry and pricing.

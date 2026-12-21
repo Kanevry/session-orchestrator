@@ -345,8 +345,8 @@ export function readQuotaFile(filePath, { now = Date.now } = {}) {
 /**
  * What the repo's agent-mapping allows the router. An explicit mapping always
  * wins: a mapped role is never moved. The agy model is the first `agy:<model>`
- * the mapping names for any role; without one the repo has not opted into agy
- * and nothing goes foreign.
+ * the mapping names for any role. If absent, {@link resolveAgyRouting} checks
+ * the host default in owner.yaml.
  *
  * @param {object|null|undefined} mapping — Session Config `agent-mapping`
  * @returns {{ agyModel: string|null, mappedRoles: string[] }}
@@ -355,6 +355,45 @@ export function routingFromMapping(mapping) {
   const entries = Object.entries(mapping ?? {});
   const agy = entries.find(([, v]) => typeof v === 'string' && v.startsWith('agy:'));
   return { agyModel: agy ? agy[1].slice('agy:'.length).trim() : null, mappedRoles: entries.map(([k]) => k) };
+}
+
+/**
+ * The repo's agent-mapping for {@link resolveAgyRouting}, shared by the wave
+ * CLI and the session-start hook. `null` = no config file or no mapping, so the
+ * host default may apply. `false` = the file is there but does not parse: the
+ * repo may pin `docs` to Claude in it, so nothing is moved.
+ * @param {() => Promise<string>} readText — rejects when no config file exists
+ * @param {(text: string) => object} parse — throws on an invalid Session Config
+ * @returns {Promise<object|null|false>}
+ */
+export async function readAgentMapping(readText, parse) {
+  let text;
+  try {
+    text = await readText();
+  } catch {
+    return null;
+  }
+  try {
+    return parse(text)['agent-mapping'] ?? null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Prefer the first repo agy entry. An invalid entry blocks the host fallback,
+ * and so does an invalid Session Config (`false`, see {@link readAgentMapping}).
+ * @param {object|null|undefined|false} agentMapping
+ * @param {object|null|undefined} ownerConfig
+ * @returns {{ agyModel: string|null, mappedRoles: string[], agyModelSource: 'agent-mapping'|'owner.yaml'|null }}
+ */
+export function resolveAgyRouting(agentMapping, ownerConfig) {
+  if (agentMapping === false) return { agyModel: null, mappedRoles: [], agyModelSource: null, configInvalid: true };
+  const { agyModel, mappedRoles } = routingFromMapping(agentMapping);
+  const candidate = agyModel ?? ownerConfig?.['quota-routing']?.['agy-model'];
+  const model = typeof candidate === 'string' ? candidate.trim() : '';
+  if (!MODEL_RE.test(model)) return { agyModel: null, mappedRoles, agyModelSource: null };
+  return { agyModel: model, mappedRoles, agyModelSource: agyModel === null ? 'owner.yaml' : 'agent-mapping' };
 }
 
 /**
@@ -381,11 +420,13 @@ export function routingFromMapping(mapping) {
  * the lock only ever turns a `foreign` answer into `unchanged`.
  *
  * @param {{ agyModel?: string|null, mappedRoles?: readonly string[], docsTasks?: ReadonlyArray<{ audience?: string, sources?: readonly string[] }>|null, docsRoleCount?: number|null }} [opts]
- *   — `agyModel`/`mappedRoles` from {@link routingFromMapping}; `docsTasks` from the coordinator;
+ *   — `agyModel`/`mappedRoles`/`configInvalid` from {@link resolveAgyRouting}; `docsTasks` from the coordinator;
  *   `docsRoleCount` from {@link routeRoles}
  * @returns {{ target: 'unchanged'|'claude'|'foreign'|'hold', reason: string, channel?: 'agy', model?: string }}
  */
-export function decideRoute(role, quota, { agyModel = null, mappedRoles = [], docsTasks = null, docsRoleCount = null } = {}) {
+export function decideRoute(role, quota, {
+  agyModel = null, mappedRoles = [], docsTasks = null, docsRoleCount = null, configInvalid = false,
+} = {}) {
   if (!quota) return { target: 'unchanged', reason: 'no-quota' };
   const r = normalizeRole(role);
   const claudeRest = quota.claude.rest_pct;
@@ -398,6 +439,7 @@ export function decideRoute(role, quota, { agyModel = null, mappedRoles = [], do
   }
   if (AGY_TEST_ROLES.includes(r)) return { target: 'unchanged', reason: 'test-role-not-on-agy' };
   if (!ROUTINE_ROLES.includes(r)) return { target: 'unchanged', reason: 'not-routine-role' };
+  if (configInvalid) return { target: 'unchanged', reason: 'session-config-invalid' };
   if (mappedRoles.includes(r)) return { target: 'unchanged', reason: 'role-mapped-explicitly' };
 
   const agyRest = quota.agy?.rest_pct;
@@ -506,7 +548,10 @@ export async function sessionStartQuotaLine(
   const pct = (channel) => (channel ? `${Math.round(channel.rest_pct * 10) / 10} %` : 'not measured');
   const role = ROUTINE_ROLES[0];
   // The banner answers for the one docs task that may leave Claude at all.
-  const route = decideRoute(role, quota, { ...routingFromMapping(agentMapping), docsTasks: [{ audience: 'dev', sources: FOREIGN_DOCS_SOURCES }] });
+  const route = decideRoute(role, quota, {
+    ...resolveAgyRouting(agentMapping, ownerConfig),
+    docsTasks: [{ audience: 'dev', sources: FOREIGN_DOCS_SOURCES }],
+  });
   // Every never-foreign role gets the same answer, so one stands for all.
   const holds = decideRoute(NEVER_FOREIGN_ROLES[0], quota).target === 'hold';
   let answer = `${holds ? role : 'routing'} unchanged (${route.reason})`;
@@ -572,7 +617,7 @@ export async function routeRoles(
 
   const normalized = roles.map(normalizeRole);
   const docsRoleCount = normalized.filter((r) => r === 'docs').length;
-  const allowed = { ...routingFromMapping(agentMapping), docsTasks, docsRoleCount };
+  const allowed = { ...resolveAgyRouting(agentMapping, ownerConfig), docsTasks, docsRoleCount };
   const decisions = [];
   for (const role of normalized) {
     const d = decideRoute(role, quota, allowed);
@@ -586,7 +631,7 @@ export async function routeRoles(
           role,
           target: d.target,
           reason: d.reason,
-          ...(d.channel ? { channel: d.channel, model: d.model } : {}),
+          ...(d.channel ? { channel: d.channel, model: d.model, model_source: allowed.agyModelSource } : {}),
           claude_rest_pct: quota.claude.rest_pct,
           claude_measured_at: quota.claude.measured_at,
           agy_rest_pct: quota.agy?.rest_pct ?? null,

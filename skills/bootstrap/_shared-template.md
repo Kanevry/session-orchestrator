@@ -406,6 +406,7 @@ The patterns also cover runtime state and per-run artifacts that a `git add -A` 
 | `.orchestrator/acceptance/*/*.verify.json*`, `.orchestrator/acceptance/*/*.goal.json*` | the result of the last `verify` and the record of the last printed `/goal` line of each acceptance-contract version, with their atomic-write temp files (`scripts/acceptance-contract.mjs`, #2348, #2351); the contracts `vNNN.json` beside them stay versioned |
 | `.orchestrator/metrics/verification-failures/` | the quality-gate auto-fix diagnostics bundles, which can carry secrets from gate output (`scripts/lib/quality-gate.mjs`) |
 | `.orchestrator/metrics/ux-grill/`, `.orchestrator/metrics/test-runs/` | the per-run artifact directories of `/ux-grill` and `/test`, screenshots included — ux-grill takes one after every journey step, including the step after a password fill (`scripts/lib/ux-grill/paths.mjs`, `scripts/lib/test-runner/artifact-paths.mjs`); their `*.jsonl` rollups stay versioned |
+| `.orchestrator/review/runs/` | the per-HEAD Review-Checks records with model findings (`scripts/review-checks.mjs`); the checks and `approvability.md` beside them stay versioned |
 | `.orchestrator/metrics/repo-audit-*.json` | the `/repo-audit` JSON sidecar of each run |
 | `.orchestrator/metrics/proposals-summary-*.json` | the per-wave memory-proposals summary sidecars (`scripts/lib/memory-proposals/sink.mjs`) |
 | `.orchestrator/metrics/.backfilled-*.marker` | the session-close-backfill idempotency markers (`scripts/lib/session-close-backfill.mjs`) |
@@ -448,6 +449,7 @@ _GI_PATTERNS=(
   '.orchestrator/acceptance/*/*.verify.json*' '.orchestrator/acceptance/*/*.goal.json*'
   '.orchestrator/metrics/verification-failures/'
   '.orchestrator/metrics/ux-grill/' '.orchestrator/metrics/test-runs/'
+  '.orchestrator/review/runs/'
   '.orchestrator/metrics/repo-audit-*.json'
   '.orchestrator/metrics/proposals-summary-*.json'
   '.orchestrator/metrics/.backfilled-*.marker'

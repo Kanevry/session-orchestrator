@@ -22,7 +22,7 @@ import { parseArgs } from 'node:util';
 import { parseSessionConfig } from './lib/config.mjs';
 import { readConfigFile } from './lib/config/io.mjs';
 import { loadOwnerConfig, resolveOwnerYamlPath } from './lib/owner-yaml.mjs';
-import { DOCS_AUDIENCES, DOCS_SOURCES, routeRoles } from './lib/wave-executor/quota-routing.mjs';
+import { DOCS_AUDIENCES, DOCS_SOURCES, readAgentMapping, routeRoles } from './lib/wave-executor/quota-routing.mjs';
 
 const HELP = `Usage: quota-route.mjs --repo-root <path> --role <role> [--role <role> ...]
          [--docs-task <audience>:<source>[,<source>...] ...] [--json]
@@ -30,7 +30,8 @@ const HELP = `Usage: quota-route.mjs --repo-root <path> --role <role> [--role <r
 Decides, per role, where a wave dispatch goes given the measured quota
 (quota file from env SO_QUOTA_FILE, else owner.yaml paths.quota-file) and the
 repo's agent-mapping. An explicitly mapped role is never moved; the agy model is
-the first agy:<model> the mapping names, and without one nothing goes foreign.
+the first agy:<model> the mapping names, else owner.yaml quota-routing.agy-model;
+without either, or with an invalid Session Config, nothing goes foreign.
 
 Targets:
   unchanged  route exactly as today (also: no quota file, or it is unusable)
@@ -112,15 +113,9 @@ try {
   } catch {
     ownerConfig = null;
   }
-  let agentMapping = null;
-  try {
-    const config = parseSessionConfig(await readConfigFile(repoRoot));
-    agentMapping = config['agent-mapping'] ?? null;
-  } catch {
-    // No readable config = no agy opt-in: nothing goes foreign. The session's own
-    // config parse reports a broken file; repeating it every wave adds nothing.
-    agentMapping = null;
-  }
+  // The session's own config parse reports a broken file; here it only means
+  // that no role moves (reason `session-config-invalid`).
+  const agentMapping = await readAgentMapping(() => readConfigFile(repoRoot), parseSessionConfig);
   const result = await routeRoles({
     roles,
     agentMapping,

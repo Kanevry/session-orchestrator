@@ -168,6 +168,12 @@ function createCaptureTail(limit) {
  * closed (the `codex` channel takes its prompt there, #2485). Without it stdin
  * is left exactly as the spawn options set it up.
  *
+ * `reapGroup` kills what is left of the child's process group as soon as the
+ * child exits (#2549): a run may leave a background process behind that keeps
+ * writing while the caller measures. Opt-in, because the remote channel's
+ * wrapper owns its own children. It cannot reach a process that opened its own
+ * session (setsid); a caller that needs more must take the write path away.
+ *
  * @returns {Promise<{capture: string, captureTruncated: boolean, started: boolean,
  *   exitCode: number|null, signal: string|null,
  *   timerFired: boolean, killSignals: string[], errorCode: string|null}>}
@@ -175,6 +181,7 @@ function createCaptureTail(limit) {
 export function runChild(cmd, args, options, {
   spawnFn, timeoutMs, killGraceMs, maxCaptureBytes = DEFAULT_MAX_OUTPUT_BYTES, killFn = process.kill,
   registerCleanup = registerExitCleanup, input,
+  reapGroup = false,
 }) {
   return new Promise((resolve) => {
     const limit = Number.isSafeInteger(maxCaptureBytes) && maxCaptureBytes >= 0
@@ -266,6 +273,15 @@ export function runChild(cmd, args, options, {
       tail.append(`\nchild error: ${err && err.message}`);
       finish(null, null, Number.isInteger(child.pid));
     });
+    // On `exit`, not `close`: a process in its own session can hold stdout open
+    // and delay `close` for seconds, while the emptied group's ID is free for
+    // reuse. A surviving member keeps the ID taken, so right after the exit this
+    // reaches our group or nobody (ESRCH).
+    if (reapGroup && groupTarget !== null) {
+      child.on('exit', () => {
+        try { killFn(groupTarget, 'SIGKILL'); } catch { /* nothing left */ }
+      });
+    }
     child.on('close', (code, signal) => finish(code, signal ?? null, true));
 
     if (typeof input === 'string') {

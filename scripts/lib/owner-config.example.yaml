@@ -54,6 +54,12 @@ hardware-sharing:
 # dispatcher:
 #   autonomy: ''   # '' = no override; one of off | advisory | autonomous-gated
 
+# Optional. Host-wide agy model for quota routing (#2485). Used for the `docs`
+# role when a repo's agent-mapping names no `agy:<model>`; a repo entry wins.
+# Absent or '' = as before: only repos with an `agy:` entry route to agy.
+# quota-routing:
+#   agy-model: ''   # e.g. gemini-4-neon-high (`agy models` lists the ids)
+
 # Optional. Notification switches for THIS user/host (#1936).
 # stop: false = no desktop notification ("Session stopped — your turn",
 # OSC 9 + OSC 777) when a session stops. Useful when you run many sessions

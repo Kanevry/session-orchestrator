@@ -173,7 +173,7 @@ agent-mapping: { impl: codex:gpt-6.3-astra, security: security-reviewer }
 
 **Keep test writing off `agy:` (#2483).** The parser accepts `test: agy:<model>`, but dispatch refuses the test role before starting a process. That mapping can still select the model for `docs` under the quota rule below. For local tests, use `test: session-orchestrator:test-writer`. To keep documentation local as well, map `docs` explicitly.
 
-**An `agy:` entry for one role can also move `docs` to agy (#2485, #2510).** With a `quota-file` set (`SO_QUOTA_FILE` or `owner.yaml` `paths.quota-file`, see § Vault Integration) and `docs-orchestrator.enabled: true`, quota routing may answer `foreign` for the `docs` role, but only for docs tasks of audience `dev` whose `allowed-sources` leave out `session-memory` (user and vault drafts never leave Claude; the coordinator declares each task with `--docs-task`), when Claude runs low, or agy has used less of its week than the time that has passed, and dispatch it as `agy:<model>`, taking the model from the first `agy:` entry of another role, as in the second example above. An explicit `docs:` entry always wins: `docs: <Claude agent>` keeps the docs role on Claude. Rules: `skills/wave-executor/references/wave-loop-dispatch.md` § Agent-Type Resolution.
+**An `agy:` entry for another role, or the host-wide `quota-routing.agy-model`, can also move `docs` to agy (#2485, #2510).** With a `quota-file` set (`SO_QUOTA_FILE` or `owner.yaml` `paths.quota-file`, see § Vault Integration) and `docs-orchestrator.enabled: true`, quota routing may answer `foreign` for the `docs` role, but only for docs tasks of audience `dev` whose `allowed-sources` leave out `session-memory` (user and vault drafts never leave Claude; the coordinator declares each task with `--docs-task`), when Claude runs low, or agy has used less of its week than the time that has passed, and dispatch it as `agy:<model>`, taking the model from the first `agy:` entry of another role (as in the second example above), or without one from `owner.yaml` `quota-routing.agy-model` (host-wide default). An explicit `docs:` entry always wins: `docs: <Claude agent>` keeps the docs role on Claude. Rules: `skills/wave-executor/references/wave-loop-dispatch.md` § Agent-Type Resolution.
 
 **Locked keys stay on Claude (#2485).** `security`, `db` and `compliance` are in the never-foreign role lock (`NEVER_FOREIGN_ROLES`, `scripts/lib/wave-executor/dispatch-common.mjs`); mapping one of them to `cursor:`, `agy:`, `codex:` or `ssh:` throws at parse time (`agent-mapping role '<k>' may not use channel '<c>'`). A plain agent name or `session-orchestrator:<agent>` stays valid.
 
@@ -2187,6 +2187,98 @@ read. <!-- path-check: historical -->
 **If your Session Config still carries an `autopilot:` block, delete it.** It is inert: no
 parser reads it, so removing it changes no behaviour. Single-story `/autopilot` is
 unaffected and takes no Session Config block.
+
+## Review-Checks
+
+After the final commit, `/close` runs the following commands from the repository root.
+It skips the first command when there are no checker files. Both accept `--repo <path>`
+(default current directory), `--base <ref>` (default `origin/main`), `--json` and `--help`.
+
+```sh
+node scripts/review-checks.mjs run
+node scripts/review-checks.mjs approvability --json
+```
+
+### Files and path matching
+
+Each `.orchestrator/review/checks/*.md` file defines one check. Its filename without
+`.md` is the name. The Markdown body supplies the review task. For example,
+
+```markdown
+---
+include: ["*.mjs", "hooks/**"]
+exclude: ["tests/**"]
+channel: codex
+timeoutSec: 600
+maxDiffBytes: 200000
+---
+Check that a failed hook reports the failure and preserves the caller's exit status.
+```
+
+`include` must be a nonempty list and `channel` must be `codex` or `agy`.
+`exclude` defaults to an empty list. The example shows the default timeout in seconds and
+the default size limit in bytes for the entire patch. A check runs once when at least
+one path matches its include list and escapes its exclude list. Checks run sequentially.
+Codex reads the diff in a read-only sandbox. agy receives the diff in the prompt.
+Both treat the diff as untrusted data.
+
+All path lists use case-sensitive Node `path.matchesGlob` patterns on Git paths.
+A pattern containing `/` starts at the repository root. Other patterns gain a `**/`
+prefix, so `*.mjs` also matches `src/lib/a.mjs`. Native globstars skip hidden segments.
+The comparison includes deleted paths and both sides of renames.
+
+<!-- path-check: example -->
+The optional `.orchestrator/review/approvability.md` accepts only three YAML frontmatter
+fields. Their defaults are `neverApprove: []`, `maxChangedLines: 400` and
+`minBlockingSeverity: medium`. Severity increases from `low` through `medium` and
+`high` to `critical`. These files require no Session Config keys.
+
+### Decision order
+
+`approvability` never calls a model. The first matching rule decides.
+
+1. Return `skipped` for a missing base, no unique merge base, failed Git measurement,
+   empty diff or invalid rule or checker file.
+2. Return `needs-human` for staged or unstaged tracked changes.
+3. Return `needs-human` for changes to `.orchestrator/review/**`, `.gitlab-ci.yml`,
+   `.github/workflows/**`, `CODEOWNERS`, `package-lock.json`, `pnpm-lock.yaml`,
+   `yarn.lock`, `.npmrc`, `.husky/**`, `.claude/settings*.json`, submodules (160000)
+   or symlinks (120000). These built-in protections also cover hidden descendants.
+4. Return `needs-human` for a `neverApprove` match. Unlike checker `include` patterns,
+   these globs also match hidden files and directories (`private/**` covers `private/.env`).
+5. Return `needs-human` for a binary file or when additions plus deletions exceed the line limit.
+6. Recompute the expected checks from the diff. If none apply (including a repository
+   without checker files), return `needs-human` with reason code `no-applicable-checks`:
+   missing evidence never yields `would-approve`. Otherwise require a valid run for
+   this HEAD, merge base and rules hash, with exactly one successful row per expected
+   check and matching channel and file hash. Otherwise return `needs-human`.
+7. Return `needs-human` for a finding at or above the severity threshold.
+8. Return `needs-human` with reason code `uncovered-paths` when a changed path matches
+   no checker (`include` without `exclude`). Partial coverage is missing evidence for the
+   uncovered paths, so `would-approve` requires every changed path to be covered.
+9. Return `would-approve`.
+
+### JSON and event contract
+
+Both records carry `schema_version: 1`, `head`, `merge_base`, `base_ref` and
+`rules_sha256`. Hashes cover the full file bytes. An absent rule file uses the SHA-256
+of the empty string. An unavailable commit ID is `null`.
+
+- `run` atomically replaces the gitignored `.orchestrator/review/runs/<head>.json`.
+  Each entry in `checks` has `name`, `file_sha256`, `channel`, `status` and `findings`.
+  A finding has `severity`, `file`, one-based `line`, `title` and `why`. Status is
+  `ok`, `error` (including invalid output or nonzero exit), `timeout` or `too-large`
+  (no model call). CLI JSON replaces each findings array with `findings_count`.
+  An unmeasurable run prints the skipped verdict.
+- `approvability --json` and `orchestrator.review_checks.completed` add `verdict`,
+  `dirty`, arrays `reasons` and `reason_codes`, and integer counts `findings_count`
+  and `blocking_findings` for verified results. Neither contains prompts or finding text.
+  Every verdict exits 0. Invocation and record write errors exit 2.
+
+The Session Summary and fleet handover under **Vollzogen** show
+`Review-Checks: <verdict> @ <sha8> (<reason_codes>)`. This recommendation never blocks
+close or push. Local processes can alter run files. The lead must compare the full
+`head` to the MR SHA and retains sole merge authority under LSO ADR-002.
 
 ## Wave Reviewers
 

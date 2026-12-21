@@ -46,6 +46,8 @@
  * foreign implementation was test-green and semantically wrong. This module
  * returns the diff so a Claude reviewer can read it; it never merges anything.
  *
+ * Trust boundary (#2549): agy runs under a macOS write profile. Reads remain open.
+ *
  * ## Containment: the worktree is NOT a boundary
  *
  * A linked git worktree isolates the working TREE and nothing else. Measured
@@ -78,6 +80,7 @@ import path from 'node:path';
 import { emitEvent, sessionAttribution } from '../events.mjs';
 import { navigatorDir } from '../fleet-protocol.mjs';
 import { isPathInside } from '../path-utils.mjs';
+import { AGY_SANDBOX_EXEC, agySandboxPrefix, agySandboxSelfTest, resolveOnPath } from './agy-sandbox.mjs';
 import { DEFAULT_KILL_GRACE_MS } from '../process-group.mjs';
 import {
   AGY_TEST_ROLES,
@@ -181,6 +184,11 @@ export const FOREIGN_ENV_ALLOWLIST = Object.freeze([
  *     cursor-agent's `--sandbox enabled`.
  *   - `--disable-slash-commands` keeps a prompt line starting with `/` from
  *     expanding into an Antigravity skill or slash command.
+ *   - `--no-server` keeps the run off the host-wide `agy server` that exists
+ *     since 1.6.0 (#2549). With the `Shared Server` setting on, a run could
+ *     attach to one that was started without our write profile (a precaution:
+ *     that bypass is not measured). An agy too old for the flag ends as
+ *     `exit-nonzero`.
  * The model ID carries the reasoning tier (`gemini-4-neon-high`, per
  * `agy models`), so no `--effort` flag is passed.
  *
@@ -197,6 +205,7 @@ export const AGY_AGENT_BASE_ARGS = Object.freeze([
   'accept-edits',
   '--sandbox',
   '--disable-slash-commands',
+  '--no-server',
 ]);
 
 
@@ -854,6 +863,18 @@ export const FOREIGN_CHANNELS = Object.freeze({
  */
 export const MEASUREMENT_EXCLUDES = Object.freeze(['node_modules']);
 
+/** Wall-clock budget of ONE measurement git call (#2549): a hung call must not block the coordinator. */
+const MEASUREMENT_TIMEOUT_MS = 60_000;
+
+/**
+ * Environment of the sandboxed measurement (#2549). Code a run planted would
+ * otherwise start with every variable the coordinator holds. HOME stays the
+ * real one on purpose: git needs the operator's global ignore file and
+ * settings to report the same changes, and reads are open under the profile
+ * anyway. Not used for cursor and codex, which also run on Windows.
+ */
+const MEASUREMENT_ENV_ALLOWLIST = Object.freeze(['PATH', 'HOME', 'XDG_CONFIG_HOME', 'LANG', 'LC_ALL']);
+
 /** Read `git` output as text, returning '' on failure (a detached worktree with
  * no commits still answers, but a broken invocation must not throw here). */
 function gitText(args, execFn) {
@@ -861,6 +882,62 @@ function gitText(args, execFn) {
     return String(execFn('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
   } catch {
     return '';
+  }
+}
+
+/** `<wt>/.git` as `null` (absent), `'not-a-file'` (also: unreadable) or its bytes, never following a symlink (#2549). */
+function readGitFile(wt) {
+  const file = path.join(wt, '.git');
+  try {
+    // Inside the try: a worktree the run left with mode 0 makes even lstat throw.
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return null;
+    if (!stat.isFile()) return 'not-a-file';
+    return fs.readFileSync(file);
+  } catch {
+    return 'not-a-file';
+  }
+}
+
+function sameGitFile(a, b) {
+  if (Buffer.isBuffer(a) && Buffer.isBuffer(b)) return a.equals(b);
+  return a === b;
+}
+
+/**
+ * The worktree folder itself as `null` (absent), `'not-a-dir'` (a symlink or
+ * anything else) or `dev:ino` (#2549, review 477970): a run that deleted the
+ * folder and put a symlink in its place would otherwise redirect the reads of
+ * `readGitFile` and the measurement elsewhere.
+ */
+function worktreeIdentity(wt) {
+  const stat = fs.lstatSync(wt, { throwIfNoEntry: false });
+  if (!stat) return null;
+  return stat.isDirectory() ? `${stat.dev}:${stat.ino}` : 'not-a-dir';
+}
+
+/**
+ * Give a moved worktree a fresh `.git` file with the bytes from before the run,
+ * and point its git admin entry at the new place (the manual step git-worktree(1)
+ * documents for a moved worktree). A NEW file, not a rewrite: a process of the
+ * run may still hold the old one open, and an open descriptor outlives the move.
+ */
+function relinkWorktree(wt, gitDir, gitFile) {
+  const link = path.join(wt, '.git');
+  const fresh = `${wt}.git`;
+  fs.writeFileSync(fresh, gitFile, { flag: 'wx' });
+  fs.rmSync(link, { recursive: true, force: true });
+  fs.renameSync(fresh, link); // direct-rename:ok macOS-only swap of the .git file, not a data write
+  fs.writeFileSync(path.join(gitDir, 'gitdir'), `${link}\n`);
+}
+
+/** Remove a scratch folder. A subfolder with mode 0 makes rmSync throw, which must not cost the result. */
+function removeScratch(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -951,6 +1028,7 @@ function hooksFingerprint(repoRoot, execFn) {
  *   `<tmpdir>/so-foreign/<runId>`). Never under `.claude/worktrees/`, which is
  *   read by the repo's own worktree scanners.
  * @param {object} [deps]
+ * @param {{selfTest: Function, prefix: Function}} [deps.agySandbox] — sandbox test seam.
  * @param {Function} [deps.spawnFn] — `child_process.spawn` seam.
  * @param {Function} [deps.now] — clock seam (ms).
  * @param {Function} [deps.execFn] — `child_process.execFileSync` seam (git).
@@ -964,6 +1042,8 @@ function hooksFingerprint(repoRoot, execFn) {
  *   (agy: `result.status === "SUCCESS"` with a non-empty response; codex: a
  *   `turn.completed` event and a non-empty last agent message, even when
  *   commands ran after that message), AND left a non-empty diff.
+ *   `cleanupFailed` lists scratch folders that could not be removed; the field
+ *   is absent when none is left. It does not affect `ok`.
  */
 export async function dispatchForeign(
   {
@@ -979,6 +1059,7 @@ export async function dispatchForeign(
   },
   {
     spawnFn = nodeSpawn,
+    agySandbox = { selfTest: agySandboxSelfTest, prefix: agySandboxPrefix },
     now = Date.now,
     execFn = execFileSync,
     emitFn = emitEvent,
@@ -1011,6 +1092,7 @@ export async function dispatchForeign(
         {
           ...sessionAttribution(repoRoot),
           channel: channelLabel,
+          sandbox: null,
           model,
           role,
           ok: false,
@@ -1029,6 +1111,7 @@ export async function dispatchForeign(
       ok: false,
       reason,
       channel: channelLabel,
+      sandbox: null,
       role,
       model,
       exitCode: null,
@@ -1105,42 +1188,100 @@ export async function dispatchForeign(
   // model — see the module header: the worktree shares them with the real repo.
   const hooksBefore = hooksFingerprint(repoRoot, execFn);
 
-  // Detached, never branch-oriented: createWorktree()/enterWorktree() both
-  // create or check out a BRANCH, which a throwaway foreign run must not do.
-  execFn('git', ['-C', repoRoot, 'worktree', 'add', '--detach', wt, 'HEAD'], { encoding: 'utf8' });
-
+  const sandbox = channel === 'agy' ? 'sandbox-exec' : null;
   const childEnv = buildForeignEnv(envSource, spec.envAllowlist);
-  let homeDir = null;
-  if (spec.isolateHome) {
-    // CEILING (BV-004): hides `~`-relative paths only; absolute paths to the
-    // host home stay readable. REVISIT TRIGGER: a read-confining Codex sandbox flag.
-    const hostHome = childEnv.HOME || os.homedir();
-    if (!childEnv.CODEX_HOME) childEnv.CODEX_HOME = path.join(hostHome, '.codex');
-    homeDir = path.join(parent, `${runId}.home`);
-    fs.mkdirSync(homeDir, { mode: 0o700 });
-    childEnv.HOME = homeDir;
-  }
-
-  const { capture, captureTruncated, started, exitCode, signal, timerFired, killSignals, errorCode } = await runChild(
-    spec.bin,
-    spec.buildArgs({ model, prompt, timeoutSec, allowCommands, cwd: wt }),
-    // NOT `{ ...process.env }`: an inherited environment hands every credential
-    // the coordinator holds to a foreign model with shell access.
-    {
-      cwd: wt,
-      detached: true,
-      env: childEnv,
-      ...(spec.stdio ? { stdio: [...spec.stdio] } : {}),
-    },
-    {
-      spawnFn,
-      timeoutMs: timeoutSec * 1000,
-      killGraceMs,
-      ...(spec.promptOnStdin ? { input: String(prompt) } : {}),
+  const home = childEnv.HOME ?? os.homedir();
+  const sandboxApi = { selfTest: agySandboxSelfTest, prefix: agySandboxPrefix, resolve: resolveOnPath, ...agySandbox };
+  // A refusal before the worktree leaves the mkdtemp parent empty; drop it.
+  const refuseEarly = (why) => {
+    if (!worktreeRoot) {
+      try { fs.rmdirSync(parent); } catch { /* not empty or already gone */ }
     }
-  );
+    return refuse(why);
+  };
+  let runTmp;
+  let agyBin;
+  let homeDir;
+  let child;
+  let gitDir;
+  let gitFileBefore;
+  let wtIdentityBefore;
+  const cleanupFailed = [];
+  try {
+    if (sandbox) {
+      // Resolve agy before anything else: under sandbox-exec a missing agy is
+      // an exit status, not ENOENT, and would read as a model failure.
+      agyBin = sandboxApi.resolve(spec.bin, childEnv.PATH);
+      if (!agyBin) return refuseEarly('channel-unavailable');
+      const dir = path.join(parent, `${runId}.tmp`);
+      try {
+        // A leftover of an earlier run at this path would block the move after
+        // the run; refuse before spending quota.
+        if (fs.lstatSync(`${wt}.sealed`, { throwIfNoEntry: false })) throw new Error('sealed folder exists');
+        fs.mkdirSync(dir, { mode: 0o700 });
+      } catch {
+        return refuseEarly('agy-sandbox-bad-path');
+      }
+      runTmp = dir;
+      const probe = sandboxApi.selfTest({
+        runTmp, home, outsidePath: path.join(parent, `${runId}.sandbox-probe`),
+      });
+      if (!probe.ok) {
+        fs.rmSync(runTmp, { recursive: true, force: true });
+        runTmp = undefined;
+        return refuseEarly(probe.reason);
+      }
+      childEnv.TMPDIR = runTmp;
+    }
 
-  if (homeDir) fs.rmSync(homeDir, { recursive: true, force: true });
+    // Detached, never branch-oriented: createWorktree()/enterWorktree() both
+    // create or check out a BRANCH, which a throwaway foreign run must not do.
+    execFn('git', ['-C', repoRoot, 'worktree', 'add', '--detach', wt, 'HEAD'], { encoding: 'utf8' });
+    // Taken while the tree is still ours (#2549): the foreign model can rewrite
+    // `<wt>/.git` (a file inside the worktree), and the measurement below runs
+    // git OUTSIDE any sandbox. A forged gitdir with `core.fsmonitor` would run
+    // code as the operator, so the measurement pins this git dir and refuses
+    // when the .git file changed.
+    gitDir = gitText(['-C', wt, 'rev-parse', '--absolute-git-dir'], execFn).trim();
+    gitFileBefore = readGitFile(wt);
+    wtIdentityBefore = worktreeIdentity(wt);
+
+    if (spec.isolateHome) {
+      // CEILING (BV-004): hides `~`-relative paths only; absolute paths to the
+      // host home stay readable. REVISIT TRIGGER: a read-confining Codex sandbox flag.
+      const hostHome = childEnv.HOME || os.homedir();
+      if (!childEnv.CODEX_HOME) childEnv.CODEX_HOME = path.join(hostHome, '.codex');
+      homeDir = path.join(parent, `${runId}.home`);
+      fs.mkdirSync(homeDir, { mode: 0o700 });
+      childEnv.HOME = homeDir;
+    }
+
+    const args = spec.buildArgs({ model, prompt, timeoutSec, allowCommands, cwd: wt });
+    if (sandbox) args.unshift(...sandboxApi.prefix({ worktree: wt, runTmp, home }), agyBin);
+    child = await runChild(
+      sandbox ? AGY_SANDBOX_EXEC : spec.bin,
+      args,
+      // NOT `{ ...process.env }`: an inherited environment hands every credential
+      // the coordinator holds to a foreign model with shell access.
+      {
+        cwd: wt,
+        detached: true,
+        env: childEnv,
+        ...(spec.stdio ? { stdio: [...spec.stdio] } : {}),
+      },
+      {
+        spawnFn,
+        timeoutMs: timeoutSec * 1000,
+        killGraceMs,
+        reapGroup: true,
+        ...(spec.promptOnStdin ? { input: String(prompt) } : {}),
+      }
+    );
+  } finally {
+    if (runTmp && !removeScratch(runTmp)) cleanupFailed.push(runTmp);
+  }
+  const { capture, captureTruncated, started, exitCode, signal, timerFired, killSignals, errorCode } = child;
+  if (homeDir && !removeScratch(homeDir)) cleanupFailed.push(homeDir);
 
   // Keep the captured tail for review and report any truncation.
   // `wx` so a pre-planted symlink at the log path fails loudly instead of being
@@ -1168,6 +1309,7 @@ export async function dispatchForeign(
         {
           ...sessionAttribution(repoRoot),
           channel: channelLabel,
+          sandbox,
           model,
           role,
           ok: false,
@@ -1186,6 +1328,7 @@ export async function dispatchForeign(
       ok: false,
       reason: 'channel-unavailable',
       channel: channelLabel,
+      sandbox,
       role,
       model,
       exitCode: null,
@@ -1227,27 +1370,106 @@ export async function dispatchForeign(
   // is frequently a NEW file, a diff-only measurement would classify a
   // successful run as `empty-diff`. Untracked files are therefore enumerated
   // separately — without `git add`, which is an index write (PSA-007).
-  const diffStat = gitText(['-C', wt, 'diff', '--stat'], execFn).trim();
-  const nameOnly = gitText(['-C', wt, 'diff', '--name-only'], execFn);
-  const diff = gitText(['-C', wt, 'diff'], execFn);
-  const untracked = gitText(
-    [
-      '-C',
-      wt,
-      'ls-files',
-      '--others',
-      '--exclude-standard',
-      ...MEASUREMENT_EXCLUDES.map((p) => `--exclude=${p}`),
-    ],
-    execFn
-  );
+  // #2549: no git call on a tree whose .git file the run changed (see the
+  // snapshot after `worktree add`); every call pins the git dir taken before
+  // the run and switches off the config hooks a diff could reach.
+  //
+  // Move an agy worktree out of the path its write profile allows BEFORE any
+  // check (#2549, review 478085). A process that survived the group kill in its
+  // own session keeps the profile, and the profile is bound to the old path, so
+  // from here on it can no longer create, replace or rename anything we read.
+  // CEILING (BV-004): a file it already holds open, or hard-linked into agy's
+  // state folder, stays writable to it, so a NEW file may still change after
+  // the measurement; `.git` is replaced below.
+  // REVISIT TRIGGER: a way to revoke a running process's sandbox write rights.
+  // cursor and codex have no path-bound profile here (#2550).
+  let measurementFailed = false;
+  let outDir = wt;
+  if (sandbox && wtIdentityBefore !== null) {
+    try {
+      fs.renameSync(wt, `${wt}.sealed`); // direct-rename:ok moves a folder (macOS only), no write
+      outDir = `${wt}.sealed`;
+    } catch {
+      measurementFailed = true;
+    }
+  }
+  // Folder identity first: through a swapped-in symlink even the .git read would land elsewhere.
+  const sameFolder = worktreeIdentity(outDir) === wtIdentityBefore;
+  const gitTampered = !sameFolder
+    || !sameGitFile(gitFileBefore, readGitFile(outDir)) || (gitFileBefore !== null && !gitDir);
+  if (outDir !== wt && sameFolder && gitDir && Buffer.isBuffer(gitFileBefore)) {
+    try {
+      relinkWorktree(outDir, gitDir, gitFileBefore);
+    } catch {
+      measurementFailed = true;
+    }
+  }
+  const gitBase = gitDir
+    ? ['--git-dir', gitDir, '--work-tree', outDir, '-c', 'core.fsmonitor=false']
+    : ['-C', outDir, '-c', 'core.fsmonitor=false'];
+  // Class fix (#2549, reviews 477951/477970, Lead b98): after an agy run the
+  // measurement itself runs under the same write profile. Whatever the run
+  // planted in the tree (hook, filter, fsmonitor, submodule config) may still
+  // start, but it can write only into a scratch folder, not even into the
+  // worktree: WORKTREE is the scratch folder here. The
+  // switches above stay as a second layer. git tolerates the refused index
+  // write (measured 2026-12-21). cursor and codex runs are not sandboxed, so
+  // their measurement keeps only the switches (follow-up issue).
+  const canMeasure = !gitTampered && !measurementFailed;
+  let measureTmp;
+  let gitCall = ['git', ...gitBase];
+  const measureOpts = {
+    encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: MEASUREMENT_TIMEOUT_MS, killSignal: 'SIGKILL',
+  };
+  if (sandbox && canMeasure) {
+    measureTmp = fs.mkdtempSync(path.join(parent, `${runId}.measure-`));
+    const wrap = sandboxApi.prefix({ worktree: measureTmp, runTmp: measureTmp, home: measureTmp });
+    const gitBin = resolveOnPath('git', process.env.PATH) ?? 'git';
+    // Attributes come from HEAD, not from a .gitattributes the run wrote: that
+    // one could route files through a filter the profile then refuses.
+    // Committed LFS attributes do apply, and git-lfs stores what it cleans even
+    // for untouched files (review 478135), so its store goes to the scratch folder.
+    // CEILING (BV-004): any other filter that writes elsewhere ends the run as
+    // `measurement-failed`. REVISIT TRIGGER: a target repo that needs one.
+    gitCall = [
+      AGY_SANDBOX_EXEC, ...wrap, gitBin, ...gitBase,
+      '-c', `lfs.storage=${path.join(measureTmp, 'lfs')}`, '--attr-source=HEAD',
+    ];
+    measureOpts.env = { ...buildForeignEnv(process.env, MEASUREMENT_ENV_ALLOWLIST), TMPDIR: measureTmp };
+  }
+  // A failed call is NOT an empty answer (#2549, review 478085): read as '' it
+  // hid every tracked change while a new file still made the run `ok`.
+  const measure = (args) => {
+    if (!canMeasure) return '';
+    try {
+      return String(execFn(gitCall[0], [...gitCall.slice(1), ...args], measureOpts));
+    } catch {
+      measurementFailed = true;
+      return '';
+    }
+  };
+  // Submodules too: a full diff runs git inside a submodule folder the model can write (review 477951).
+  const noDrivers = ['--no-ext-diff', '--no-textconv', '--ignore-submodules=all'];
+  const diffStat = measure(['diff', '--stat', ...noDrivers]).trim();
+  const nameOnly = measure(['diff', '--name-only', ...noDrivers]);
+  const diff = measure(['diff', ...noDrivers]);
+  const untracked = measure([
+    'ls-files',
+    '--others',
+    '--exclude-standard',
+    ...MEASUREMENT_EXCLUDES.map((p) => `--exclude=${p}`),
+  ]);
+  if (measureTmp && !removeScratch(measureTmp)) cleanupFailed.push(measureTmp);
   const toLines = (s) => s.split('\n').map((l) => l.trim()).filter(Boolean);
   const modifiedFiles = toLines(nameOnly);
   const newFiles = toLines(untracked);
   const changedFiles = [...new Set([...modifiedFiles, ...newFiles])].sort();
 
   let reason;
-  if (timedOut) reason = 'timeout';
+  if (gitTampered) reason = 'worktree-git-tampered';
+  // Before every other class: the change lists of such a run are incomplete.
+  else if (measurementFailed) reason = 'measurement-failed';
+  else if (timedOut) reason = 'timeout';
   else if (exitCode !== 0) reason = 'exit-nonzero';
   // A denied action ends an agy run early with exit 0 and status SUCCESS, so
   // whatever diff exists is the work done BEFORE the denial — an incomplete
@@ -1281,6 +1503,7 @@ export async function dispatchForeign(
       {
         ...sessionAttribution(repoRoot),
         channel: channelLabel,
+        sandbox,
         model,
         role,
         ok,
@@ -1312,6 +1535,7 @@ export async function dispatchForeign(
     ok,
     ...(reason ? { reason } : {}),
     channel: channelLabel,
+    sandbox,
     role,
     model,
     exitCode,
@@ -1328,10 +1552,13 @@ export async function dispatchForeign(
     // usage: the token counters agy and codex report; `null` on Cursor.
     deniedActions,
     usage: parsed.usage ?? null,
-    worktreePath: wt,
+    // agy: the moved folder `<wt>.sealed`, not the path the run wrote to.
+    worktreePath: outDir,
     logPath,
     captureTruncated,
     ...(logError ? { logError } : {}),
+    // Scratch folders that could not be removed; absent when all are gone.
+    ...(cleanupFailed.length > 0 ? { cleanupFailed } : {}),
     killSignals,
     // true = the effective hooks directory changed across the dispatch;
     // false = it did not; null = NOT MEASURED (never read as "clean").
@@ -1393,6 +1620,11 @@ export function removeForeignWorktree(
       reason: 'unsafe-worktree-path',
       error: `refusing to force-remove a path outside <tmpdir>/${FOREIGN_TMP_PREFIX}*: ${worktreePath}`,
     };
+  }
+  // A run may swap the folder for a symlink (#2549, review 477970); a forced
+  // remove must never follow it to wherever it points.
+  if (fs.lstatSync(String(worktreePath), { throwIfNoEntry: false })?.isSymbolicLink()) {
+    return { ok: false, reason: 'unsafe-worktree-symlink', error: `refusing to remove a symlinked worktree: ${worktreePath}` };
   }
   try {
     execFn('git', ['-C', repoRoot, 'worktree', 'remove', '--force', worktreePath], {

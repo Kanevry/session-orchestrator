@@ -59,7 +59,7 @@ import { detectColdStart, consumeMarker } from '../scripts/lib/cold-start-detect
 import { parseSessionId } from '../scripts/lib/session-id.mjs';
 import { readTelemetryState, resolveConsent, isCiEnv, isInteractiveSession, telemetrySendBlockReason } from '../scripts/lib/telemetry/consent.mjs';
 import { loadOwnerConfig } from '../scripts/lib/owner-yaml.mjs';
-import { sessionStartQuotaLine } from '../scripts/lib/wave-executor/quota-routing.mjs';
+import { readAgentMapping, sessionStartQuotaLine } from '../scripts/lib/wave-executor/quota-routing.mjs';
 import { isMainModule } from '../scripts/lib/is-main-module.mjs';
 // SSOT for the "is this a re-entry into the same logical session?" question
 // (#1091). Defined in the lock-bootstrap leaf module, which this hook already
@@ -1397,10 +1397,7 @@ async function main() {
     try {
       const ownerConfig = loadOwnerConfig().config;
       if ((process.env.SO_QUOTA_FILE ?? '').trim() || ownerConfig?.paths?.['quota-file']) {
-        let agentMapping = null;
-        try {
-          agentMapping = parseSessionConfig(await readConfigFile(projectRoot))['agent-mapping'] ?? null;
-        } catch { /* no readable config = no agy opt-in, as in scripts/quota-route.mjs */ }
+        const agentMapping = await readAgentMapping(() => readConfigFile(projectRoot), parseSessionConfig);
         pushBanner(await sessionStartQuotaLine({ agentMapping, ownerConfig, repoRoot: projectRoot, sessionId }));
       }
     } catch { /* swallow — hook must remain non-blocking */ }

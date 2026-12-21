@@ -228,6 +228,8 @@ und hat keine andere Arbeit:
    Zeitpunkt, endet er stattdessen mit `issue:#<iid>`. Erledigte Punkte stehen als `[x]` da.
    Belege und Infozeilen (MR, Kopf-SHA, Pipeline, Gate-Ergebnis, Messungen) stehen unter „Vollzogen“
    oder als Fließtext, nie als Listenpunkt unter Offen, Nachkontrolle, Folge oder Danach (#1794).
+   Nach dem Commit ergänzt `/close` in der bestehenden Übergabe unter „Vollzogen“ die Zeile
+   `Review-Checks: <verdict> @ <sha8> (<reason_codes>)` (Phase 4, nur Empfehlung).
    Ein Nachkontrolle-Block mit einem einzigen Vorgang trägt sein `queue:#<id>` in der Überschrift
    (`## Nachkontrolle (queue:#<id>)`); die Marke deckt dann die Listenpunkte direkt unter dieser
    Überschrift bis zur nächsten Überschrift gleich welcher Ebene, eine Unterüberschrift braucht
