@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.27.0] - 2026-12-22
+
+This release tightens the review checks that 5.26.0 introduced (`scripts/review-checks.mjs`). If your repository has its own checks under `.orchestrator/review/checks/`, update before the next run. **BREAKING** for checks with `channel: agy`: that channel is gone, set `codex` or `responses` (see Security, GL-2557). New beside `codex` is the channel `responses` for the OpenAI Responses API, which has only been tested against simulated replies so far.
+
+### Security
+
+- **`approvability` no longer accepts a base name that a tag also carries** (GL-2529). In 5.26.0 an ambiguous base name could make the recommendation miss changes. Such a base is now refused as `ambiguous-base`, and the default is `refs/remotes/origin/main`. To use a tag as the base, write `refs/tags/<tag>`.
+- **Review checks run with less access** (GL-2557). A check over Codex now gets its task and the diff as text, without access to commands, files, the web or connected apps. It runs on Codex's default model, without your `config.toml` or the repo's `AGENTS.md`. `channel: agy` is not available for review checks. If a check names it, `run` starts nothing, names the check and exits with 2; set `codex` or `responses` instead. Run records from 5.26.0 no longer count, so run the checks again. Changes to instructions and settings for coding agents (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/`, `.codex/`, `.cursor/` and similar, full list in the reference) now always need a human. Update if you run review checks over agy or Codex on changes you do not trust; affected: 5.26.0.
+- **Protected paths are recognized in any letter case** (GL-2553). In 5.26.0 the protection depended on upper and lower case.
+
+### Added
+
+- **Review checks over the OpenAI Responses API** (GL-2529). A check with `channel: responses` and a `model:` sends its text and the whole diff in one request, for organizations whose key OpenAI refuses for Codex. It needs `OPENAI_API_KEY` and is billed per token, with at most 3 requests per `run`. Only checks that already stand in the merge base are sent. The run record holds the token usage. The channel is tested against simulated replies only; no request has gone to the live API yet.
+
 ## [5.26.0] - 2026-12-21
 
 `agy:` runs are now held to their worktree by the operating system: on macOS they start under a write profile, on Linux and Windows they are refused (**BREAKING** there, see Security, GL-2549). A repo can keep its own review checks as Markdown files and get a deterministic recommendation for a merge (GL-2529).

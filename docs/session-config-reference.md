@@ -2192,7 +2192,7 @@ unaffected and takes no Session Config block.
 
 After the final commit, `/close` runs the following commands from the repository root.
 It skips the first command when there are no checker files. Both accept `--repo <path>`
-(default current directory), `--base <ref>` (default `origin/main`), `--json` and `--help`.
+(default current directory), `--base <ref>` (default `refs/remotes/origin/main`), `--json` and `--help`.
 
 ```sh
 node scripts/review-checks.mjs run
@@ -2215,12 +2215,49 @@ maxDiffBytes: 200000
 Check that a failed hook reports the failure and preserves the caller's exit status.
 ```
 
-`include` must be a nonempty list and `channel` must be `codex` or `agy`.
+`include` must be a nonempty list and `channel` must be `codex` or `responses`.
 `exclude` defaults to an empty list. The example shows the default timeout in seconds and
 the default size limit in bytes for the entire patch. A check runs once when at least
 one path matches its include list and escapes its exclude list. Checks run sequentially.
-Codex reads the diff in a read-only sandbox. agy receives the diff in the prompt.
-Both treat the diff as untrusted data.
+Both channels treat the diff as untrusted data.
+
+`channel: codex` gives Codex the task and the diff as text, in an empty folder and without
+access to commands, files, the web or connected apps. A check therefore judges the diff
+without the rest of the repo. It runs on Codex's default model, because your `config.toml`
+and the repo's `AGENTS.md` are not loaded. Whether Codex still reads instructions from your own
+Codex home is not tested. Tested with codex-cli 0.179.0; a
+Codex version that does not know one of the switches ends the check as `error`.
+
+`channel: agy` is not available for review checks. If a check names it, `run` starts nothing,
+names the check on stderr and exits with 2. Set `codex` or `responses` instead. An invalid check
+file is reported first, as `invalid-checks`; nothing starts then either. Run records from 5.26.0
+no longer count as evidence, so run the checks again.
+
+`channel: responses` sends the check text and the diff to the OpenAI Responses API, for
+example when OpenAI refuses an organization's key for Codex. It needs `model:` in the
+frontmatter (`codex` rejects that field) and `OPENAI_API_KEY` in the environment. It is
+tested only against simulated answers, no real request has been sent yet.
+
+- **It is billed per token, not covered by a subscription.** Each `run` sends one request
+  per matching check, and `/close` starts `run` by itself. A second `run` on the same commit
+  is billed again.
+- **Fixed limits, not settable in a check file:** at most 3 requests per `run`, no retry,
+  100,000 bytes of task and diff per request (else `input-too-large`), and 25,000 output
+  tokens per request, reasoning included.
+- **Only checks that are already merged are sent.** The check file must stand in the merge
+  base with the same bytes, else the result is `check-not-in-base`. A merge request can
+  therefore not bring its own paid check. This trusts `--base`: naming an unmerged branch
+  there sends that branch's checks. With `core.autocrlf=true` the bytes differ and the
+  check is refused.
+- **The content of the whole diff leaves your machine,** including files that `exclude`
+  names; `exclude` only decides whether the check runs. The request sets `store: false` and gives
+  the model no tools. It always goes to `api.openai.com`; there is no setting for a regional
+  endpoint.
+- **A failed check names a reason:** the ones above, `request-limit`, `no-api-key`,
+  `request-failed`, `http-<status>`, `failed`, `incomplete` (each with OpenAI's code when it
+  has one, such as `incomplete-max_output_tokens`), `refused` or `invalid-output`. Node ends a
+  request after 300 seconds without response headers, whatever `timeoutSec` says. The run record holds
+  `usage` (input and output tokens) whenever OpenAI reported it, also for a failed check.
 
 All path lists use case-sensitive Node `path.matchesGlob` patterns on Git paths.
 A pattern containing `/` starts at the repository root. Other patterns gain a `**/`
@@ -2237,13 +2274,16 @@ fields. Their defaults are `neverApprove: []`, `maxChangedLines: 400` and
 
 `approvability` never calls a model. The first matching rule decides.
 
-1. Return `skipped` for a missing base, no unique merge base, failed Git measurement,
+1. Return `skipped` for a missing base, a base name that a tag or several refs carry
+   (`ambiguous-base`; write a tag as `refs/tags/<tag>`), no unique merge base, failed Git measurement,
    empty diff or invalid rule or checker file.
 2. Return `needs-human` for staged or unstaged tracked changes.
 3. Return `needs-human` for changes to `.orchestrator/review/**`, `.gitlab-ci.yml`,
    `.github/workflows/**`, `CODEOWNERS`, `package-lock.json`, `pnpm-lock.yaml`,
-   `yarn.lock`, `.npmrc`, `.husky/**`, `.claude/settings*.json`, submodules (160000)
-   or symlinks (120000). These built-in protections also cover hidden descendants.
+   `yarn.lock`, `.npmrc`, `.husky/**`, `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`,
+   `CLAUDE.local.md`, `GEMINI.md`, `copilot-instructions.md`, `.agents/**`, `.claude/**`, `.codex/**`,
+   `.cursor/**`, `.gemini/**`, `.github/instructions/**`, submodules (160000)
+   or symlinks (120000). These built-in protections also cover hidden descendants and ignore case.
 4. Return `needs-human` for a `neverApprove` match. Unlike checker `include` patterns,
    these globs also match hidden files and directories (`private/**` covers `private/.env`).
 5. Return `needs-human` for a binary file or when additions plus deletions exceed the line limit.
@@ -2260,7 +2300,7 @@ fields. Their defaults are `neverApprove: []`, `maxChangedLines: 400` and
 
 ### JSON and event contract
 
-Both records carry `schema_version: 1`, `head`, `merge_base`, `base_ref` and
+The run record carries `schema_version: 2`, the verdict `schema_version: 1`. Both carry `head`, `merge_base`, `base_ref` and
 `rules_sha256`. Hashes cover the full file bytes. An absent rule file uses the SHA-256
 of the empty string. An unavailable commit ID is `null`.
 
@@ -2273,7 +2313,8 @@ of the empty string. An unavailable commit ID is `null`.
 - `approvability --json` and `orchestrator.review_checks.completed` add `verdict`,
   `dirty`, arrays `reasons` and `reason_codes`, and integer counts `findings_count`
   and `blocking_findings` for verified results. Neither contains prompts or finding text.
-  Every verdict exits 0. Invocation and record write errors exit 2.
+  Every verdict exits 0. Invocation and record write errors exit 2. `run` also exits 2 when a
+  check names channel `agy`.
 
 The Session Summary and fleet handover under **Vollzogen** show
 `Review-Checks: <verdict> @ <sha8> (<reason_codes>)`. This recommendation never blocks
