@@ -115,7 +115,7 @@ try {
   }
   // The session's own config parse reports a broken file; here it only means
   // that no role moves (reason `session-config-invalid`).
-  const agentMapping = await readAgentMapping(() => readConfigFile(repoRoot), parseSessionConfig);
+  const agentMapping = await readAgentMapping(() => readConfigFile(repoRoot, { strict: true }), parseSessionConfig);
   const result = await routeRoles({
     roles,
     agentMapping,

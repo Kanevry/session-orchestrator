@@ -339,6 +339,25 @@ export function parseSessionConfig(mdContent, { hostPaths } = {}) {
     const inline = _readBlockObject(sectionLines, objectKey);
     if (inline !== null) kv.set(objectKey, inline);
   }
+  // `_coerceObject` drops a part without a colon, and a header without `: ` is
+  // no pair at all. Either way a pinned role was lost without a word (#2485).
+  const mappingText = (kv.get('agent-mapping') ?? '').trim();
+  const unread = /^(?:none|null|~|\[\]|#.*)$/i.test(mappingText) ? []
+    : /^\{(?:[^}]*,)?$/.test(mappingText) ? [mappingText]
+    : mappingText.replace(/^\{|\}$/g, '').split(',').map((part) => part.trim()).filter((part) => part && !part.includes(':'));
+  // An empty value (`# note`, `~`, `none`) opens no block (block-header.mjs), and
+  // braces are read on one line only, so roles on the lines below would be lost.
+  const indent = (line) => (line ?? '').search(/\S/);
+  const head = sectionLines.findIndex((line) =>
+    /^\s*(?:-\s+)?(?:\*\*)?agent-mapping:(?:\*\*)?\s+(?:#|\{[^}]*$|(?:~|none|null|\[\]|\{\s*\})\s*(?:#|$))/i.test(line));
+  const below = sectionLines.slice(head + 1).find((line) => !/^\s*(?:#.*|<!--.*-->\s*)?$/.test(line));
+  if (head !== -1 && indent(below) > indent(sectionLines[head])) unread.push(sectionLines[head].trim());
+  if (!kv.has('agent-mapping')) {
+    unread.push(...sectionLines.filter((line) => /^\s*(?:-\s+)?(?:\*\*)?agent-mapping:?\s*\{/.test(line)).map((line) => line.trim()));
+  }
+  if (unread.length > 0) {
+    throw new Error(`config.mjs: agent-mapping cannot read '${unread.join("', '")}' (expected 'agent-mapping: { <role>: <agent> }')`);
+  }
   const agentMapping = _coerceObject(kv, 'agent-mapping');
   if (agentMapping !== null) {
     // Validate role keys against canonical list from skills/_shared/config-reading.md
@@ -347,7 +366,7 @@ export function parseSessionConfig(mdContent, { hostPaths } = {}) {
     // prefix (#1150). Without a colon the value is a plain agent name and is
     // dispatched natively, exactly as before.
     //   impl: code-implementer      → native Agent dispatch (unchanged)
-    //   impl: cursor:composer-2.5   → foreign model over the Cursor channel
+    //   impl: cursor:composer-2.5   → closed channel (#2558): parses, the dispatch refuses it
     //   impl: agy:gemini-4-neon-high → foreign model over the official
     //                                  Antigravity CLI `agy` (#2420)
     //   impl: codex:gpt-6.3-astra   → foreign model over `codex exec` (#2485)

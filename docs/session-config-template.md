@@ -709,7 +709,7 @@ Explicit role-to-agent binding. Without this block, session-plan auto-matches ta
 agent-mapping: { impl: code-implementer, test: test-writer, ui: ui-developer, db: db-specialist, security: security-reviewer, docs: docs-writer, perf: code-implementer }
 ```
 
-The inline form above and a YAML block under `agent-mapping:` (one `role: value` per indented line) give the same mapping and meet the same checks (#2422). A value may carry a channel prefix: `session-orchestrator:<plugin-agent>`, `cursor:<model>`, `agy:<model>`, `codex:<model>` or `ssh:<alias>` (see [docs/session-config-reference.md § `agent-mapping` values](./session-config-reference.md)).
+The inline form above and a YAML block under `agent-mapping:` (one `role: value` per indented line) give the same mapping and meet the same checks (#2422). A value may carry a channel prefix: `session-orchestrator:<plugin-agent>`, `agy:<model>`, `codex:<model>` or `ssh:<alias>` (see [docs/session-config-reference.md § `agent-mapping` values](./session-config-reference.md)).
 
 Read by: `skills/session-plan/SKILL.md`, `skills/wave-executor/wave-loop.md`.
 

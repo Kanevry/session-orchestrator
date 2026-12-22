@@ -183,9 +183,8 @@ function walkUpFor(startDir, marker, kind, localOnly = false) {
  *   a harness started by hand from a Claude Code shell (e.g. cursor-agent or pi)
  *   inherits them and has no evidenced marker of its own, so it would read
  *   "claude" where the walk answers "cursor"/"pi". Foreign dispatch is immune:
- *   it passes only its channel's allowlist (FOREIGN_ENV_ALLOWLIST,
- *   AGY_ENV_ALLOWLIST or CODEX_ENV_ALLOWLIST in
- *   wave-executor/foreign-dispatch.mjs).
+ *   it passes only its channel's allowlist (AGY_ENV_ALLOWLIST or
+ *   CODEX_ENV_ALLOWLIST in wave-executor/foreign-dispatch.mjs).
  *   Claude hooks still decide at step 2 via CLAUDE_PLUGIN_ROOT.
  * - CLAUDE_CODE_SESSION_ID never decides: every nested harness inherits it (the
  *   #1636 trigger).

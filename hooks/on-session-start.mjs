@@ -1397,7 +1397,7 @@ async function main() {
     try {
       const ownerConfig = loadOwnerConfig().config;
       if ((process.env.SO_QUOTA_FILE ?? '').trim() || ownerConfig?.paths?.['quota-file']) {
-        const agentMapping = await readAgentMapping(() => readConfigFile(projectRoot), parseSessionConfig);
+        const agentMapping = await readAgentMapping(() => readConfigFile(projectRoot, { strict: true }), parseSessionConfig);
         pushBanner(await sessionStartQuotaLine({ agentMapping, ownerConfig, repoRoot: projectRoot, sessionId }));
       }
     } catch { /* swallow — hook must remain non-blocking */ }

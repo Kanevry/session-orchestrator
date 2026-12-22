@@ -1,14 +1,22 @@
 ; Limit agy writes for SO and LSO (#2549). Reads are not confined.
 ; WORKTREE is the writable checkout (RUN_TMP for reviews), RUN_TMP is
-; private to this run, and HOME locates agy's runtime state.
+; private to this run, and HOME locates agy's runtime state. Only the state
+; paths a run was measured to write are open (#2551, agy 1.6.1), so a run
+; cannot plant skills or plugins for a later one. Measure again when agy changes.
 (version 1)
 (allow default)
 (deny file-write*)
 (allow file-write*
   (subpath (param "WORKTREE"))
   (subpath (param "RUN_TMP"))
-  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli"))
-  (regex (string-append "^" (regex-quote (param "HOME")) "/\\.gemini/oauth_creds\\.json(\\.[^/]*)?$"))
+  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/brain"))
+  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/conversations"))
+  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/crashes"))
+  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/implicit"))
+  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/log"))
+  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/presence"))
+  (regex (string-append "^" (regex-quote (param "HOME")) "/\\.gemini/antigravity-cli/cache/(last_conversations|onboarding)\\.json(\\.[^/]*\\.tmp)?$"))
+  (regex (string-append "^" (regex-quote (param "HOME")) "/\\.gemini/antigravity-cli/(cli\\.log(\\.tmp)?|conversation_summaries\\.db(-[a-z]+)?|antigravity-oauth-token(\\.tmp-[0-9]+)?)$"))
   (subpath "/dev"))
 (deny file-write*
   (literal (string-append (param "HOME") "/.gemini/antigravity-cli"))

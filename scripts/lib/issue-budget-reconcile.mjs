@@ -359,7 +359,7 @@ export function formatIssueBudgetReconcileWarn(result) {
       '  - `bash -c "…"` and other interpreter payloads (the matcher does not recurse into them).',
       '  - a create inside a command substitution `$( … )` (never becomes its own statement).',
       '  - `xargs`-driven creation (the operand list is expanded after the hook runs).',
-      '  - foreign-channel agents (a `cursor:`/remote-dispatch role spawns a binary no hook sees).',
+      '  - foreign-channel agents (an `agy:`, `codex:` or `ssh:` role spawns a binary no hook sees).',
       'Verify with: ls -l the paths above, and re-check `issue-budget.mode` in the Session Config.',
     ].join('\n');
   }

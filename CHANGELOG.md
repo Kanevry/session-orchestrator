@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.28.0] - 2026-12-22
+
+This release limits what wave runs over other tools can reach. If you map a role to `cursor:` or `codex:` in `agent-mapping`, update: the `cursor:` channel is closed, and `codex:` runs lose web search and connected apps (see Security). Repositories without such a mapping are not affected by these two changes. An `agent-mapping` that cannot be read is now a config error (see Fixed).
+
+### Security
+
+- **BREAKING: the `cursor:` channel for wave roles is closed** (GL-2558). Its access could not be limited reliably. A `cursor:<model>` entry in `agent-mapping` still parses, but the dispatch refuses it with `cursor-channel-closed`. Set a Claude agent, `codex:<model>` or, on macOS, `agy:<model>` instead. Update if you map a role to `cursor:`; affected: 3.23.0 to 5.27.0.
+- **Wave runs over Codex have less access** (GL-2558). A `codex:<model>` run keeps commands and file edits in its worktree and no longer has web search, connected apps, plugins, browser or subagents. Reading files is not restricted. Update if you map a role to `codex:`; affected: 5.25.0 to 5.27.0.
+- **An `agy:` run can write only the parts of agy's state folder it needs** (GL-2551). The write profile now lists the paths that agy 1.6.1 was measured to write: conversations, logs, caches and its login token. Those stay shared between runs.
+
+### Added
+
+- **Read tasks on `agy:`** (GL-2485). `dispatchForeign` takes `expect: 'report'` for a task that only reads and answers. The answer is then the result, the write profile leaves the worktree out, and a run that changed files fails as `report-wrote-files`. The plan has to assign such a task; quota routing does not send one by itself.
+
+### Fixed
+
+- **An `agy:` run now shows which shell commands failed** (GL-2556). Since 5.26.0 every shell command of an `agy:` run fails, because macOS refuses agy's own sandbox inside the write profile, and the run still ended as `ok`. `dispatchForeign` now returns these commands as `failedCommands` and the event carries their count. Reading and editing files is not affected, but checks have to be run by the coordinator.
+- **A repo's `agent-mapping` gets lost without a word in far fewer cases** (GL-2485). An unreadable `CLAUDE.md` or `AGENTS.md` counted as absent for quota routing, and entries such as `agent-mapping: docs-writer` or a missing colon were dropped. In both cases `docs` could go to agy although the repo pins it to Claude. An unreadable file now stops the routing, and the common unreadable entries are a config error that names them. Some rare spellings, such as a space before the colon, are still dropped.
+
 ## [5.27.0] - 2026-12-22
 
 This release tightens the review checks that 5.26.0 introduced (`scripts/review-checks.mjs`). If your repository has its own checks under `.orchestrator/review/checks/`, update before the next run. **BREAKING** for checks with `channel: agy`: that channel is gone, set `codex` or `responses` (see Security, GL-2557). New beside `codex` is the channel `responses` for the OpenAI Responses API, which has only been tested against simulated replies so far.

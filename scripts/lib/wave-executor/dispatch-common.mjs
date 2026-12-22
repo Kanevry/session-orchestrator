@@ -1,6 +1,6 @@
 /**
  * dispatch-common.mjs — shared base for the two foreign-dispatch adapters:
- * `foreign-dispatch.mjs` (Cursor channel, `cursor-agent`) and
+ * `foreign-dispatch.mjs` (`agy` and `codex` channels) and
  * `remote-dispatch.mjs` (remote-host channel, `offload`). Two adapters, one
  * base (#1204).
  *
@@ -9,8 +9,8 @@
  * `never_foreign` role lock, the run-id path-segment validator, the
  * SIGTERM→SIGKILL child runner, and the two dispatch-budget constants. Before
  * this module existed, `remote-dispatch.mjs` imported all five from
- * `foreign-dispatch.mjs` directly — a Cursor-specific file acting as a shared
- * base for a channel that has nothing to do with Cursor. Both adapters now
+ * `foreign-dispatch.mjs` directly — a file for local CLIs acting as a shared
+ * base for a channel that has nothing to do with them. Both adapters now
  * import from here instead, so neither exports something the other must reach
  * through.
  *
@@ -157,7 +157,7 @@ function createCaptureTail(limit) {
 /**
  * Run the child process, capturing stdout+stderr merged, with a hand-rolled
  * SIGTERM timeout that ESCALATES to SIGKILL. `spawnFn` is the DI seam so tests
- * never touch the real `cursor-agent` binary.
+ * never touch a real model CLI.
  *
  * The escalation is the difference between a bounded dispatch and a hung wave:
  * this function's only resolve paths are the child's `close` and `error`

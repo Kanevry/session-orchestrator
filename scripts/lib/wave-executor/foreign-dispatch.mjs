@@ -1,11 +1,11 @@
 /**
  * foreign-dispatch.mjs — dispatch a wave subagent to a FOREIGN model over the
- * Cursor channel (`cursor-agent`, #1150), the Antigravity channel (`agy`,
- * #2420) or the Codex channel (`codex exec`, #2485), in a detached git
- * worktree, and measure the result at the filesystem rather than from the
- * model's own prose.
+ * Antigravity channel (`agy`, #2420) or the Codex channel (`codex exec`,
+ * #2485), in a detached git worktree, and measure the result at the filesystem
+ * rather than from the model's own prose. The Cursor channel (#1150) is closed
+ * (#2558, see {@link CLOSED_CHANNELS}).
  *
- * All channels pass through the same gates in the same order: `never_foreign`
+ * Both channels pass through the same gates in the same order: `never_foreign`
  * role lock, detached worktree, allowlisted child env, hooks fingerprint,
  * wall-clock timeout, filesystem measurement, one completion event. Only the
  * binary, its argv, its env allowlist and its stream parser differ — see
@@ -25,17 +25,15 @@
  * BV-004 (#1154 P4): the wave coordinator invokes this adapter from
  * wave-loop-dispatch.md § Third branch. The unwired-census advisory is
  * acceptable for this prose caller. Revisit when a code-driven coordinator
- * owns cursor: dispatch and can preserve the same diff-review gate.
+ * owns the dispatch and can preserve the same diff-review gate.
  *
  * Why this module exists rather than a shell wrapper:
  *   - `never_foreign` (the hard role lock in the operator's routing policy
- *     `tools/routing/routing.yaml`) is enforced by NOTHING on the Cursor
- *     channel — `dispatch-cursor.sh` does not read it. This adapter is the only
- *     enforcement point for a foreign dispatch that goes through here.
- *   - `dispatch-cursor.sh` keeps its stream log in a `mktemp` file deleted by a
- *     shell trap and surfaces only the last 20 stdout lines. A supervising
- *     Claude reviewer needs the stream, so we spawn `cursor-agent` directly
- *     and keep a byte-bounded log with the final result.
+ *     `tools/routing/routing.yaml`) is enforced by none of the CLIs. This
+ *     adapter is the only enforcement point for a dispatch that goes through
+ *     here.
+ *   - A supervising Claude reviewer needs the stream, so we spawn the CLI
+ *     directly and keep a byte-bounded log with the final result.
  *   - A Bash child process fires no `SubagentStop` hook, so wave telemetry
  *     cannot see a foreign dispatch at all. The
  *     `orchestrator.foreign_dispatch.completed` event emitted here is that
@@ -61,9 +59,10 @@
  * telemetry event counts `changed_files` only. Three defences answer that, all
  * local to this module:
  *
- *   1. `--sandbox enabled` in the argv (see {@link FOREIGN_AGENT_BASE_ARGS}).
+ *   1. The channel's own confinement in the argv (see {@link AGY_AGENT_BASE_ARGS}
+ *      and {@link CODEX_AGENT_BASE_ARGS}).
  *   2. An ALLOWLISTED child environment, never `process.env` inheritance
- *      (see {@link FOREIGN_ENV_ALLOWLIST}).
+ *      (see {@link AGY_ENV_ALLOWLIST}).
  *   3. A before/after fingerprint of the effective hooks directory, surfaced as
  *      `hookTampering` on the envelope so the reviewer has a mechanical signal
  *      rather than an eyeball pass over a diff that structurally cannot show it.
@@ -93,83 +92,6 @@ import {
 import { execFileSync, spawn as nodeSpawn } from '../native-command.mjs';
 
 /**
- * argv prefix for every foreign dispatch, ahead of `--model`/`--output-format`.
- *
- * `--sandbox enabled` is load-bearing, not decoration. Measured against
- * `cursor-agent --help` (2026-08-25): `--sandbox <mode>` exists with
- * `(choices: "enabled", "disabled")` and is documented as "Explicitly enable or
- * disable sandbox mode (overrides config)". It is a DIFFERENT axis from
- * `--force` ("Force allow commands unless explicitly denied", alias `--yolo`):
- * `--force` governs whether a tool call is auto-approved, `--sandbox` governs
- * what an approved call may reach. The two compose — auto-approved AND confined
- * — which is why `--force` can stay without leaving the run at full yolo.
- *
- * Named ceiling (BV-004): the flag's EXISTENCE is measured; the sandbox's
- * confinement SEMANTICS are not, because verifying them requires spawning the
- * real binary against a live account. Revisit trigger: if a foreign dispatch is
- * ever observed writing outside its worktree despite this flag, the sandbox is
- * not the boundary it is assumed to be here and the `hookTampering` check below
- * becomes the only defence rather than the backstop.
- *
- * `--disable-codebase-ref` keeps the CLI from starting its codebase index
- * (#1683). Without it every run leaves a `worker-server` and an
- * `npx typescript-language-server --stdio` pair behind; they detach via setsid,
- * so the timeout kill in `runChild` never reaches them. Measured 2026-10-19 on
- * cursor-agent 2026.10.01-e373342: 3 orphans per run without the flag, 0 with
- * it, same answer either way. The foreign agent loses semantic search and
- * LSP-backed lints; read and grep stay, and the Claude diff review remains the
- * quality anchor. Named ceiling (BV-004): the flag is registered in the CLI but
- * missing from `--help`, so a release may drop it silently. Revisit trigger: a
- * `worker-server` or `typescript-language-server` with PPID 1 after a dispatch.
- *
- * The hidden `--disable-indexing` flag is deliberately absent (#1687): it only
- * gates the codebase sync inside that same `worker-server`, which this argv
- * never starts. Measured 2026-10-20 on cursor-agent 2026.10.01-e373342 with
- * per-process `nettop` against a 1.5 MB throwaway repo: 52–71 KB out per run
- * with or without the flag, no worker-server, while a 1.5 MB loopback control
- * read back as exactly 1,500,000 bytes. Revisit trigger: a dispatch whose
- * outbound volume grows with the worktree size.
- * @type {readonly string[]}
- */
-export const FOREIGN_AGENT_BASE_ARGS = Object.freeze([
-  '--print',
-  '--force',
-  '--sandbox',
-  'enabled',
-  '--disable-codebase-ref',
-]);
-
-/**
- * The ONLY environment variables handed to the foreign child.
- *
- * An allowlist rather than a denylist by construction: the coordinator's own
- * environment routinely carries `CLANK_EVENT_SECRET`, host PATs and other
- * repo-unrelated credentials, and inheriting `process.env` hands every one of
- * them to a foreign model with shell access. A denylist would need updating
- * every time a new secret enters the environment; this list needs updating only
- * when `cursor-agent` genuinely needs something new.
- *
- * `CURSOR_API_KEY` / `CURSOR_API_ENDPOINT` are the channel's own credentials
- * (documented on `cursor-agent --help`); the rest is the minimum a CLI needs to
- * locate its config, its shell and its temp space.
- * @type {readonly string[]}
- */
-export const FOREIGN_ENV_ALLOWLIST = Object.freeze([
-  'PATH',
-  'HOME',
-  'TMPDIR',
-  'SHELL',
-  'LANG',
-  'LC_ALL',
-  'TERM',
-  'USER',
-  'LOGNAME',
-  'CURSOR_API_KEY',
-  'CURSOR_API_ENDPOINT',
-  'CURSOR_CONFIG_DIR',
-]);
-
-/**
  * argv flags for every `agy` dispatch, placed after `-p <prompt> --model <id>`.
  *
  * Measured 2026-12-08 against agy 1.5.22 (`agy --help` plus three probe runs
@@ -179,9 +101,9 @@ export const FOREIGN_ENV_ALLOWLIST = Object.freeze([
  *     exit 0, status SUCCESS). `--dangerously-skip-permissions` would lift that
  *     and is deliberately absent: a foreign model without shell access cannot
  *     write a git hook through a shell, which is the containment gap the module
- *     header describes.
- *   - `--sandbox` is a boolean here ("terminal restrictions enabled"), unlike
- *     cursor-agent's `--sandbox enabled`.
+ *     header describes. Without `--mode`, agy was seen running a command that had
+ *     no allow rule.
+ *   - `--sandbox` is a boolean ("terminal restrictions enabled").
  *   - `--disable-slash-commands` keeps a prompt line starting with `/` from
  *     expanding into an Antigravity skill or slash command.
  *   - `--no-server` keeps the run off the host-wide `agy server` that exists
@@ -214,8 +136,8 @@ export const AGY_AGENT_BASE_ARGS = Object.freeze([
  *
  * In print mode agy auto-denies every shell command without an allow rule and
  * the run then ends early with exit 0 (measured 2026-12-08: our probe 2 and the
- * operator's pilot, #2420). The model searches through the shell (`grep`), so
- * a run without these rules mostly measures the first denial. The default
+ * operator's pilot, #2420). Under the write profile no command starts at all
+ * (#2556); the rules only keep a run going after the model tried one. The default
  * starts no other program: no `find` (`-exec`, `-delete`), no `rg` (`--pre`
  * and `--hostname-bin` run a COMMAND, and accept-edits lets the model write
  * that command into the worktree first), no `git`, no network, no installs.
@@ -268,8 +190,13 @@ export function agySettingsJson(allowCommands) {
 }
 
 /**
- * Env allowlist for the `agy` child: the platform minimum only. The Cursor
- * channel's credentials must not travel to a different vendor's binary, and
+ * Env allowlist for the `agy` child: the platform minimum only.
+ *
+ * An allowlist rather than a denylist by construction: the coordinator's own
+ * environment routinely carries `CLANK_EVENT_SECRET`, host PATs and other
+ * repo-unrelated credentials, and inheriting `process.env` hands every one of
+ * them to a foreign model. A denylist would need updating every time a new
+ * secret enters the environment.
  * `agy` reads its login from its own config under `HOME` (measured: three
  * probe runs authenticated with exactly this list).
  * @type {readonly string[]}
@@ -307,6 +234,18 @@ export function agyPrintTimeoutSec(timeoutSec) {
 }
 
 /**
+ * Codex features a wave run does not need (#2558). Codex offers no allow list,
+ * so this names what codex-cli 0.179.0 has on by default and a run can use to
+ * reach beyond its worktree. `scripts/review-checks.mjs` keeps its own, longer
+ * list for a reviewer without commands.
+ */
+const CODEX_FEATURES_OFF = Object.freeze([
+  'apps', 'plugins', 'remote_plugin', 'hooks', 'multi_agent', 'image_generation', 'computer_use',
+  'browser_use', 'browser_use_external', 'browser_use_full_cdp_access', 'browser_annotation_api', 'in_app_browser',
+  'skill_mcp_dependency_install',
+]);
+
+/**
  * argv flags for every `codex exec` dispatch, between `exec` and
  * `--cd <worktree> --model <id> -`.
  *
@@ -325,22 +264,31 @@ export function agyPrintTimeoutSec(timeoutSec) {
  *     the sandbox without asking.
  *   - `--json` streams events, so the last agent message and the token usage
  *     need no `--output-last-message` file that would count as a changed file.
+ *   - `--disable <feature>` for {@link CODEX_FEATURES_OFF} and
+ *     `web_search="disabled"`: a wave run needs commands and file edits in its
+ *     worktree, nothing else (#2558).
+ *   - `--no-subagents`: with `multi_agent` off alone, `spawn_agent` stayed listed.
+ *   - `--strict-config`: a config key Codex does not know ends the run instead
+ *     of being ignored. An unknown feature name does so by itself. Both read as
+ *     `exit-nonzero`.
  * Deliberately absent: both `--dangerously-bypass-*` flags, `--add-dir`,
  * `--trust`, `--approve-for-me` and `--skip-git-repo-check` (the worktree is a
  * Git repository; its `.git` is a file). `--ephemeral` is absent too, so Codex
  * stores the session under `CODEX_HOME`, where the host's usage tools read it.
  *
- * Named ceiling (BV-004): no model run was made. That the sandbox holds, that
- * these overrides take effect, that the worktree stays writable although it
- * lies under the excluded `$TMPDIR`, that Codex accepts a linked worktree as a
- * repository and that a host whose login or model provider depends on
- * `config.toml` still works are NOT measured. A wrong guess on the worktree
- * fails closed (`exit-nonzero` or `empty-diff`). Also NOT measured: whether
- * project or system configuration, `AGENTS.md` and MCP servers defined in the
- * worktree take effect. `-c` is marked
- * deprecated in the help, so a release may drop it. Revisit trigger: the first
- * real run, a Codex release without `-c`, or a run that writes outside its
- * worktree.
+ * Measured 2026-12-22 with codex-cli 0.179.0 on macOS, one run over this
+ * function per state: a command and a write in the worktree work; a write
+ * outside, a command's connection to a local server and web pages do not. Asked
+ * for its tools, the model names no connected app, plugin, browser or computer
+ * tool.
+ *
+ * Named ceiling (BV-004): reads are NOT confined. A command can read every file
+ * the operator's account can read, and its output goes to the provider.
+ * The project's `AGENTS.md` is loaded. Not measured: Linux, Windows, project-level Codex
+ * configuration in the worktree, and a host whose login or model provider
+ * depends on `config.toml`. `-c` is marked deprecated in the help, so a release
+ * may drop it. Revisit trigger: a new Codex version (list its tools under these
+ * switches again), or a run that writes outside its worktree.
  * @type {readonly string[]}
  */
 export const CODEX_AGENT_BASE_ARGS = Object.freeze([
@@ -359,6 +307,11 @@ export const CODEX_AGENT_BASE_ARGS = Object.freeze([
   // Pinned rather than left to the sandbox default (review 473322 N2).
   '-c',
   'sandbox_workspace_write.network_access=false',
+  '-c',
+  'web_search="disabled"',
+  ...CODEX_FEATURES_OFF.flatMap((name) => ['--disable', name]),
+  '--no-subagents',
+  '--strict-config',
   '--ignore-user-config',
   '--ignore-rules',
   '--json',
@@ -375,8 +328,7 @@ export const CODEX_AGENT_BASE_ARGS = Object.freeze([
  * reads miss the host home (review 473300 M2). Absolute paths still reach it:
  * treat the login file under `CODEX_HOME` and everything readable on the host
  * as reachable for the commands the model runs. Their output goes to the provider
- * and can end up in the kept log. Whether the sandbox blocks reads or network
- * access is NOT measured.
+ * and can end up in the kept log.
  * @type {readonly string[]}
  */
 export const CODEX_ENV_ALLOWLIST = Object.freeze([...AGY_ENV_ALLOWLIST, 'CODEX_HOME']);
@@ -393,10 +345,10 @@ export const FOREIGN_TMP_PREFIX = 'so-foreign';
 /**
  * Build the allowlisted child environment.
  * @param {Record<string, string|undefined>} [source]
- * @param {readonly string[]} [allowlist] — the channel's list (default Cursor).
+ * @param {readonly string[]} allowlist — the channel's list.
  * @returns {Record<string, string>}
  */
-function buildForeignEnv(source, allowlist = FOREIGN_ENV_ALLOWLIST) {
+function buildForeignEnv(source, allowlist) {
   const src = source || process.env;
   /** @type {Record<string, string>} */
   const env = {};
@@ -407,110 +359,10 @@ function buildForeignEnv(source, allowlist = FOREIGN_ENV_ALLOWLIST) {
   return env;
 }
 
-/**
- * Recursively collect tool-call names from one parsed stream event.
- *
- * The vocabulary is deliberately NOT pinned to a known list (`readToolCall`,
- * `grepToolCall`, `globToolCall`, `shellToolCall`, `editToolCall`, …): a new
- * `cursor-agent` release adds tool names, and a hard-coded list would silently
- * count them as zero. Anything whose object KEY or string VALUE ends in
- * `ToolCall` counts.
- *
- * Depth is capped at 6 — deep enough for every observed event shape; a runaway
- * nested payload must not turn stream parsing into a hang. Revisit if a future
- * stream format nests tool events deeper than that.
- *
- * @param {unknown} node
- * @param {Record<string, number>} sink
- * @param {number} [depth]
- */
-function collectToolCalls(node, sink, depth = 0) {
-  if (depth > 6 || node === null || typeof node !== 'object') return;
-  if (Array.isArray(node)) {
-    for (const item of node) collectToolCalls(item, sink, depth + 1);
-    return;
-  }
-  for (const [key, value] of Object.entries(node)) {
-    if (/ToolCall$/.test(key)) sink[key] = (sink[key] || 0) + 1;
-    else if (typeof value === 'string' && /ToolCall$/.test(value)) {
-      sink[value] = (sink[value] || 0) + 1;
-    }
-    collectToolCalls(value, sink, depth + 1);
-  }
-}
-
-/**
- * Extract assistant text from one parsed stream event, if it carries any.
- * @param {Record<string, unknown>} obj
- * @returns {string|null}
- */
-function extractText(obj) {
-  if (typeof obj.result === 'string' && obj.result.trim()) return obj.result;
-  const message = obj.message;
-  if (message && typeof message === 'object') {
-    const content = /** @type {{content?: unknown}} */ (message).content;
-    if (Array.isArray(content)) {
-      const parts = content
-        .filter((c) => c && typeof c === 'object' && typeof (/** @type {{text?: unknown}} */ (c).text) === 'string')
-        .map((c) => /** @type {{text: string}} */ (c).text);
-      if (parts.length > 0) return parts.join('');
-    }
-    if (typeof (/** @type {{text?: unknown}} */ (message).text) === 'string') {
-      return /** @type {{text: string}} */ (message).text;
-    }
-  }
-  if (typeof obj.text === 'string' && obj.text.trim()) return obj.text;
-  return null;
-}
-
 /** The NUL character, built rather than written: a literal control byte in
  * authored source is invisible in review, and a regex form trips
  * `no-control-regex`. */
 const NUL_BYTE = String.fromCharCode(0);
-
-/**
- * Tolerant parse of a `cursor-agent --output-format stream-json` capture.
- *
- * The capture is stdout AND stderr merged, so it contains lines that are not
- * JSON at all (progress chatter, warnings) and — measured — literal NUL bytes.
- * Both are skipped silently; a parse failure is data, never an exception.
- *
- * @param {string} raw — the merged capture.
- * @returns {{toolCounts: Record<string, number>, toolCallTotal: number,
- *   resultText: string, parsedLines: number, skippedLines: number}}
- */
-export function parseCursorStream(raw) {
-  /** @type {Record<string, number>} */
-  const toolCounts = {};
-  let resultText = '';
-  let parsedLines = 0;
-  let skippedLines = 0;
-
-  const cleaned = String(raw ?? '').split(NUL_BYTE).join('');
-
-  for (const line of cleaned.split('\n')) {
-    const trimmed = line.trim();
-    if (trimmed === '') continue;
-    let obj;
-    try {
-      obj = JSON.parse(trimmed);
-    } catch {
-      skippedLines += 1;
-      continue;
-    }
-    if (obj === null || typeof obj !== 'object') {
-      skippedLines += 1;
-      continue;
-    }
-    parsedLines += 1;
-    collectToolCalls(obj, toolCounts);
-    const text = extractText(obj);
-    if (text) resultText = text;
-  }
-
-  const toolCallTotal = Object.values(toolCounts).reduce((a, b) => a + b, 0);
-  return { toolCounts, toolCallTotal, resultText, parsedLines, skippedLines };
-}
 
 /** Usage counters copied from an agy `result.usage`, numbers only. */
 const AGY_USAGE_KEYS = Object.freeze([
@@ -540,13 +392,13 @@ function deniedLabels(actions) {
  * lines, then one `{"event":"result","result":{status, response, usage,
  * finished_reason?, denied_actions?, error?}}`. A tool call is counted once, on
  * its `ACTIVE` step, by `tool_name`. Non-JSON lines and NUL bytes are skipped
- * as in {@link parseCursorStream}.
+ * as in {@link parseCodexStream}.
  *
  * @param {string} raw — the merged capture.
  * @returns {{toolCounts: Record<string, number>, toolCallTotal: number,
  *   resultText: string, parsedLines: number, skippedLines: number,
  *   status: string|null, finishedReason: string|null,
- *   deniedActions: string[], usage: Record<string, number>|null,
+ *   deniedActions: string[], failedCommands: string[], usage: Record<string, number>|null,
  *   durationSeconds: number|null, numTurns: number|null, conversationId: string|null,
  *   denialLabels: string[]|null}}
  *   `status` is null when no result event arrived.
@@ -563,6 +415,8 @@ export function parseAgyStream(raw) {
   let finishedReason = null;
   /** @type {string[]} */
   let deniedActions = [];
+  /** @type {string[]} */
+  const failedCommands = [];
   /** @type {Record<string, number>|null} */
   let usage = null;
   let durationSeconds = null;
@@ -592,6 +446,11 @@ export function parseAgyStream(raw) {
       if (step.step_type === 'tool' && step.state === 'ACTIVE') {
         const name = typeof step.tool_name === 'string' && step.tool_name ? step.tool_name : 'unknown';
         toolCounts[name] = (toolCounts[name] || 0) + 1;
+      } else if (step.step_type === 'tool' && step.tool_name === 'run_command' &&
+          String(step.tool_info?.output ?? '').startsWith('Command failed to run:')) {
+        // agy 1.6.1 reports a command that never started as DONE, and the run
+        // as SUCCESS; only this text tells (#2556). Revisit when agy changes it.
+        failedCommands.push(String(step.tool_info.parameters?.CommandLine ?? 'unknown'));
       }
     } else if (obj.event === 'result' && obj.result && typeof obj.result === 'object') {
       const res = obj.result;
@@ -631,6 +490,7 @@ export function parseAgyStream(raw) {
     status,
     finishedReason,
     deniedActions,
+    failedCommands,
     usage,
     durationSeconds,
     numTurns,
@@ -775,7 +635,7 @@ export function parseCodexStream(raw) {
 
 /**
  * The dispatch channels this adapter routes, keyed by the `agent-mapping`
- * prefix (`cursor:<model>`, `agy:<model>`, `codex:<model>`). `scripts/lib/config.mjs` keeps its
+ * prefix (`agy:<model>`, `codex:<model>`). `scripts/lib/config.mjs` keeps its
  * own literal list of known channels (a hook-reachable parser must not import
  * this module); `tests/lib/config-agent-mapping.test.mjs` pins that every key
  * here parses there.
@@ -787,30 +647,13 @@ export function parseCodexStream(raw) {
  *   carry `status: "SUCCESS"` (agy exits 0 with an empty response when every
  *   action was denied; for codex it is the `turn.completed` event).
  * - `promptOnStdin`: the prompt goes to the child's stdin, which is then
- *   closed. Absent for cursor and agy, which take it in argv.
+ *   closed. Absent for agy, which takes it in argv.
  * - `printTimedOut`: true when the parsed stream says the CLI's own time limit
  *   ended the run, so that ending reads as `timeout`, not `exit-nonzero`.
  * - `stdio`: agy gets no stdin (`ignore`, the vault runbook's `< /dev/null`),
- *   so it can never wait on an open pipe; the Cursor channel keeps the spawn
- *   default it was measured with.
+ *   so it can never wait on an open pipe.
  */
 export const FOREIGN_CHANNELS = Object.freeze({
-  cursor: Object.freeze({
-    bin: 'cursor-agent',
-    buildArgs: ({ model, prompt }) => [
-      ...FOREIGN_AGENT_BASE_ARGS,
-      '--model',
-      String(model),
-      '--output-format',
-      'stream-json',
-      String(prompt),
-    ],
-    envAllowlist: FOREIGN_ENV_ALLOWLIST,
-    parse: parseCursorStream,
-    requireResultSuccess: false,
-    printTimedOut: () => false,
-    stdio: undefined,
-  }),
   agy: Object.freeze({
     bin: 'agy',
     buildArgs: ({ model, prompt, timeoutSec, allowCommands }) => [
@@ -847,6 +690,13 @@ export const FOREIGN_CHANNELS = Object.freeze({
 });
 
 /**
+ * Channels that `agent-mapping` still parses but nothing starts, with the
+ * refusal reason (#2558). cursor: the CLI's own limits did not hold when
+ * measured on 2026-12-22. Revisit trigger: a Cursor CLI whose limits hold.
+ */
+export const CLOSED_CHANNELS = Object.freeze({ cursor: 'cursor-channel-closed' });
+
+/**
  * Paths kept out of the measurement: an `npm install` inside the worktree must
  * not drown the model's actual edits.
  *
@@ -871,7 +721,7 @@ const MEASUREMENT_TIMEOUT_MS = 60_000;
  * otherwise start with every variable the coordinator holds. HOME stays the
  * real one on purpose: git needs the operator's global ignore file and
  * settings to report the same changes, and reads are open under the profile
- * anyway. Not used for cursor and codex, which also run on Windows.
+ * anyway. Not used for codex, which also runs on Windows.
  */
 const MEASUREMENT_ENV_ALLOWLIST = Object.freeze(['PATH', 'HOME', 'XDG_CONFIG_HOME', 'LANG', 'LC_ALL']);
 
@@ -1003,21 +853,26 @@ function hooksFingerprint(repoRoot, execFn) {
 }
 
 /**
- * Dispatch one wave subagent to a foreign model over the Cursor, the agy or
- * the codex channel.
+ * Dispatch one wave subagent to a foreign model over the agy or the codex
+ * channel.
  *
  * The worktree is deliberately NOT removed on the way out — a failed run stays
  * inspectable. Cleanup is the caller's, via {@link removeForeignWorktree}.
  *
  * @param {object} args
- * @param {string} [args.channel] — a key of {@link FOREIGN_CHANNELS}
- *   (default `cursor`); the `agent-mapping` prefix of the value.
- * @param {string} args.model — e.g. `composer-2.5`, `cursor-grok-4.6-high`,
- *   `gemini-4-neon-high`, `gpt-6.3-astra`. On codex an ID outside
+ * @param {string} args.channel — a key of {@link FOREIGN_CHANNELS}, the
+ *   `agent-mapping` prefix of the value. A key of {@link CLOSED_CHANNELS} is
+ *   refused with its reason, anything else as `unknown-channel`.
+ * @param {'diff'|'report'} [args.expect='diff'] — `report` (agy only) is for a
+ *   read task: the answer in `resultText` is the result, and the write profile
+ *   leaves the worktree out. Anything else is refused as `unsupported-expect`.
+ * @param {string} args.model — e.g. `gemini-4-neon-high`, `gpt-6.3-astra`. On codex an ID outside
  *   `[A-Za-z0-9._-]` or with a leading `-`, `.` or `_` refuses the dispatch.
  * @param {readonly string[]} [args.allowCommands] — agy only: the shell
  *   commands the run may execute (default {@link AGY_DEFAULT_ALLOW_COMMANDS});
- *   an unsafe entry refuses the dispatch. Ignored on the other channels.
+ *   an unsafe entry refuses the dispatch. Under the write profile an allowed
+ *   command still fails, but without a rule it ends the run (#2556). Ignored on
+ *   the other channels.
  * @param {string} args.prompt — the full agent prompt (in argv; on codex over
  *   stdin).
  * @param {string} args.repoRoot — the repo the worktree is created from.
@@ -1041,13 +896,16 @@ function hooksFingerprint(repoRoot, execFn) {
  *   exited 0, did not time out, reported success where the channel requires it
  *   (agy: `result.status === "SUCCESS"` with a non-empty response; codex: a
  *   `turn.completed` event and a non-empty last agent message, even when
- *   commands ran after that message), AND left a non-empty diff.
+ *   commands ran after that message), and left a non-empty diff by default.
+ *   Reports include `expect: 'report'`, return the answer in `resultText`
+ *   and fail with `report-wrote-files` if any files changed.
  *   `cleanupFailed` lists scratch folders that could not be removed; the field
  *   is absent when none is left. It does not affect `ok`.
  */
 export async function dispatchForeign(
   {
-    channel = 'cursor',
+    channel,
+    expect = 'diff',
     model,
     prompt,
     repoRoot,
@@ -1084,6 +942,8 @@ export async function dispatchForeign(
   // What the ledger records: the channel string, or a marker for a value that
   // was never a string (it must not read as the channel it coerces to).
   const channelLabel = typeof channel === 'string' ? channel : '<non-string>';
+  const isReport = expect === 'report';
+  const reportFields = isReport ? { expect } : {};
 
   const refuse = async (reason) => {
     try {
@@ -1092,6 +952,7 @@ export async function dispatchForeign(
         {
           ...sessionAttribution(repoRoot),
           channel: channelLabel,
+          ...reportFields,
           sandbox: null,
           model,
           role,
@@ -1111,6 +972,7 @@ export async function dispatchForeign(
       ok: false,
       reason,
       channel: channelLabel,
+      ...reportFields,
       sandbox: null,
       role,
       model,
@@ -1125,6 +987,7 @@ export async function dispatchForeign(
       newFiles: [],
       resultText: '',
       deniedActions: [],
+      failedCommands: [],
       usage: null,
       worktreePath: null,
       logPath: null,
@@ -1134,14 +997,18 @@ export async function dispatchForeign(
   };
 
   // Hard role lock FIRST — before any worktree, any spawn, any side effect.
-  // dispatch-cursor.sh does not enforce this; this adapter is the only gate.
+  // No CLI enforces this; this adapter is the only gate.
   if (isNeverForeignRole(role)) return refuse('never-foreign-role');
   if (spec === FOREIGN_CHANNELS.agy && AGY_TEST_ROLES.includes(normalizeRole(role))) {
     return refuse('agy-test-role-unsupported');
   }
+  if (expect !== 'diff' && !(isReport && spec === FOREIGN_CHANNELS.agy)) {
+    return refuse('unsupported-expect');
+  }
 
   // A channel this adapter cannot route is refused before any side effect —
-  // never silently sent down the Cursor path.
+  // never silently sent down another path.
+  if (typeof channel === 'string' && Object.hasOwn(CLOSED_CHANNELS, channel)) return refuse(CLOSED_CHANNELS[channel]);
   if (!spec) return refuse('unknown-channel');
 
   // A `*` rule is --dangerously-skip-permissions in another spelling, and a
@@ -1257,7 +1124,7 @@ export async function dispatchForeign(
     }
 
     const args = spec.buildArgs({ model, prompt, timeoutSec, allowCommands, cwd: wt });
-    if (sandbox) args.unshift(...sandboxApi.prefix({ worktree: wt, runTmp, home }), agyBin);
+    if (sandbox) args.unshift(...sandboxApi.prefix({ worktree: isReport ? runTmp : wt, runTmp, home }), agyBin);
     child = await runChild(
       sandbox ? AGY_SANDBOX_EXEC : spec.bin,
       args,
@@ -1309,6 +1176,7 @@ export async function dispatchForeign(
         {
           ...sessionAttribution(repoRoot),
           channel: channelLabel,
+          ...reportFields,
           sandbox,
           model,
           role,
@@ -1328,6 +1196,7 @@ export async function dispatchForeign(
       ok: false,
       reason: 'channel-unavailable',
       channel: channelLabel,
+      ...reportFields,
       sandbox,
       role,
       model,
@@ -1342,6 +1211,7 @@ export async function dispatchForeign(
       newFiles: [],
       resultText: '',
       deniedActions: [],
+      failedCommands: [],
       usage: null,
       worktreePath: null,
       logPath,
@@ -1355,6 +1225,7 @@ export async function dispatchForeign(
   const parsed = spec.parse(capture);
   const { toolCounts, resultText } = parsed;
   const deniedActions = Array.isArray(parsed.deniedActions) ? parsed.deniedActions : [];
+  const failedCommands = parsed.failedCommands ?? [];
   const timedOut =
     timerFired ||
     signal === 'SIGTERM' ||
@@ -1382,7 +1253,7 @@ export async function dispatchForeign(
   // state folder, stays writable to it, so a NEW file may still change after
   // the measurement; `.git` is replaced below.
   // REVISIT TRIGGER: a way to revoke a running process's sandbox write rights.
-  // cursor and codex have no path-bound profile here (#2550).
+  // codex has no path-bound profile here (#2550).
   let measurementFailed = false;
   let outDir = wt;
   if (sandbox && wtIdentityBefore !== null) {
@@ -1413,7 +1284,7 @@ export async function dispatchForeign(
   // start, but it can write only into a scratch folder, not even into the
   // worktree: WORKTREE is the scratch folder here. The
   // switches above stay as a second layer. git tolerates the refused index
-  // write (measured 2026-12-21). cursor and codex runs are not sandboxed, so
+  // write (measured 2026-12-21). codex runs are not under this profile, so
   // their measurement keeps only the switches (follow-up issue).
   const canMeasure = !gitTampered && !measurementFailed;
   let measureTmp;
@@ -1482,7 +1353,8 @@ export async function dispatchForeign(
   // probe; lead condition for #2420 (08.12.): it never counts as success, even
   // when the denial list itself is missing.
   else if (spec.requireResultSuccess && String(resultText).trim() === '') reason = 'empty-response';
-  else if (changedFiles.length === 0) reason = 'empty-diff';
+  else if (isReport && changedFiles.length > 0) reason = 'report-wrote-files';
+  else if (!isReport && changedFiles.length === 0) reason = 'empty-diff';
   const ok = reason === undefined;
 
   // The diff above covers the worktree only. This covers the one surface a
@@ -1503,6 +1375,7 @@ export async function dispatchForeign(
       {
         ...sessionAttribution(repoRoot),
         channel: channelLabel,
+        ...reportFields,
         sandbox,
         model,
         role,
@@ -1519,6 +1392,7 @@ export async function dispatchForeign(
         // every shell command in print mode) — the trial's signal for how
         // often a task needed a tool the channel withholds.
         ...(deniedActions.length > 0 ? { denied_actions: deniedActions.length } : {}),
+        ...(failedCommands.length > 0 ? { failed_commands: failedCommands.length } : {}),
         // Token counters of the run (agy and codex, numbers only), so the
         // ledger attributes subscription usage to a session and role — the
         // daily totals of the quota tools cannot (#2420).
@@ -1535,6 +1409,7 @@ export async function dispatchForeign(
     ok,
     ...(reason ? { reason } : {}),
     channel: channelLabel,
+    ...reportFields,
     sandbox,
     role,
     model,
@@ -1549,8 +1424,11 @@ export async function dispatchForeign(
     newFiles,
     resultText,
     // agy only: the actions the CLI refused (e.g. `command`), else `[]`.
-    // usage: the token counters agy and codex report; `null` on Cursor.
+    // usage: the token counters agy and codex report, else `null`.
     deniedActions,
+    // agy only: shell commands that never started, so nothing they were meant
+    // to check was checked. Does not affect `ok`.
+    failedCommands,
     usage: parsed.usage ?? null,
     // agy: the moved folder `<wt>.sealed`, not the path the run wrote to.
     worktreePath: outDir,

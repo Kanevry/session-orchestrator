@@ -360,9 +360,10 @@ export function routingFromMapping(mapping) {
 /**
  * The repo's agent-mapping for {@link resolveAgyRouting}, shared by the wave
  * CLI and the session-start hook. `null` = no config file or no mapping, so the
- * host default may apply. `false` = the file is there but does not parse: the
- * repo may pin `docs` to Claude in it, so nothing is moved.
- * @param {() => Promise<string>} readText — rejects when no config file exists
+ * host default may apply. `false` = the file is there but does not parse or
+ * cannot be read: the repo may pin `docs` to Claude in it, so nothing is moved.
+ * @param {() => Promise<string>} readText — rejects when no config file exists,
+ *   with a `code` when one is there but unreadable (`readConfigFile` strict)
  * @param {(text: string) => object} parse — throws on an invalid Session Config
  * @returns {Promise<object|null|false>}
  */
@@ -370,8 +371,8 @@ export async function readAgentMapping(readText, parse) {
   let text;
   try {
     text = await readText();
-  } catch {
-    return null;
+  } catch (error) {
+    return error?.code ? false : null;
   }
   try {
     return parse(text)['agent-mapping'] ?? null;

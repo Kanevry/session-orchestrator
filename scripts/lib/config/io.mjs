@@ -17,9 +17,11 @@ import { join } from 'node:path';
  * Read the first nonempty instruction file. An existing file without a
  * Session Config still wins. Throw when neither file can be used.
  * @param {string} projectRoot — absolute path to project root
+ * @param {{ strict?: boolean }} [opts] — strict: a file that is there but cannot
+ *   be read throws its own error (with `code`) instead of counting as absent
  * @returns {Promise<string>} file contents as string (CRLF-tolerant)
  */
-export async function readConfigFile(projectRoot) {
+export async function readConfigFile(projectRoot, { strict = false } = {}) {
   // Use the same host detection as the CLI and MCP without loading platform
   // helpers for callers that only parse text. Keep path overrides CLI-only.
   const { detectPlatform, resolveConfigFile } = await import('../platform.mjs');
@@ -30,7 +32,8 @@ export async function readConfigFile(projectRoot) {
     try {
       const info = await stat(file);
       if (info.isFile() && info.size > 0) return await readFile(file, 'utf8');
-    } catch {
+    } catch (error) {
+      if (strict && error.code !== 'ENOENT') throw error;
       // Preserve the alternate-file fallback on an inaccessible file.
     }
   }
