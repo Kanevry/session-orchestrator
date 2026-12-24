@@ -788,7 +788,7 @@ export function tokenizeCommand(command) {
  * it splits or reads the line (#2032): characters, and statements (unquoted
  * separators the lexer emits — `;`, `&&`, `||`, `|`, `&`, newline, subshell
  * and substitution boundaries — plus one). The harness kills a hook after 5 s
- * and a killed or aborted hook lets the command through, so a line past
+ * (Pi) or 10 s (Claude Code, Cursor), and not every harness blocks then, so a line past
  * either bound is denied as unreadable instead, whatever it names.
  * NAMED CEILING (BV-004): a harmless line past a bound is denied. The
  * character bound is set by the slowest form below it, a quoted inner script
@@ -4869,6 +4869,45 @@ function dedupedSegmentPayloads(segment, resolved) {
 }
 
 /**
+ * The text no reading reshapes (#2091): the lexer keeps each of these characters
+ * as written, and none quotes, expands, joins, redirects or separates. A space
+ * only splits words; `.` `:` `-` `/` `,` `_` are word characters outside
+ * expansions and braces; the lexer has no branch for the non-ASCII ones.
+ * Left out on purpose: every shell operator, quote, glob, `$`, `=`, `~`, `!`,
+ * `#` (comment), `%` (printf) and all white space but the space.
+ */
+const PLAIN_TEXT_RE = /^[A-Za-z0-9ÄÖÜäöüß§–„“ .,:/_-]*$/;
+
+/** Programs that build a new command line from plain words (`parallel -I X gXt ::: i`). */
+const PLAIN_TEXT_BUILDERS = ['parallel', 'xargs', 'eval'];
+
+/**
+ * Whether a payload the spent evaluation budget leaves unread may match (#2091).
+ * An allowlist, not a search for spellings: unread text is free only when it is
+ * plain (PLAIN_TEXT_RE), does not hold the pattern's program anywhere, not even
+ * inside a word, and names no PLAIN_TEXT_BUILDERS program. Then reading it
+ * could only yield its own words. So a shell function called `sg` (also the
+ * shadow program, an interpreter here) with 17 plain search texts is no `git
+ * restore`.
+ * NAMED CEILING (BV-004): everything else past the budget is denied, harmless or
+ * not: a search text with a bracket, a quote or the word `digital`, and a list
+ * of 14 names piped to `xargs sh -c '… "$0"'`. A search for spellings of the
+ * program was tried and missed four classes (default words, escapes that form
+ * `$'…'` once read, printf into `. /dev/stdin`, a function that starts a
+ * shell). REVISIT TRIGGER: a real command denied for that; then lower the
+ * charge per text instead of widening this list.
+ *
+ * @param {string} payload
+ * @param {Array<string[]>} [needed] - the pattern's words; the first is the program
+ * @returns {boolean}
+ */
+function unreadPayloadMayMatch(payload, needed) {
+  if (needed === undefined || !PLAIN_TEXT_RE.test(payload)) return true;
+  const text = payload.toLowerCase();
+  return [...needed[0], ...PLAIN_TEXT_BUILDERS].some((word) => text.includes(word.toLowerCase()));
+}
+
+/**
  * Whether a shell called with these argv words reads its script from stdin
  * (#1933 point 4): no `-c` string and no script-file operand, or `-s`.
  * `o`/`O` and `--rcfile`/`--init-file` take a value as in bash; reading a
@@ -6226,8 +6265,8 @@ function xargsInputItems(data, lineMode) {
  * An empty item runs nothing and is plain too.
  *
  * NAMED CEILING (BV-004): assumes every untyped blocked pattern spans more
- * than one word (all 18 rules of `.orchestrator/policy/blocked-commands.json`
- * on 2026-11-10; the two `>` patterns are typed redirect rules, and `>` is not
+ * than one word (all 21 rules of `.orchestrator/policy/blocked-commands.json`
+ * on 2026-12-22; the two `>` patterns are typed redirect rules, and `>` is not
  * plain). REVISIT TRIGGER: a single-word block pattern in the policy.
  */
 const XARGS_PLAIN_ITEM = /^[A-Za-z0-9._/:@+=,-]*$/;
@@ -6971,7 +7010,7 @@ function readMergeSideWord(text, side) {
  * @param {string} text
  * @returns {boolean}
  */
-function takesNextWord(text) {
+export function takesNextWord(text) {
   if (SHORT_GROUP.test(text)) {
     const group = shortGroup(text);
     return group.letter !== null && group.value === '';
@@ -6992,8 +7031,10 @@ function takesNextWord(text) {
  *   listed in `l`, also with `=-`/stdin, `--pathspec-file-nul`, `-f`/`-q`).
  *   Words in front of `--` (all words without one) are options and the ref —
  *   the first non-option word; words behind it are paths. NAMED CEILINGS
- *   (BV-004): (1) `git checkout <path>` without `--` is not read; REVISIT
- *   TRIGGER: a replay hit of that form on a dirty path. (2) The list file is
+ *   (BV-004): (1) `git checkout [<ref>] <path>` without `--` is not read here,
+ *   only git can tell the ref from the path; the destructive guard asks it and
+ *   writes the `--` out first (withPathSeparator, #2414), a wave manifest does
+ *   not. REVISIT TRIGGER: a wave agent discarding work through that form. (2) The list file is
  *   never read — a same-line write (`printf a > l && git checkout
  *   --pathspec-from-file=l`), stdin and `<(…)` are unreadable to the hook —
  *   so the caller judges a list-file reset unmeasurable, like restore's.
@@ -8478,7 +8519,9 @@ function runnerCommandLines(segment, resolved, jobLimit = Infinity) {
           if (src.readable && templated) {
             if (src.count > jobLimit) {
               // The command word itself may become git (`g{} clean ::: it`).
-              if ([...line, ...args].some((t) => t.text.includes('git')) || PARALLEL_REPLACEMENT_RE.test(line[0].text)) overflow = true;
+              // With the budget spent no job was read at all, so a later word may
+              // too (`sh -c "g{} restore a" ::: it`, #2091).
+              if (jobLimit <= 0 || [...line, ...args].some((t) => t.text.includes('git')) || PARALLEL_REPLACEMENT_RE.test(line[0].text)) overflow = true;
             } else {
               for (const [n, job] of src.jobs().entries()) {
                 const { argv, shell } = renderParallelLine(line, job, n + 1);
@@ -8850,6 +8893,97 @@ function braceWordTexts(words) {
  * words as a command (review of f6cdbe45).
  */
 const BRACE_SAFE_COMMANDS = new Set(['echo', 'printf', 'cp', 'mv', 'mkdir', 'touch', 'ls', 'cat', 'ln', 'chmod', 'rmdir', 'stat', 'wc', 'head', 'tail', 'diff', 'basename', 'dirname', 'realpath']);
+
+/**
+ * One word `name=$(jq …)` (#2412): a single plain jq call, no list, pipe,
+ * comment, nested substitution or backtick outside quotes. No two
+ * alternatives match the same text, so the match is linear.
+ */
+const JQ_ASSIGNMENT_RE = /^([a-z_][a-z0-9_]*)=\$\([ \t]*jq(?=[ \t])(?:'[^']*'|"(?:[^"\\$`]|\\[^]|\$\w|\$\{\w+\})*"|\\[^{}]|\$\w|\$\{\w+\}|[^'"\\$`(){}|;&#\n])*\)$/;
+
+/** Lower-case names whose value zsh or npm reads as more than text (#2412). */
+const LIVE_LOWERCASE_NAMES_RE = /^(?:argv|path|cdpath|fpath|manpath|mailpath|module_path|prompt|psvar|npm_.*)$/;
+
+/**
+ * Shell forms outside the jq words that make this check unsafe (#2412): an
+ * escaped operator (the assignment is then an argument, not a statement), an
+ * array, a function, an alias or coproc, arithmetic, and expansions that
+ * evaluate a value again (`${x@P}`, zsh `${(e)x}`, `$_`). Also a harmless
+ * `grep "a\|b"` or `find … \;` on the line keeps it as it is.
+ */
+const JQ_UNSAFE_LINE_RE = /\\[;|&]|=\(|\(\s*\)|\(\(|\$\[|\$\{\(|@P\}|\$\{?_\b|\b(?:alias|function|coproc)\b/;
+
+/** More assignments than this on one line are read as before (#2412): the check is quadratic in them. */
+const JQ_ASSIGNMENTS_MAX = 8;
+
+/**
+ * Whether a command word is a plain program that prints or copies its words
+ * and never runs them: jq, or BRACE_SAFE_COMMANDS as a bare name or from a
+ * system path (#2412). `printf -v` is excluded by the caller.
+ *
+ * @param {object|undefined} tok
+ * @returns {boolean}
+ */
+function printsOrCopies(tok) {
+  return tok !== undefined && /^(?:(?:\/usr)?\/bin\/)?[a-z]+$/.test(tok.text)
+    && (tok.text === 'jq' || BRACE_SAFE_COMMANDS.has(programName(tok.text)));
+}
+
+/**
+ * The line with the braces inside single-quoted jq programs replaced by `_`
+ * (#2412): `out=$(jq '{…}' f)` is no brace text for the shell, but the readers
+ * take the raw text of the substitution for part of the outer word, and with
+ * about six JSON objects it became an unread brace word that they deny.
+ *
+ * For the guard hook's own whole line ONLY, never for a payload: in `bash -c
+ * "out=$(jq '…')"` a second shell reads the jq OUTPUT as code. An allow-list on
+ * purpose (a list of commands that read text as shell is never complete): the
+ * assignment is a statement of its own, the name is lower case, and the value
+ * is only printed or copied elsewhere on the line (printsOrCopies).
+ * NAMED CEILING (BV-004): any other form stays denied as before, among them
+ * another program than jq, a value piped into any other program, a nested
+ * `$( … )` in the call and a double-quoted program. A value written to a file
+ * and run from there is not seen, as without braces.
+ * REVISIT TRIGGER: a real command denied for one of them.
+ *
+ * @param {string} command - the whole line the tool call runs
+ * @returns {string} the same string when nothing applies
+ */
+export function neutralizeQuotedJq(command) {
+  if (!command.includes('{') || !/=\$\([ \t]*jq[ \t]/.test(command)) return command;
+  const tokens = tokenizeCommand(command);
+  const segments = splitSegments(tokens);
+  const own = segments.filter((s) => s.length === 1 && s[0].text.includes('{') && JQ_ASSIGNMENT_RE.test(s[0].text));
+  if (own.length === 0 || own.length > JQ_ASSIGNMENTS_MAX) return command;
+  // Text that leaves a plain command must reach another one: a pipe into
+  // anything else, or a process substitution, could be a shell.
+  const rest = own.reduce((text, seg) => text.replace(seg[0].text, () => ''), command);
+  if (JQ_UNSAFE_LINE_RE.test(rest)) return command;
+  const handedOn = /[<>]\(/.test(rest)
+    || tokens.some((t, i) => t.quoted !== true && /^\|&?$/.test(t.text) && !printsOrCopies(tokens[i + 1]));
+  // All or nothing: a second jq assignment can carry the first value on.
+  let out = command;
+  for (const segment of own) {
+    const word = segment[0].text;
+    const name = JQ_ASSIGNMENT_RE.exec(word)[1];
+    // The word must stand once in the line, or the text replaced could be another.
+    const at = command.indexOf(word);
+    if (at === -1 || command.indexOf(word, at + 1) !== -1 || LIVE_LOWERCASE_NAMES_RE.test(name)) return command;
+    const names = new RegExp(`(?:^|[^A-Za-z0-9_])${name}(?![A-Za-z0-9_])`);
+    // In a here-doc body only `$name` reads the variable; the bare word is text.
+    // zsh allows flags in front of the name (`${=name}`, `$=name`).
+    const expands = new RegExp(`\\$\\{?[!#=~^+]*${name}(?![A-Za-z0-9_])`);
+    const readers = segments.filter((seg) => !own.includes(seg)
+      && seg.some((t, i) => (seg[i - 1]?.redirect?.mode === 'heredoc' ? expands : names).test(t.text)));
+    // `printf -v` copies the value under another name.
+    if (!readers.every((seg) => printsOrCopies(seg[0]) && !(/printf$/.test(seg[0].text) && seg.some((t) => t.text.startsWith('-v'))))) return command;
+    if (handedOn && names.test(rest)) return command;
+    // Double-quoted parts are skipped whole: a quote inside them opens nothing.
+    const plain = word.replace(/"(?:[^"\\]|\\[^])*"|\\[^]|'[^']*'/g, (part) => (part[0] === "'" ? part.replace(/[{}]/g, '_') : part));
+    out = out.replace(word, () => plain);
+  }
+  return out;
+}
 
 /**
  * The first brace word of an expandBraces segment that was not read (past
@@ -9268,7 +9402,10 @@ function matchSegments(segments, re, depth, budget, git = null) {
           if (/checkout|restore/.test(text)) return true;
           continue;
         }
-        if (budget.remaining <= 0) return true;
+        if (budget.remaining <= 0) {
+          if (unreadPayloadMayMatch(text, budget.needed)) return true;
+          continue;
+        }
         budget.remaining -= 1;
         if (matchSegments(matcherSegments(tokenizeCommand(text), budget.brace), re, depth + 1, budget, inner)) return true;
       }
@@ -9348,13 +9485,17 @@ function matchSegments(segments, re, depth, budget, git = null) {
         // (`env -S 'rm -rf /'`) arrives with budget exhausted and the old `break`
         // returned false → ALLOW (coordinator-measured deny-loss vs 1be450a).
         // This matcher returns a boolean with no unresolved channel, so an
-        // UNJUDGED deny-capable payload is treated as a MATCH (fail-closed),
-        // mirroring collectRedirectTargets' budget-exhausted marker (#988 T2).
+        // UNJUDGED deny-capable payload is treated as a MATCH (fail-closed;
+        // one that cannot name the program is none, #2091), mirroring
+        // collectRedirectTargets' budget-exhausted marker (#988 T2).
         // A realistic benign command never approaches the budget (depth-capped
         // at 3); only pathological width reaches exhaustion, and denying a
         // command that also carries a blocked pattern in the raw string is the
         // safe direction.
-        if (budget.remaining <= 0) return true;
+        if (budget.remaining <= 0) {
+          if (unreadPayloadMayMatch(payload, budget.needed)) return true;
+          continue;
+        }
         budget.remaining -= 1;
         if (matchSegments(payloadMatcherSegments(payload, budget.brace), re, depth + 1, budget, git)) return true;
       }
@@ -9415,7 +9556,10 @@ function matchSegments(segments, re, depth, budget, git = null) {
         const key = `\0piped\0${data}`;
         if (judged.has(key)) continue;
         judged.add(key);
-        if (budget.remaining <= 0) return true;
+        if (budget.remaining <= 0) {
+          if (unreadPayloadMayMatch(data, budget.needed)) return true;
+          continue;
+        }
         budget.remaining -= 1;
         if (matchSegments(payloadMatcherSegments(data, budget.brace), re, depth + 1, budget, dataGit)) return true;
       }
@@ -10675,7 +10819,7 @@ export function suggestForCommandBlock(pattern) {
     case 'git push -f':
       return "Force-push is blocked. Use 'git push --force-with-lease' after coordinator approval.";
     case 'git reset --hard':
-      return "Hard reset is blocked. Use 'git reset --soft' or 'git stash' to preserve work.";
+      return "Hard reset is blocked. Use 'git reset --soft' or 'git stash push -- <path>' to preserve work.";
     case 'git checkout -- .':
       return 'Whole-tree discard is blocked. Target specific files instead.';
     case 'git checkout --':

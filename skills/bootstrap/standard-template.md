@@ -791,12 +791,12 @@ basename is excluded from either delivery path. See the shared partial.
 ---
 
 <!-- @include _shared-template.md#vault-registration -->
-## Step 5.5: Vault-Registration Prompt (Product Repos) (#190)
+## Step 5.5: Vault-Registration Hint (Product Repos) (#190)
 
 Canonical implementation in [`_shared-template.md#vault-registration`](_shared-template.md).
 
 Runs `scripts/lib/product-repo-detect.mjs` to detect product-repo signals. When detected and no
-`vault:` key exists in Session Config, prompts the user (Y/n) to register a vault entry.
+`vault:` key exists in Session Config, the summary shows how to register one. No question.
 Idempotent via `hasVaultConfig`. See shared partial for full detection script and examples.
 
 ---

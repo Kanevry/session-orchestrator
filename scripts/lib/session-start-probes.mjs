@@ -3,13 +3,9 @@
  *
  * ## Why this module exists
  *
- * `skills/session-start/SKILL.md` § Phase 4 names 22 measurement probes, each
- * with a module path and an entry function (re-measured 2026-10-28 — see the
- * registry Census below; the family stood at 18 when this module was written
- * on 2026-08-23, at 19 on 2026-09-11, gained `events-retention` with
- * #1401, `security-pulse` with #1769 stage 2 (2026-10-25) and
- * `runtime-readiness` with #1848 (2026-10-28) — update this count with every
- * registration).
+ * `skills/session-start/SKILL.md` § Phase 4 names the measurement probes, each
+ * with a module path and an entry function. The `PROBES` registry below is the
+ * source of truth for how many there are.
  * Measured 2026-08-23 at `4f6404e`, NONE of them had a mechanical caller:
  *
  * ```
@@ -669,6 +665,12 @@ export const PROBES = [
         ? null
         : 'no-bootstrap-lock',
     args: ({ repoRoot }) => ({ repoRoot, currentPluginVersion: pluginVersion() }),
+    // Age wins a tie, so keep a simultaneous version warning visible too.
+    repeatFacts: ({ details }) => [
+      { key: details.reason },
+      ...(details.reason === 'stale-age' && details.versionMismatchSeverity === 'warn'
+        ? [{ key: 'version-mismatch-unparseable' }] : []),
+    ],
   },
   {
     id: 'vault-staleness',
@@ -840,6 +842,7 @@ export const PROBES = [
     // category-gated at its source, so the precondition suppressed nothing and
     // cost a misleading `skipped: 'no-rules-dir'` record.
     args: ({ repoRoot }) => ({ repoRoot }),
+    repeatFacts: (r) => r?.facts ?? [],
   },
   {
     // Replaces the former `reconcile-nudge` entry AND the two session-end
@@ -934,6 +937,8 @@ export const PROBES = [
     fn: 'checkClaudeMdBudgetLint',
     network: false,
     args: ({ repoRoot }) => ({ repoRoot }),
+    // #2196: standing state (180 of 256 runs since 2026-11-23).
+    repeatFacts: (r) => r?.facts ?? [],
   },
   {
     id: 'tests-src-ratio',
@@ -973,6 +978,16 @@ export const PROBES = [
     id: 'git-config-drift',
     spec: local('./git-config-drift.mjs'),
     fn: 'checkGitConfigDrift',
+    network: false,
+    args: ({ repoRoot, env }) => ({ repoRoot, env }),
+  },
+  {
+    // #2262. No repeat gate: the variable belongs to one session's start
+    // environment, so last week's report says nothing about this one, and it
+    // fires only where somebody set it (HR-101).
+    id: 'bypass-rm-variable',
+    spec: local('./security-pulse-banner.mjs'),
+    fn: 'checkBypassRmVariable',
     network: false,
     args: ({ repoRoot, env }) => ({ repoRoot, env }),
   },
@@ -1020,6 +1035,11 @@ export const PROBES = [
     fn: 'checkSecurityPulse',
     network: false,
     args: ({ repoRoot, config, env }) => ({ repoRoot, config, env }),
+    // #2196: standing findings (224 of 256 runs since 2026-11-23) repeat weekly;
+    // each finding is its own key, so a new one shows in the very next session.
+    // Malicious packages and KEV hits show every session: no facts = always reported.
+    repeatFacts: (r) => (r?.undampable ? [] : r?.facts ?? []),
+    repeatKeep: (r) => r?.unmeasured ?? [],
     telemetry: (r) => (typeof r?.state === 'string'
       ? {
           // 0 not-measured, 1 stale, 2 fresh, 3 degraded (measured, but incomplete).
@@ -1304,6 +1324,13 @@ async function writeRepeatState(file, state) {
   } catch { /* never block session start */ }
 }
 
+/** The stored facts whose key starts with one of the unmeasured prefixes. */
+function keptFacts(facts, prefixes) {
+  return Object.fromEntries(
+    Object.entries(facts ?? {}).filter(([key]) => prefixes.some((prefix) => key.startsWith(prefix))),
+  );
+}
+
 /**
  * Decide whether a warn finding is news.
  *
@@ -1317,12 +1344,18 @@ async function writeRepeatState(file, state) {
  * and comes back is reported as new. A finding without any usable fact is
  * always reported.
  *
- * @param {object|undefined} prev — `{ reportedAt: number, facts: {[key]: number|null} }`
+ * `keep` names key prefixes this run could not measure (a cache part not yet
+ * refreshed): their reported keys are carried over, not dropped, so the same
+ * finding is not "new" again once it can be read. A report that did not show
+ * them must not restart their week either, so they keep their own time in `at`.
+ *
+ * @param {object|undefined} prev — `{ reportedAt: number, facts: {[key]: number|null}, at?: {[key]: number} }`
  * @param {Array<{key: string, amount?: number}>} facts
  * @param {number} nowMs
- * @returns {{ report: boolean, next: { reportedAt: number, facts: Record<string, number|null> } }}
+ * @param {string[]} [keep]
+ * @returns {{ report: boolean, next: { reportedAt: number, facts: Record<string, number|null>, at?: Record<string, number> } }}
  */
-export function judgeRepeat(prev, facts, nowMs) {
+export function judgeRepeat(prev, facts, nowMs, keep = []) {
   /** @type {Record<string, number|null>} */
   const current = {};
   for (const f of facts) {
@@ -1331,23 +1364,31 @@ export function judgeRepeat(prev, facts, nowMs) {
     const had = current[f.key];
     current[f.key] = had === undefined ? amt : (amt === null ? had : Math.max(had ?? amt, amt));
   }
-  const fresh = { report: true, next: { reportedAt: nowMs, facts: current } };
+  const carried = keptFacts(prev?.facts, keep);
+  // 0 (never) for a damaged state: an unknown time must not read as "just shown".
+  const shownAt = (key) => prev?.at?.[key] ?? prev?.reportedAt ?? 0;
+  const unshown = Object.keys(carried).filter((key) => !Object.hasOwn(current, key));
+  const at = Object.fromEntries(unshown.map((key) => [key, shownAt(key)]));
+  const fresh = {
+    report: true,
+    next: { reportedAt: nowMs, facts: { ...carried, ...current }, ...(unshown.length > 0 ? { at } : {}) },
+  };
   // No usable fact (an extractor reading a renamed field yields `[]` or
   // `{key: undefined}`s) means the gate cannot tell old from new: report,
   // every time — fail-open to visibility, never a silent week.
   if (Object.keys(current).length === 0) return fresh;
   const prevFacts = prev?.facts;
   if (!prev || !Number.isFinite(prev.reportedAt) || !prevFacts || typeof prevFacts !== 'object') return fresh;
-  const age = nowMs - prev.reportedAt;
-  if (!(age >= 0 && age < REPEAT_INTERVAL_DAYS * 86_400_000)) return fresh;
   for (const [key, amt] of Object.entries(current)) {
     if (!Object.hasOwn(prevFacts, key)) return fresh;
+    const age = nowMs - shownAt(key);
+    if (!(age >= 0 && age < REPEAT_INTERVAL_DAYS * 86_400_000)) return fresh;
     const base = prevFacts[key];
     if (amt !== null && Number.isFinite(base) && base > 0 && amt >= base * REPEAT_GROWTH_FACTOR) return fresh;
   }
-  const kept = {};
+  const kept = { ...carried };
   for (const key of Object.keys(current)) kept[key] = prevFacts[key] ?? current[key];
-  return { report: false, next: { reportedAt: prev.reportedAt, facts: kept } };
+  return { report: false, next: { reportedAt: prev.reportedAt, facts: kept, ...(prev.at ? { at: prev.at } : {}) } };
 }
 
 // ---------------------------------------------------------------------------
@@ -1377,10 +1418,11 @@ export function judgeRepeat(prev, facts, nowMs) {
  *   honest) but writes no state, and a line it would have shown is recorded
  *   `repeat: 'not-displayed'`. Default false: a caller that forgets the flag
  *   reports every time instead of using up the weekly report.
+ * @param {boolean} [opts.deferRepeatState=false] — let the caller commit after banner output.
  * @param {object} [deps] — test seams.
  * @param {Array<object>} [deps.probes=PROBES] — probe registry override.
  * @param {(type: string, payload: object, opts: object) => Promise<void>} [deps.emit=emitEvent]
- * @returns {Promise<{bannerLines: string[], results: Array<{id: string, outcome: string, severity?: string, durationMs: number, reason?: string}>, event: object|null}>}
+ * @returns {Promise<{bannerLines: string[], results: Array<{id: string, outcome: string, severity?: string, durationMs: number, reason?: string}>, event: object|null, commitRepeatState?: () => Promise<void>}>}
  */
 export async function runSessionStartProbes(opts = {}, deps = {}) {
   const started = Date.now();
@@ -1393,12 +1435,13 @@ export async function runSessionStartProbes(opts = {}, deps = {}) {
   const clock = typeof deps.now === 'function' ? deps.now : Date.now;
   const emit = typeof deps.emit === 'function' ? deps.emit : emitEvent;
   const display = opts.display === true;
+  const deferred = opts.deferRepeatState === true;
 
   // No repoRoot means every repo-scoped probe would measure the wrong tree and
   // the event would land in whatever `SO_PROJECT_DIR` happens to resolve to.
   // Refusing here is the fail-open answer: report nothing, write nothing.
   if (!repoRoot || typeof repoRoot !== 'string') {
-    return { bannerLines: [], results: [], event: null };
+    return { bannerLines: [], results: [], event: null, ...(deferred ? { commitRepeatState: async () => {} } : {}) };
   }
 
   const config = opts.config ?? (await loadConfig(repoRoot));
@@ -1583,7 +1626,9 @@ export async function runSessionStartProbes(opts = {}, deps = {}) {
         if (severity === 'warn' && line) {
           let verdict;
           try {
-            verdict = judgeRepeat(repeatState[probe.id], probe.repeatFacts(result) ?? [], clock());
+            verdict = judgeRepeat(
+              repeatState[probe.id], probe.repeatFacts(result) ?? [], clock(), probe.repeatKeep?.(result) ?? [],
+            );
           } catch {
             verdict = null; // a throwing fact extractor reports — never hides
           }
@@ -1600,7 +1645,11 @@ export async function runSessionStartProbes(opts = {}, deps = {}) {
             repeatDirty = true;
           }
         } else if (display && severity === 'ok' && Object.hasOwn(repeatState, probe.id)) {
-          delete repeatState[probe.id]; // cleared: its return is news again
+          // Cleared: its return is news again. What this run could not
+          // measure is not cleared and stays.
+          const carried = keptFacts(repeatState[probe.id]?.facts, probe.repeatKeep?.(result) ?? []);
+          if (Object.keys(carried).length === 0) delete repeatState[probe.id];
+          else repeatState[probe.id] = { ...repeatState[probe.id], facts: carried };
           repeatDirty = true;
         }
       }
@@ -1619,7 +1668,12 @@ export async function runSessionStartProbes(opts = {}, deps = {}) {
   );
 
   meter.stop();
-  if (repeatDirty) await writeRepeatState(repeatFile, repeatState);
+  async function commitRepeatState() {
+    if (!repeatDirty) return;
+    repeatDirty = false;
+    await writeRepeatState(repeatFile, repeatState);
+  }
+  if (!deferred) await commitRepeatState();
 
   // Registry order, never completion order — a run must be reproducible.
   const results = [];
@@ -1706,5 +1760,5 @@ export async function runSessionStartProbes(opts = {}, deps = {}) {
     }
   } catch { /* never block the caller */ }
 
-  return { bannerLines, results, event };
+  return { bannerLines, results, event, ...(deferred ? { commitRepeatState } : {}) };
 }

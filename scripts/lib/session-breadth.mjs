@@ -103,7 +103,7 @@ function summarize(intervals, duration, sources) {
  * once. Both metrics are lower bounds when lifecycle telemetry is incomplete.
  * A reported total_agents of zero is not timing evidence (e.g. backfills).
  */
-export function measureDelegatedBreadth({ subagentPaths = [], eventsFile, sessionId, platform, startedAt, completedAt }) {
+export function measureDelegatedBreadth({ subagentPaths = [], eventsFile, eventRows, sessionId, platform, startedAt, completedAt }) {
   const windowStart = Date.parse(startedAt);
   const windowEnd = Date.parse(completedAt);
   let intervals = new Map();
@@ -116,7 +116,7 @@ export function measureDelegatedBreadth({ subagentPaths = [], eventsFile, sessio
     // lifecycle for that agent: birth time predates a resume after idle time.
     const pairedIds = new Set(intervals.keys());
     const seenStops = new Set(pairedIds);
-    const ledger = ledgerRows(eventsFile) ?? [];
+    const ledger = eventRows ?? ledgerRows(eventsFile) ?? [];
     // Trust measured intervals even from custom hooks. For a zero, use only
     // this record or its own start, never the environment replaying it.
     const noWriter = lacksLifecycleWriter(platform) || ledger.some(row =>

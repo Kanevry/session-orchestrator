@@ -36,6 +36,8 @@
  */
 
 import { promisify } from 'node:util';
+import { lstat, mkdtemp, rmdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -68,8 +70,8 @@ const OWNER_LEAKAGE_SCRIPT = fileURLToPath(
 /**
  * @typedef {Object} RepairDiff
  * @property {string} [content] Full new file content to write at target_path.
- * @property {string} [raw]     Raw unified-diff text (used for the pre-commit
- *                              owner-leakage preview + package-add detection).
+ * @property {string} [raw] Unified diff for package detection.
+ * @property {string} [reason] Why the file change could not be built.
  */
 
 /**
@@ -85,6 +87,15 @@ const OWNER_LEAKAGE_SCRIPT = fileURLToPath(
 // Net-new primitive: git runner (injectable)
 // ---------------------------------------------------------------------------
 
+// A parent hook can pin git to the original checkout even when cwd changes.
+function repairEnv() {
+  const env = { ...process.env };
+  for (const key of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX']) {
+    delete env[key];
+  }
+  return env;
+}
+
 /**
  * Default git runner — execFile arg-vector, shell:false. Never interpolates a
  * shell string. Resolves `{ stdout }`; rejects on non-zero exit (the caller
@@ -96,6 +107,13 @@ const OWNER_LEAKAGE_SCRIPT = fileURLToPath(
 async function defaultGit({ args, cwd }) {
   const { stdout } = await realExecFile('git', args, {
     cwd,
+    // Status must not refresh the user's index. Literal paths stay off for commit
+    // and push: their hooks inherit the environment and may use patterns.
+    env: {
+      ...repairEnv(),
+      ...(['status', 'add'].includes(args[0]) ? { GIT_LITERAL_PATHSPECS: '1' } : {}),
+      ...(args[0] === 'status' ? { GIT_OPTIONAL_LOCKS: '0' } : {}),
+    },
     shell: false,
     timeout: 30_000,
     maxBuffer: 1024 * 1024,
@@ -113,6 +131,7 @@ async function defaultGit({ args, cwd }) {
  */
 async function defaultLeakageScan({ repoRoot }) {
   const result = spawnSync('node', [OWNER_LEAKAGE_SCRIPT, repoRoot], {
+    env: repairEnv(),
     encoding: 'utf8',
     timeout: 30_000,
     maxBuffer: 4 * 1024 * 1024,
@@ -253,16 +272,32 @@ function buildCandidateMrBody(candidate) {
 // Public API
 // ---------------------------------------------------------------------------
 
+// Check each component, including dangling links that realpath cannot resolve.
+async function hasSymlink(root, rel) {
+  let current = root;
+  for (const part of rel.split(path.sep)) {
+    current = path.join(current, part);
+    try {
+      if ((await lstat(current)).isSymbolicLink()) return true;
+    } catch (err) {
+      if (err.code === 'ENOENT') return false;
+      throw err;
+    }
+  }
+  return false;
+}
+
 /**
  * Open a draft merge/pull request for an MR-tier repair candidate.
  *
- * Flow (see issue #647 spec):
- *   1. dryRun → owner-leakage preview (best-effort) + MR-body build → advisory.
- *   2. Resolve VCS; no glab/gh → advisory.
- *   3. Create branch + write change + git add/commit/push (net-new primitive).
- *   4. GATE owner-leakage (always) → fail = blocked.
- *   5. GATE slopcheck (only when the diff ADDS a package) → SLOP = blocked.
- *   6. Open the MR → mr-opened. ENOENT/exec failure → advisory.
+ * 1. Validate inputs and return a preview for dry runs.
+ * 2. Require a file change, a clean target and a VCS client.
+ * 3. Commit from HEAD in a temporary worktree, with the hooks of the user's checkout.
+ *    A hook that needs untracked files such as node_modules fails there; that ends as advice.
+ * 4. Scan the committed worktree for owner leakage.
+ * 5. Run slopcheck for added packages.
+ * 6. Push from the worktree and open the draft from the original repo.
+ * Always remove the temporary worktree on exit.
  *
  * NEVER throws — every error path degrades to advisory or blocked.
  *
@@ -274,7 +309,13 @@ export async function openRepairMr(
   { candidate, diff, repoRoot, dryRun = false, vcs } = {},
   opts = {},
 ) {
-  const log = typeof opts.log === 'function' ? opts.log : () => {};
+  const log = (level, message) => {
+    try {
+      if (typeof opts.log === 'function') opts.log(level, message);
+    } catch {
+      // Diagnostics must not change the result.
+    }
+  };
 
   // Seam resolution — real implementations are the defaults; opts override.
   const git = typeof opts.git === 'function' ? opts.git : defaultGit;
@@ -331,65 +372,92 @@ export async function openRepairMr(
     };
   }
 
-  // -----------------------------------------------------------------------
-  // Step 2 — resolve VCS. No glab/gh → advisory.
-  // -----------------------------------------------------------------------
-  const { bin, vcs: resolvedVcs } = resolveVcs(vcs, vcsDetect, repoRoot);
-  if (bin === null || resolvedVcs === null) {
-    log('info', 'mr-opener: no glab/gh available — advisory only');
-    return {
-      ok: true,
-      action: 'advisory',
-      reason: 'glab/gh not installed — advisory only',
-    };
+  const target = candidate.target_path;
+  if (typeof safeDiff.content !== 'string' || typeof target !== 'string' || !target.trim()) {
+    const detail = safeDiff.reason ? `: ${safeDiff.reason}` : '';
+    return { ok: true, action: 'advisory', reason: `no file change ready${detail}` };
   }
 
-  // -----------------------------------------------------------------------
-  // Step 3 — create branch + write change + git add/commit/push (net-new).
-  // -----------------------------------------------------------------------
+  let worktree;
+  let stage = 'status';
   try {
-    await git({ args: ['checkout', '-B', branch], cwd: repoRoot });
-
-    // Write the candidate's change into the target file (when content provided).
-    if (typeof safeDiff.content === 'string' && typeof candidate.target_path === 'string') {
-      const abs = path.resolve(repoRoot, candidate.target_path);
-      // R5 defense-in-depth: never write outside the repo even if a future differ
-      // populates `content` from a candidate-influenced target_path (mirrors the
-      // fail-closed escape check in blast-radius-classifier.mjs).
-      const rel = path.relative(repoRoot, abs);
-      if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
-        log('error', `mr-opener: target_path escapes repo (${candidate.target_path}) — blocked`);
-        return { ok: false, action: 'blocked', reason: 'target_path escapes repo' };
-      }
-      const writeFile =
-        typeof opts.writeFile === 'function'
-          ? opts.writeFile
-          : (await import('node:fs/promises')).writeFile;
-      await writeFile(abs, safeDiff.content, 'utf8');
+    const rel = path.relative(repoRoot, path.resolve(repoRoot, target));
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      return { ok: false, action: 'blocked', reason: 'target_path escapes repo' };
+    }
+    const { stdout } = await git({ args: ['status', '--porcelain', '--', rel], cwd: repoRoot });
+    if (stdout.trim()) {
+      return { ok: true, action: 'advisory', reason: `uncommitted changes in ${rel}` };
     }
 
-    await git({ args: ['add', '--', candidate.target_path ?? '.'], cwd: repoRoot });
-    const commitMsg = `fix(skill-evolution): auto-repair ${candidate.target_path ?? candidate.id}`;
-    await git({ args: ['commit', '-m', commitMsg], cwd: repoRoot });
+    const { bin, vcs: resolvedVcs } = resolveVcs(vcs, vcsDetect, repoRoot);
+    if (bin === null || resolvedVcs === null) {
+      log('info', 'mr-opener: no glab/gh available — advisory only');
+      return {
+        ok: true,
+        action: 'advisory',
+        reason: 'glab/gh not installed — advisory only',
+      };
+    }
+
+    stage = 'rev-parse';
+    const ask = async (cwd, ...args) => (await git({ args: ['rev-parse', ...args], cwd })).stdout.replace(/\r?\n$/, '');
+    // repoRoot may be a folder below the git root.
+    const file = path.join(await ask(repoRoot, '--show-prefix'), rel);
+    const top = (await ask(repoRoot, '--show-toplevel')) || repoRoot;
+    // A relative core.hooksPath (husky) does not exist in a fresh worktree, and git skips missing hooks silently.
+    const hooks = await ask(top, '--git-path', 'hooks');
+    const withHooks = hooks ? ['-c', `core.hooksPath=${path.resolve(top, hooks)}`] : [];
+
+    stage = 'worktree add';
+    worktree = await mkdtemp(path.join(tmpdir(), 'so-repair-'));
+    await git({ args: ['worktree', 'add', '-B', branch, worktree, 'HEAD'], cwd: repoRoot });
+
+    stage = 'write';
+    if (await hasSymlink(worktree, file)) {
+      return { ok: false, action: 'blocked', reason: 'target_path contains a symbolic link' };
+    }
+    const write = typeof opts.writeFile === 'function' ? opts.writeFile : writeFile;
+    await write(path.join(worktree, file), safeDiff.content, 'utf8');
+    stage = 'add';
+    await git({ args: ['add', '--', file], cwd: worktree });
+    stage = 'commit';
+    const commitMsg = `fix(skill-evolution): auto-repair ${rel}`;
+    await git({ args: [...withHooks, 'commit', '-m', commitMsg], cwd: worktree });
+
+    stage = 'publish';
+    return await publishRepair({
+      candidate, safeDiff, branch, repoRoot, worktree, withHooks, resolvedVcs,
+      git, leakageScan, slopcheck, createMr, log, opts,
+    });
   } catch (err) {
-    if (err && err.code === 'ENOENT') {
-      log('error', 'mr-opener: git binary not found — advisory only');
-      return { ok: true, action: 'advisory', reason: 'git not installed — advisory only' };
+    const detail = err?.stderr?.trim?.() || err?.message || String(err);
+    const hint = stage === 'commit' && !err?.stderr?.trim?.() ? ' (check commit hooks)' : '';
+    const reason = `git ${stage} failed${hint}: ${detail}`;
+    log('error', `mr-opener: ${reason}`);
+    return { ok: true, action: 'advisory', reason };
+  } finally {
+    if (worktree) {
+      try {
+        await git({ args: ['worktree', 'remove', '--force', worktree], cwd: repoRoot });
+      } catch (err) {
+        log('warn', `mr-opener: cannot remove ${worktree}: ${err?.message ?? err}`);
+      }
+      // A failed add or a test runner can leave an empty directory.
+      await rmdir(worktree).catch(() => {});
     }
-    log('error', `mr-opener: branch/commit failed — ${err?.message ?? err}`);
-    return {
-      ok: true,
-      action: 'advisory',
-      reason: `git branch/commit failed: ${err?.message ?? 'unknown error'}`,
-    };
   }
+}
 
-  // -----------------------------------------------------------------------
+async function publishRepair({
+  candidate, safeDiff, branch, repoRoot, worktree, withHooks, resolvedVcs,
+  git, leakageScan, slopcheck, createMr, log, opts,
+}) {
   // Step 4 — GATE owner-leakage (always). Runs AFTER commit, BEFORE push.
   // -----------------------------------------------------------------------
   let leak;
   try {
-    leak = await leakageScan({ repoRoot });
+    leak = await leakageScan({ repoRoot: worktree });
   } catch (err) {
     log('error', `mr-opener: leakage scan threw — ${err?.message ?? err}`);
     // Fail-closed on scan error: we cannot prove the diff is clean → block.
@@ -454,7 +522,7 @@ export async function openRepairMr(
   // Step 6 — push + open the draft MR/PR. ENOENT/exec failure → advisory.
   // -----------------------------------------------------------------------
   try {
-    await git({ args: ['push', '--set-upstream', 'origin', branch], cwd: repoRoot });
+    await git({ args: [...withHooks, 'push', '--set-upstream', 'origin', branch], cwd: worktree });
   } catch (err) {
     if (err && err.code === 'ENOENT') {
       log('error', 'mr-opener: git push — binary not found — advisory only');

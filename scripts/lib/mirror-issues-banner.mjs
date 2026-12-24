@@ -1,44 +1,36 @@
 /**
- * mirror-issues-banner.mjs — the mirror blind spot (#1022 follow-up)
+ * mirror-issues-banner.mjs — the mirror blind spot (#1022, #2574)
  *
  * `skills/gitlab-ops/SKILL.md` § VCS Auto-Detection picks EXACTLY ONE platform
  * via if/else. In a repo whose `origin` is GitLab and whose `github` remote is
- * a public mirror, no code path ever reads issues from the mirror — so issues
- * filed by external reporters against the mirror are structurally invisible to
- * every session. This probe is the counter-measure: it asks the OTHER side.
+ * a public mirror, no code path ever reads issues or pull requests from the
+ * mirror — so external contributions against the mirror are structurally
+ * invisible to every session. This probe asks the OTHER side.
  *
- * The VCS family is therefore HARD-PINNED to `'github'`, never auto-detected.
- * Auto-detection is the defect this module exists to compensate for; deriving
- * the family here would reproduce it.
+ * The VCS family is HARD-PINNED to `'github'`, never auto-detected. No new
+ * Session Config key is used: `resolveRepoSpec({ vcs: 'github' })` derives the
+ * `gh -R` spec from `git remote`, and {@link isPrimaryRemote} stays silent when
+ * GitHub is the primary remote (#1128).
  *
- * No new Session Config key by design. `resolveRepoSpec({ vcs:'github' })`
- * derives the `gh -R` spec straight from `git remote` (its `REMOTE_PREFERENCE`
- * tries the remote literally named `github` first, and its `WRONG_FAMILY_HOST`
- * guard discards a cross-family match). A repo without a GitHub remote
- * resolves to `undefined` → `null` → no spawn, no network call. A config key
- * would be a second SSOT drifting against `git remote`.
- *
- * That resolution alone is NOT self-disabling (#1128): its `origin` fallback
- * and sole-remote fallback also hand back the PRIMARY remote, so a GitHub-only
- * repo was reported as "Mirror" and a lone self-hosted GitLab `origin` was fed
- * to `gh`. {@link isPrimaryRemote} therefore stays silent whenever the
- * resolved remote is the primary one (same remote as `detectVcsFamily` picks)
- * or GitHub is provably the primary family (Session Config `vcs: github` in a
- * tie, or every remote is GitHub-family). A remote on an unclassified host next
- * to a GitHub remote keeps the probe querying, as before #1128.
+ * Queries open issues and external open pull requests concurrently via
+ * `Promise.all` (#2574):
+ *  - Bot PRs (`author.is_bot === true`, `*[bot]`, `app/*`) and own PRs (author
+ *    login matching the owner segment of `repoSpec`, case-insensitive) are
+ *    excluded; unreadable authors count as external, never as own.
+ *  - Unanswered items (no comment — or review on PRs — from OWNER, MEMBER,
+ *    COLLABORATOR, or the repo owner) are listed first with age in whole days.
+ *  - Hitting `--limit` (raw count before filtering, per kind) renders
+ *    `"mindestens N"`; a PR list that ended there with none from outside is
+ *    reported with `count: 0`, never as clean.
+ *  - If only one query fails, the other side's result stays intact and the
+ *    banner names which side could not be read; a failed query never looks
+ *    empty. If both fail, returns {@link degradedResult}.
+ *  - External titles and texts are data only and never enter `message`.
  *
  * Plain-JS — no Zod dependency. Never throws.
  *
- * Mirrors the Phase 4 banner contract documented in
- * `scripts/lib/loop-readiness-banner.mjs:23-26`: a single `checkXxx()` entry
- * point returning `null` or `{ severity, message, ... }`.
- *
- * Cross-references:
- *  - `scripts/lib/ci-status-banner.mjs` — the sibling project-facing probe
- *    (whose `null`-collapsing this module deliberately does NOT copy, see below).
- *  - `scripts/lib/reconcile-nudge-banner.mjs:183-186` — the same
- *    absence-preserving discipline applied to a count.
- *  - `skills/session-start/SKILL.md` Phase 4 — banner render site.
+ * Mirrors the Phase 4 banner contract (`scripts/lib/loop-readiness-banner.mjs`):
+ * returns `null` or `{ severity, message, ... }`.
  */
 
 import { promisify } from 'node:util';
@@ -56,34 +48,28 @@ import { execFile as _execFile } from './native-command.mjs';
 const runFile = promisify(_execFile);
 const execFileAsync = (cmd, args, options) => runFile(hookProgram(cmd, options.cwd), args, options);
 
-/** Default timeout in ms for the `gh` invocation. Mirrors `ci-status-banner.mjs:20`. */
+/** Default timeout in ms for each `gh` invocation. Mirrors `ci-status-banner.mjs:20`. */
 export const DEFAULT_TIMEOUT_MS = 8000;
 
-/** Default `--limit` passed to `gh issue list`. */
-export const DEFAULT_LIMIT = 20;
+/** Default `--limit` passed to `gh issue list` and `gh pr list`. */
+export const DEFAULT_LIMIT = 50;
 
-/**
- * The VCS family this probe queries. Deliberately a module constant, not a
- * parameter: querying the auto-detected platform would make this probe a no-op
- * in exactly the repos it exists for.
- */
+/** Hard-pinned mirror VCS family (never auto-detected). */
 const MIRROR_VCS = 'github';
 
-/** How many issue numbers the banner message names before summarising. */
-const MESSAGE_ISSUE_CAP = 5;
+/** Max item numbers named per kind (issues / PRs) before summarising. */
+const MESSAGE_ITEM_CAP = 5;
+
+const MS_PER_DAY = 86_400_000;
+
+const ISSUE_JSON_FIELDS = 'number,title,author,createdAt,comments';
+const PR_JSON_FIELDS = 'number,title,author,createdAt,comments,reviews';
+
+const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
 /**
  * Closed set of `degraded` reasons. A degraded result means "the mirror was
- * NOT successfully read" — never "the mirror is clean".
- *
- * `query-failed` is the residual bucket for a `gh` that ran and exited
- * non-zero for a reason that is neither missing-CLI, timeout, nor auth
- * (network down, repo renamed, rate limit — including GitHub's HTTP 403
- * rate-limit answer, which `classifyFailure` checks before its 403 → auth
- * rule). It is a deliberate fifth member
- * beyond the four originally specified: folding those into `parse-error`
- * would mislabel a network failure as malformed output, reintroducing the
- * dishonest-state class this module was built to remove.
+ * NOT completely read" — never "the mirror is clean".
  *
  * @type {readonly ['cli-missing','timeout','parse-error','auth-error','query-failed']}
  */
@@ -94,6 +80,9 @@ export const DEGRADED_REASONS = Object.freeze([
   'auth-error',
   'query-failed',
 ]);
+
+/** Preference order when both queries fail with different reasons. */
+const DEGRADED_PRIORITY = ['cli-missing', 'auth-error', 'timeout', 'query-failed', 'parse-error'];
 
 /**
  * Run `cmd` with a timeout race. Mirrors `ci-status-banner.mjs:30-38`.
@@ -181,23 +170,201 @@ function degradedResult(repoSpec, reason) {
   };
 }
 
-/**
- * Render the found-issues banner message, naming issue numbers up to
- * {@link MESSAGE_ISSUE_CAP} and summarising any remainder.
- *
- * @param {string} repoSpec
- * @param {Array<{ number: number, title: string }>} issues
- * @returns {string}
- */
-function formatMessage(repoSpec, issues) {
-  const named = issues.slice(0, MESSAGE_ISSUE_CAP).map((i) => `#${i.number}`).join(', ');
-  const rest = issues.length - Math.min(issues.length, MESSAGE_ISSUE_CAP);
+/** Pick one degraded reason when both queries fail. */
+function pickDegradedReason(first, second) {
+  if (first === second) return first;
+  for (const reason of DEGRADED_PRIORITY) {
+    if (first === reason || second === reason) return reason;
+  }
+  return first;
+}
+
+/** Extract lowercased owner (segment before the last `/`, excluding host). */
+function extractOwner(repoSpec) {
+  if (typeof repoSpec !== 'string') return null;
+  const parts = repoSpec.replace(/\/+$/, '').split('/');
+  if (parts.length < 2) return null;
+  const owner = parts[parts.length - 2].trim().toLowerCase();
+  return owner.length > 0 ? owner : null;
+}
+
+/** Normalise a gh author login; null when unreadable. */
+function authorLogin(author) {
+  if (!author || typeof author !== 'object') return null;
+  if (typeof author.login !== 'string') return null;
+  const login = author.login.trim().toLowerCase();
+  return login.length > 0 ? login : null;
+}
+
+/** True for bot authors (`is_bot`, `*[bot]`, or `app/*`). */
+function isBotAuthor(author) {
+  if (!author || typeof author !== 'object') return false;
+  if (author.is_bot === true) return true;
+  const login = authorLogin(author);
+  return login !== null && (login.endsWith('[bot]') || login.startsWith('app/'));
+}
+
+/** True when author matches repo owner (case-insensitive); unreadable -> false. */
+function isOwnerAuthor(author, owner) {
+  if (!owner) return false;
+  const login = authorLogin(author);
+  return login !== null && login === owner;
+}
+
+/** True when a comment or review counts as a maintainer reply. */
+function isMaintainerReply(reply, owner) {
+  if (!reply || typeof reply !== 'object') return false;
+  if (
+    typeof reply.authorAssociation === 'string' &&
+    MAINTAINER_ASSOCIATIONS.has(reply.authorAssociation.trim().toUpperCase())
+  ) {
+    return true;
+  }
+  return isOwnerAuthor(reply.author, owner);
+}
+
+/** True when an issue or PR already has a reply from us. */
+function hasMaintainerAnswer(entry, owner, includeReviews) {
+  const comments = Array.isArray(entry.comments) ? entry.comments : [];
+  if (comments.some((c) => isMaintainerReply(c, owner))) return true;
+  if (includeReviews) {
+    const reviews = Array.isArray(entry.reviews) ? entry.reviews : [];
+    if (reviews.some((r) => isMaintainerReply(r, owner))) return true;
+  }
+  return false;
+}
+
+/** Whole non-negative days since `createdAt`, or null when unparseable. */
+function computeAgeDays(createdAt, nowMs) {
+  if (typeof createdAt !== 'string' || !createdAt.trim()) return null;
+  const createdMs = Date.parse(createdAt);
+  if (!Number.isFinite(createdMs)) return null;
+  const diff = nowMs - createdMs;
+  return diff <= 0 ? 0 : Math.floor(diff / MS_PER_DAY);
+}
+
+/** Filter, annotate, and sort raw gh entries (unanswered first, oldest first). */
+function parseItems(raw, { owner, nowMs, excludeOwnAndBots, includeReviews }) {
+  const items = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const number = Number(entry.number);
+    if (!Number.isFinite(number)) continue;
+    if (excludeOwnAndBots && (isBotAuthor(entry.author) || isOwnerAuthor(entry.author, owner))) {
+      continue;
+    }
+    items.push({
+      number,
+      title: String(entry.title ?? ''),
+      // An issue we opened ourselves waits for nobody.
+      answered: isOwnerAuthor(entry.author, owner) || hasMaintainerAnswer(entry, owner, includeReviews),
+      ageDays: computeAgeDays(entry.createdAt, nowMs),
+    });
+  }
+  items.sort((a, b) => {
+    if (a.answered !== b.answered) return a.answered ? 1 : -1;
+    if (!a.answered) {
+      const aAge = a.ageDays ?? -1;
+      const bAge = b.ageDays ?? -1;
+      if (aAge !== bAge) return bAge - aAge;
+    }
+    return 0;
+  });
+  return items;
+}
+
+/** Run one `gh <kind> list` query and parse its JSON array. Never throws. */
+async function queryGhList(kind, repoSpec, limit, fields, execOpts) {
+  let stdout;
+  try {
+    const result = await execWithTimeout(
+      'gh',
+      [
+        kind,
+        'list',
+        '-R',
+        repoSpec,
+        '--state',
+        'open',
+        '--limit',
+        String(limit),
+        '--json',
+        fields,
+      ],
+      execOpts,
+    );
+    stdout = String(result?.stdout ?? '');
+  } catch (err) {
+    return { ok: false, reason: classifyFailure(err) };
+  }
+
+  try {
+    const parsed = JSON.parse(stdout);
+    if (!Array.isArray(parsed)) return { ok: false, reason: 'parse-error' };
+    return { ok: true, raw: parsed };
+  } catch {
+    return { ok: false, reason: 'parse-error' };
+  }
+}
+
+/** Render one `#N` reference (with whole-day age for unanswered items). Never includes titles. */
+function formatItemRef(item) {
+  if (!item.answered && item.ageDays !== null) {
+    const unit = item.ageDays === 1 ? 'Tag' : 'Tage';
+    return `#${item.number} (${item.ageDays} ${unit})`;
+  }
+  return `#${item.number}`;
+}
+
+/** Render one kind's summary (up to {@link MESSAGE_ITEM_CAP} numbers). */
+function formatKindSummary(items, truncated, singular, plural) {
+  const countText = truncated ? `mindestens ${items.length}` : String(items.length);
+  const noun = items.length === 1 ? singular : plural;
+  const unansweredCount = items.filter((i) => !i.answered).length;
+  const unansweredNote = unansweredCount > 0 ? ` (${unansweredCount} ohne Antwort)` : '';
+  const named = items.slice(0, MESSAGE_ITEM_CAP).map(formatItemRef).join(', ');
+  const rest = items.length - Math.min(items.length, MESSAGE_ITEM_CAP);
   const tail = rest > 0 ? ` (+${rest} weitere)` : '';
-  const plural = issues.length === 1 ? 'offenes Issue' : 'offene Issues';
-  return (
-    `⚠ mirror-issues: ${issues.length} ${plural} im Mirror ${repoSpec}: ${named}${tail} ` +
-    `— kein anderer Codepfad dieser Session liest sie.`
-  );
+  return `${countText} ${noun}${unansweredNote}: ${named}${tail}`;
+}
+
+/**
+ * Render the single-line German banner message. External titles and texts
+ * never enter this string — only numbers, day counts, and closed reasons.
+ */
+function formatMessage(
+  repoSpec,
+  { issues, issuesTruncated, issuesFailed, pulls, pullsTruncated, pullsFailed },
+) {
+  const parts = [];
+  if (issuesFailed) {
+    parts.push(`Issues nicht lesbar (${issuesFailed})`);
+  } else if (issues.length > 0) {
+    parts.push(formatKindSummary(issues, issuesTruncated, 'offenes Issue', 'offene Issues'));
+  } else if (pullsFailed) {
+    parts.push('keine offenen Issues');
+  }
+
+  if (pullsFailed) {
+    parts.push(`PRs nicht lesbar (${pullsFailed})`);
+  } else if (pulls.length > 0) {
+    parts.push(formatKindSummary(pulls, pullsTruncated, 'offener PR', 'offene PRs'));
+  } else if (pullsTruncated) {
+    // Only bots and own PRs up to the limit: what lies behind it is unread, not absent.
+    parts.push('PRs nur zum Teil gelesen, bis zum Limit keiner von außen');
+  } else if (issuesFailed) {
+    parts.push('keine PRs von außen');
+  }
+
+  const hasItems = issues.length > 0 || pulls.length > 0;
+  const suffix =
+    issuesFailed || pullsFailed
+      ? hasItems
+        ? 'Zustand unvollständig, nicht "sauber".'
+        : 'Zustand unbekannt, nicht "sauber".'
+      : 'kein anderer Codepfad dieser Session liest sie.';
+
+  return `⚠ mirror-issues: Mirror ${repoSpec} — ${parts.join('; ')} — ${suffix}`;
 }
 
 /**
@@ -235,35 +402,34 @@ async function isPrimaryRemote(repoRoot, gitRun) {
 }
 
 /**
- * Check the GitHub mirror for open issues and produce a session-start banner.
+ * Check the GitHub mirror for open issues and external pull requests.
  *
- * Return contract — three states, not two:
- *  - `null` when the mirror remote does not resolve (repo genuinely has no
- *    mirror; NO subprocess is spawned), when it resolves to the PRIMARY
- *    remote (#1128, also no spawn), or when the query SUCCEEDED and found
- *    zero open issues (measured and clean).
- *  - `{ severity:'warn', message, count, repoSpec, issues }` when N > 0.
- *  - `{ severity:'warn', message, repoSpec, degraded }` when the query did not
- *    succeed. `degraded` is present ONLY in this case, so its absence proves
- *    the mirror was actually read — the distinction `ci-status-banner.mjs`
- *    collapses (CLI-missing, bad JSON and no-remote all return `null` there,
- *    which is why the mirror gap went unseen for months).
+ * Return contract:
+ *  - `null` when no mirror remote resolves, when it resolves to the PRIMARY
+ *    remote (#1128), or when BOTH queries succeeded with zero open issues and
+ *    zero external PRs (measured and clean).
+ *  - `{ severity:'warn', message, repoSpec, count, issues, pulls, unanswered }`
+ *    when both queries succeeded and at least one issue or external PR is open.
+ *  - Partial failure (exactly one query failed): keeps the readable side's
+ *    array, omits the failed side's array (never looks empty), sets `degraded`,
+ *    `count`, and `unanswered` from the readable side, and names the unreadable
+ *    part in `message`.
+ *  - Both failed: `{ severity:'warn', message, repoSpec, degraded }`.
  *
  * Never throws.
  *
  * @param {{ repoRoot?: string, timeoutMs?: number, limit?: number }} [opts]
- * @param {{ execFile?: Function, resolveRepoSpec?: Function, gitRun?: Function }} [deps] DI for tests only.
- * @returns {Promise<null | { severity: 'warn', message: string, repoSpec: string, count?: number, issues?: Array<{number:number,title:string}>, degraded?: string }>}
+ * @param {{ execFile?: Function, resolveRepoSpec?: Function, gitRun?: Function, now?: () => number }} [deps] DI for tests only.
+ * @returns {Promise<null | { severity: 'warn', message: string, repoSpec: string, count?: number, issues?: Array<{number:number,title:string}>, pulls?: Array<{number:number,title:string}>, unanswered?: number, degraded?: string }>}
  */
 export async function checkMirrorIssues(opts = {}, deps = {}) {
   try {
     const { repoRoot, timeoutMs = DEFAULT_TIMEOUT_MS, limit = DEFAULT_LIMIT } = opts ?? {};
     if (!repoRoot || typeof repoRoot !== 'string') return null;
 
-    const { execFile = execFileAsync, resolveRepoSpec = _resolveRepoSpec, gitRun } = deps ?? {};
+    const { execFile = execFileAsync, resolveRepoSpec = _resolveRepoSpec, gitRun, now = Date.now } = deps ?? {};
 
-    // Step 1 — resolve the mirror spec from `git remote`. `undefined` here is
-    // the self-disabling path: no mirror, no spawn, no network cost.
+    // Step 1 — resolve mirror spec from `git remote`. Undefined = no mirror, no spawn.
     let repoSpec;
     try {
       repoSpec = resolveRepoSpec({ repoRoot, vcs: MIRROR_VCS });
@@ -272,55 +438,68 @@ export async function checkMirrorIssues(opts = {}, deps = {}) {
     }
     if (!repoSpec || typeof repoSpec !== 'string') return null;
 
-    // Step 1b — the primary tracker is never a mirror (#1128).
+    // Step 1b — primary tracker is never a mirror (#1128).
     if (await isPrimaryRemote(repoRoot, gitRun)) return null;
 
-    // Step 2 — query. Args array, never a shell string.
-    let stdout;
-    try {
-      const result = await execWithTimeout(
-        'gh',
-        [
-          'issue',
-          'list',
-          '-R',
-          repoSpec,
-          '--state',
-          'open',
-          '--limit',
-          String(limit),
-          '--json',
-          'number,title',
-        ],
-        { cwd: repoRoot, timeoutMs, execFile },
-      );
-      stdout = String(result?.stdout ?? '');
-    } catch (err) {
-      return degradedResult(repoSpec, classifyFailure(err));
+    // Step 2 — query issues and PRs concurrently.
+    const execOpts = { cwd: repoRoot, timeoutMs, execFile };
+    const [issuesRes, pullsRes] = await Promise.all([
+      queryGhList('issue', repoSpec, limit, ISSUE_JSON_FIELDS, execOpts),
+      queryGhList('pr', repoSpec, limit, PR_JSON_FIELDS, execOpts),
+    ]);
+
+    // Step 3 — both failed -> degradedResult.
+    if (!issuesRes.ok && !pullsRes.ok) {
+      return degradedResult(repoSpec, pickDegradedReason(issuesRes.reason, pullsRes.reason));
     }
 
-    // Step 3 — parse. A CLI that exited 0 with unusable output is degraded,
-    // NOT clean.
-    let issues;
-    try {
-      const parsed = JSON.parse(stdout);
-      if (!Array.isArray(parsed)) return degradedResult(repoSpec, 'parse-error');
-      issues = parsed
-        .filter((entry) => entry && typeof entry === 'object' && Number.isFinite(Number(entry.number)))
-        .map((entry) => ({ number: Number(entry.number), title: String(entry.title ?? '') }));
-    } catch {
-      return degradedResult(repoSpec, 'parse-error');
+    const owner = extractOwner(repoSpec);
+    const nowMs = now();
+
+    const issuesItems = issuesRes.ok
+      ? parseItems(issuesRes.raw, { owner, nowMs, excludeOwnAndBots: false, includeReviews: false })
+      : null;
+    const pullsItems = pullsRes.ok
+      ? parseItems(pullsRes.raw, { owner, nowMs, excludeOwnAndBots: true, includeReviews: true })
+      : null;
+
+    const issuesTruncated = issuesRes.ok && issuesRes.raw.length >= limit;
+    const pullsTruncated = pullsRes.ok && pullsRes.raw.length >= limit;
+
+    // Step 4 — both read to the end and nothing open -> measured and clean.
+    if (issuesItems?.length === 0 && pullsItems?.length === 0 && !pullsTruncated) {
+      return null;
     }
 
-    // Step 4 — measured and clean.
-    if (issues.length === 0) return null;
+    const toPublic = (item) => ({ number: item.number, title: item.title });
+    const issues = issuesItems ? issuesItems.map(toPublic) : undefined;
+    const pulls = pullsItems ? pullsItems.map(toPublic) : undefined;
+    const count = (issues?.length ?? 0) + (pulls?.length ?? 0);
+    const unanswered =
+      (issuesItems ? issuesItems.filter((i) => !i.answered).length : 0) +
+      (pullsItems ? pullsItems.filter((i) => !i.answered).length : 0);
+    const degraded = !issuesRes.ok
+      ? issuesRes.reason
+      : !pullsRes.ok
+        ? pullsRes.reason
+        : undefined;
 
     return {
       severity: 'warn',
-      message: formatMessage(repoSpec, issues),
-      count: issues.length,
+      message: formatMessage(repoSpec, {
+        issues: issuesItems ?? [],
+        issuesTruncated,
+        issuesFailed: issuesRes.ok ? null : issuesRes.reason,
+        pulls: pullsItems ?? [],
+        pullsTruncated,
+        pullsFailed: pullsRes.ok ? null : pullsRes.reason,
+      }),
       repoSpec,
-      issues,
+      count,
+      ...(issues !== undefined ? { issues } : {}),
+      ...(pulls !== undefined ? { pulls } : {}),
+      unanswered,
+      ...(degraded !== undefined ? { degraded } : {}),
     };
   } catch {
     // Defensive catch-all: a banner must never break session-start.

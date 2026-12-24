@@ -59,15 +59,17 @@ destroy what you didn't create"). Concretely, by policy rule id in
 | Deleting untracked (and with `-x`, ignored) files | `git-clean-force`, `git-clean-force-d` | block |
 | Recursive force-removal outside the safe paths (`.orchestrator/tmp`, `node_modules`, `/tmp`, `$TMPDIR`) | `rm-rf-destructive` | block |
 | Rewriting shared remote history | `git-push-force`, `git-push-force-short` (block), `git-push-force-with-lease` (warn) | block / warn |
-| Hiding another session's changes in the shared stash | `git-stash-any` | warn, only when the stash is non-empty (`hooks/pre-bash-destructive-guard.mjs`) |
+| Hiding another session's changes in the shared stash | `git-stash-whole-tree` (block, #2414), `git-stash-any` (warn) | block without a path over uncommitted changes or when unmeasurable; warn otherwise, only when the stash is non-empty and not on `list`/`show`/`pop`/`apply`/`branch` (`hooks/pre-bash-destructive-guard.mjs`) |
+| Staging another session's changes with your own | `git-add-all` (#2414) | warn |
 | Truncating protected artefacts and the harness memory | `redirect-truncate-protected`, `redirect-harness-memory` | block |
 | Deleting or renaming the append-only ledger under `.orchestrator/` | `ledger-delete-protected` | block |
 | Removing a worktree that holds valuable ignored files, or any forced removal | `worktree-remove-unsafe` | block |
 | Committing or pushing from a worktree whose git hooks are missing (the gitleaks / owner-leakage chain silently does not run) | `git-hooks-missing-in-worktree` | block |
+| Committing or pushing past the git hooks (`--no-verify`, `commit -n`, a `-c core.hooksPath=…` without a directory) | `git-no-verify` (#2414) | block |
 | Irreversible DDL issued through a shell (`psql -c`) | `sql-drop-table-upper`, `sql-drop-table-lower` | block |
 
 The subagent ban on `git stash` (PSA-007) is a rule, not a mechanism of this
-guard: the guard warns on a non-empty stash for every caller. The DDL rules are
+guard: the guard judges a stash the same way for every caller. The DDL rules are
 a legacy baseline outside the working-copy class; they stay, and only their
 literal shell form is in goal.
 
@@ -123,6 +125,8 @@ not a bypass; it is judged under HR-101 and fixed when it fires measurably.
 - **Rejected:** doing nothing (Option 3 — `restore` stays an open spelling of the blocked discard), and a hard block on foreign refs (about 6 denials per day from the 175 replay hits, beyond the HR-101 ceiling).
 
 The rule stays untyped, so wave manifests keep `git checkout --` as a command pattern (#1509, PSA-007).
+
+**Without `--` (#2414).** The hook reads `git checkout [<ref>] <path…>` like the `--` form: the first word is a ref when `git rev-parse` resolves it, as in git. Without a ref the word may also be a branch git creates from a remote, so only a measured uncommitted change denies; clean or unmeasurable passes silently. Named ceiling: an unknown directory (`bash -c`, `cd "$X"`) or a word from a variable is not judged. Revisit trigger: a measured discard through either.
 
 Since #1917 point 2 the command blocker reads `git restore` path resets for wave manifests too: its pure argv reader `readPathReset` (`scripts/lib/command-blocker.mjs`) makes the `git checkout --` pattern also match a `git restore` that resets the worktree without a source ref (`git restore a.txt`, `-- .`, `--worktree`, `--staged --worktree`, a merge side such as `--ours`). An index-only `--staged` does not match (git 2.56.0, 2026-11-02: it leaves the worktree file alone). Ref-sourced forms (`--source`/`-s`) stay unjudged, the same as `git checkout <ref> -- <path>` (#1831). The measurement (`git status`, ref and conflict checks, time budget) stays in the hook. The hook now reads with `readPathReset` itself. Its `worktree` field does not decide the measured verdict, so an index-only `--staged` reset is still measured (a named ceiling; revisit on a replay of `git restore --staged` denied on a dirty worktree path). The field only tells whether a readable restore on the line is one the manifest rule matches (no source ref, touches the worktree): only such a restore lifts the "form not readable" deny that a wrapper restore (`xargs git restore`, `git bisect run git restore a`) gets like its checkout twin. A merge-side reset (`--ours`, `--theirs`, `-m`, `--conflict=`) warns only when every file it would overwrite, i.e. every worktree-dirty file under its pathspecs, is unmerged (`git ls-files -u`); one dirty, non-conflicted file under the same pathspec, which git 2.56.0 overwrote on 2026-11-03, makes it measured and denied.
 

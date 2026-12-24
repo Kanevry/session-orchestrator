@@ -40,6 +40,8 @@ The four memory types are `user`, `feedback`, `project`, `reference` (see global
 
 ## Argument Handling (Phase 0)
 
+**Exclusivity (#2340), first step:** run `node "${CLAUDE_PLUGIN_ROOT}/scripts/session-mode-gate.mjs" --mode memory-cleanup --repo-root <project root>`, and the same command with `--release` on every way out: success, error, early stop or abort. Inside a housekeeping session it uses that session's claim, which `--release` leaves. On `EXCLUSIVE_BLOCKED`, stop before reading or writing memory and report the blocking session; never force past it. `indeterminate` or a non-zero exit → one WARN line, continue.
+
 This skill accepts two optional flags. Default (no flag) runs the interactive 4-phase consolidation defined below.
 
 | Flag | Behavior |

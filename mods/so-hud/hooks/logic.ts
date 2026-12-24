@@ -1,4 +1,5 @@
 import type { SoBeacon, SoProfile, SoSnapshot } from '../types/index'
+import type { Lang } from './rules'
 
 export function ownerQuestion(answer: string): boolean {
   let fence: string | null = null
@@ -14,9 +15,11 @@ export function ownerQuestion(answer: string): boolean {
   return plain.endsWith('?') || /weiter mit|soll ich|welche option|freigabe für/i.test(plain.slice(-400))
 }
 export const tables = {
-  de: { red: 'rot', error: 'Fehler', off: 'aus', partial: 'teilweise gemessen', setup: 'nicht eingerichtet', norun: 'noch kein Lauf', measurement: 'Messung fehlgeschlagen', mirror: 'Vault-Spiegel fehlgeschlagen', peer: 'Peer im selben Working Copy', scope: 'Peer ohne bekannten Scope im selben Working Copy', context: 'Kontext', cold: 'Cache kalt' },
-  en: { red: 'red', error: 'error', off: 'off', partial: 'partially measured', setup: 'not configured', norun: 'no run yet', measurement: 'Measurement failed', mirror: 'Vault mirror failed', peer: 'Peer in the same working copy', scope: 'Peer with unknown scope in the same working copy', context: 'Context', cold: 'Cache cold' },
+  de: { red: 'rot', error: 'Fehler', off: 'aus', partial: 'teilweise gemessen', setup: 'nicht eingerichtet', norun: 'noch kein Lauf', measurement: 'Messung fehlgeschlagen', mirror: 'Vault-Spiegel fehlgeschlagen', peer: 'Peer im selben Working Copy', scope: 'Peer ohne bekannten Scope im selben Working Copy', waveless: 'Peer ohne gemessene Welle im selben Working Copy (Schreibzugriff unbekannt)', gate: 'Gate rot', context: 'Kontext', cold: 'Cache kalt' },
+  en: { red: 'red', error: 'error', off: 'off', partial: 'partially measured', setup: 'not configured', norun: 'no run yet', measurement: 'Measurement failed', mirror: 'Vault mirror failed', peer: 'Peer in the same working copy', scope: 'Peer with unknown scope in the same working copy', waveless: 'Peer with no measured wave in the same working copy (write access unknown)', gate: 'Gate red', context: 'Context', cold: 'Cache cold' },
 } as const
+/** The `language` setting (GH#102). Only the exact value `en` is English; anything else keeps the default `de`. */
+export const languageOf = (value: unknown): Lang => value === 'en' ? 'en' : 'de'
 /** Bound each displayed field; replace terminal controls and line separators. */
 export function displayText(value: unknown, limit = 120): string {
   const plain = String(value ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
@@ -31,7 +34,7 @@ export function time(at: string | null): string {
   const d = new Date(at)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
-export function statusText(s: SoSnapshot | null, profile: SoProfile, language: keyof typeof tables = 'de', problems: readonly string[] = []): string {
+export function statusText(s: SoSnapshot | null, profile: SoProfile, language: Lang = 'de', problems: readonly string[] = []): string {
   const t = tables[language]
   if (!s) {
     const failed = measurementFailure(problems)
@@ -65,14 +68,19 @@ function agentsText(agents: SoSnapshot['agents'] | undefined): string | null {
   const stale = typeof decayed === 'number' && Number.isSafeInteger(decayed) && decayed > 0 ? ` (+${decayed} ?)` : ''
   return `${typeof running === 'number' && Number.isSafeInteger(running) && running >= 0 ? running : '?'} Agents${stale}`
 }
-export function findings(s: SoSnapshot | null, context: { percent?: number; tokens?: number }, lastRequest: string | null, now: number, problems: readonly string[] = []): string[] {
+export function findings(s: SoSnapshot | null, context: { percent?: number; tokens?: number }, lastRequest: string | null, now: number, problems: readonly string[] = [], language: Lang = 'de'): string[] {
+  const t = tables[language]
   const failed = measurementFailure(problems)
-  const out: string[] = failed.length ? [`${tables.de.measurement}: ${failed.join(', ')}`] : []
-  if (s?.gate.last?.passed === false) out.push(`Gate rot: ${s.gate.last.variant ?? '?'} ${s.gate.last.check_failed === true ? 'check_failed' : s.gate.last.exit_code ?? '?'}`)
-  if (s?.peers.some(p => p.gleiches_working_copy)) out.push(s.peers.some(p => p.gleiches_working_copy && p.scope_paths === null) ? tables.de.scope : tables.de.peer)
-  if (s?.vault.enabled && s.vault.last_run && (s.vault.last_run.aborted || (s.vault.last_run.failed ?? 0) > 0)) out.push(`${tables.de.mirror}: ${s.vault.last_run.aborted ?? s.vault.last_run.failed}`)
-  if ((context.percent ?? -1) >= 80) out.push(`Kontext ${context.percent} %`)
-  if (lastRequest && now - Date.parse(lastRequest) >= 3_600_000 && (context.tokens ?? 0) >= 100_000) out.push(tables.de.cold)
+  const out: string[] = failed.length ? [`${t.measurement}: ${failed.join(', ')}`] : []
+  if (s?.gate.last?.passed === false) out.push(`${t.gate}: ${s.gate.last.variant ?? '?'} ${s.gate.last.check_failed === true ? 'check_failed' : s.gate.last.exit_code ?? '?'}`)
+  // GH#103: a peer without a scope is a writer without one only if it has a wave. No measured wave does not prove that
+  // it only reads (a session can edit outside waves), so that case says "unknown".
+  const peers = s?.peers.filter(p => p.gleiches_working_copy) ?? []
+  const unscoped = peers.filter(p => p.scope_paths === null)
+  if (peers.length) out.push(!unscoped.length ? t.peer : unscoped.some(p => p.current_wave !== null) ? t.scope : t.waveless)
+  if (s?.vault.enabled && s.vault.last_run && (s.vault.last_run.aborted || (s.vault.last_run.failed ?? 0) > 0)) out.push(`${t.mirror}: ${s.vault.last_run.aborted ?? s.vault.last_run.failed}`)
+  if ((context.percent ?? -1) >= 80) out.push(`${t.context} ${context.percent} %`)
+  if (lastRequest && now - Date.parse(lastRequest) >= 3_600_000 && (context.tokens ?? 0) >= 100_000) out.push(t.cold)
   return out.map(value => displayText(value))
 }
 export const validId = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(v)
@@ -201,23 +209,40 @@ export function configHooksFire(output: string, names: ReadonlySet<string> | nul
 
 // ---- Profile band and /profile (#1552). SSOT of the effects: docs/mods.md § Profiles. ----
 export const PROFILES: readonly SoProfile[] = ['locker', 'ausgewogen', 'streng']
-const PROFILE_EFFECT: Record<SoProfile, string> = {
-  locker: 'Regel-Fallen und Kollisionen nur Warnung.',
-  ausgewogen: 'Regel-Fallen abgelehnt, Kollision fragt.',
-  streng: 'Regel-Fallen und Kollisionen abgelehnt.',
+const PROFILE_TEXTS: Record<Lang, { effect: Record<SoProfile, string>; always: string; head: string; unchosen: string; change: string }> = {
+  de: {
+    effect: {
+      locker: 'Regel-Fallen und Kollisionen nur Warnung.',
+      ausgewogen: 'Regel-Fallen abgelehnt, Kollision fragt.',
+      streng: 'Regel-Fallen und Kollisionen abgelehnt.',
+    },
+    always: 'Auf jedem Profil: Secrets ausgeben wird abgelehnt, Außenwirkung wird zweimal bestätigt (interaktiv).',
+    head: 'Profil', unchosen: ' (Vorgabe, noch nicht gewählt)',
+    change: `Wechseln: im Band über dem Prompt (${PROFILES.join(', ')}) oder in /config, Eintrag strictness von so-hud.`,
+  },
+  en: {
+    effect: {
+      locker: 'Rule traps and collisions only warn.',
+      ausgewogen: 'Rule traps are refused, a collision asks.',
+      streng: 'Rule traps and collisions are refused.',
+    },
+    always: 'On every profile: printing secrets is refused, outward actions are confirmed twice (interactive).',
+    head: 'Profile', unchosen: ' (default, not chosen yet)',
+    change: `Change it in the band above the prompt (${PROFILES.join(', ')}) or in /config, entry strictness of so-hud.`,
+  },
 }
-const PROFILE_ALWAYS = 'Auf jedem Profil: Secrets ausgeben wird abgelehnt, Außenwirkung wird zweimal bestätigt (interaktiv).'
 /** Any value outside the three profiles falls back to the default `ausgewogen`, as the engine does for a stored value outside `options`. */
 export function profileOf(value: unknown): SoProfile {
   return value === 'locker' || value === 'streng' ? value : 'ausgewogen'
 }
 /** The band's lines: the profile (marked when it is only the default), what it loosens or locks, what holds on every profile. */
-export function profileLines(profile: SoProfile, chosen: boolean): string[] {
-  return [`Profil: ${profile}${chosen ? '' : ' (Vorgabe, noch nicht gewählt)'}`, PROFILE_EFFECT[profile], PROFILE_ALWAYS]
+export function profileLines(profile: SoProfile, chosen: boolean, language: Lang = 'de'): string[] {
+  const t = PROFILE_TEXTS[language]
+  return [`${t.head}: ${profile}${chosen ? '' : t.unchosen}`, t.effect[profile], t.always]
 }
 /** /profile's output: readable alone in `claude -p "/profile"`, where no band is drawn. */
-export function profileText(profile: SoProfile, chosen: boolean): string {
-  return [...profileLines(profile, chosen), `Wechseln: im Band über dem Prompt (${PROFILES.join(', ')}) oder in /config, Eintrag strictness von so-hud.`].join('\n')
+export function profileText(profile: SoProfile, chosen: boolean, language: Lang = 'de'): string {
+  return [...profileLines(profile, chosen, language), PROFILE_TEXTS[language].change].join('\n')
 }
 /** Whether settings hold an explicit strictness for this plugin under `pluginConfigs[<plugin>[@<marketplace>]].options`. */
 export function holdsProfile(settings: unknown, plugin: string): boolean {
@@ -225,4 +250,78 @@ export function holdsProfile(settings: unknown, plugin: string): boolean {
   if (!configs || typeof configs !== 'object') return false
   return Object.entries(configs).some(([key, entry]) => key.split('@')[0] === plugin
     && (PROFILES as readonly unknown[]).includes((entry as { options?: { strictness?: unknown } } | null)?.options?.strictness))
+}
+
+// ---- Texts of the gates, dialogs and toasts (GH#102) ----
+type GateTexts = {
+  stepOne: readonly [string, string]; stepTwo: readonly [string, string]
+  command: string; folder: string; unresolved: string; unmeasured: string; outgoing: (to: string, count: number) => string
+  approve: (labels: string) => string; approveOnce: (labels: string) => string; headerOutward: string; headerConfirm: string; headerCollision: string
+  writeAnyway: (file: string) => string; refused: (labels: string) => string; notAsked: string; moved: string; expired: string
+  headless: (labels: string) => string; again: string; noOneToAsk: (who: string) => string; collisionNotAsked: string
+  suggest: (command: string) => string; aborted: string; withheld: string; unchecked: string; failed: string
+  receiptFailed: string; redacted: (kinds: string) => string; errorRedacted: string; secretNote: (kinds: string) => string
+  commandDescription: string; commandFailed: string; close: string; noRow: string; notSaved: (why: string) => string; writeFailed: string; saved: (profile: SoProfile) => string
+}
+export const gateTexts: Record<Lang, GateTexts> = {
+  de: {
+    stepOne: ['Weiter zur Bestätigung', 'Ablehnen'], stepTwo: ['Jetzt genau einmal ausführen', 'Ablehnen'],
+    command: 'Befehl', folder: 'Ordner', unresolved: 'nicht auflösbar', unmeasured: 'Ausgehende Commits: nicht messbar',
+    outgoing: (to, count) => `Ausgehende Commits nach ${to}: ${count === 0 ? 'keine' : count}`,
+    approve: labels => `${labels} freigeben?`, approveOnce: labels => `${labels} jetzt genau einmal ausführen?`,
+    headerOutward: 'Außenwirkung', headerConfirm: 'Bestätigen', headerCollision: 'Kollision',
+    writeAnyway: file => `Trotzdem in ${file} schreiben?`,
+    refused: labels => `[so-hud] Der Owner hat ${labels} abgelehnt; nichts ausgeführt. Denselben Aufruf nicht erneut versuchen.`,
+    notAsked: '[so-hud] Die Rückfrage an den Owner ließ sich nicht stellen; nichts ausgeführt. Der Owner hat nicht entschieden; erneut versuchen, sobald gefragt werden kann.',
+    moved: '[so-hud] Stand hat sich geändert; neu bestätigen. Nichts ausgeführt.',
+    expired: '[so-hud] Bestätigung verfallen; nichts ausgeführt.',
+    headless: labels => `[so-hud] ${labels} abgelehnt: kein Owner erreichbar (Lauf ohne Oberfläche, outwardHeadless: deny); nichts ausgeführt. Freigeben: denselben Schritt in einer Sitzung mit Oberfläche ausführen, oder in /config den Eintrag outwardHeadless von so-hud auf allow stellen.`,
+    again: '[so-hud] Dieser Aufruf wurde bereits weitergereicht und läuft nicht erneut.',
+    noOneToAsk: who => `[so-hud] Kollision mit ${who} und niemand zum Fragen da (kopfloser Lauf); nichts geschrieben.`,
+    collisionNotAsked: '[so-hud] Die Rückfrage an den Owner ließ sich nicht stellen; nichts geschrieben. Der Owner hat nicht entschieden.',
+    suggest: command => `Nichts geschrieben. Vorschlag: ${command} — dort weiterarbeiten.`,
+    aborted: '[so-hud] Abgebrochen; nichts geschrieben. Nicht erneut versuchen, ohne den Owner zu fragen.',
+    withheld: '[so-hud] Ausgabe zurückgehalten (Fehler im Schutz-Hook).',
+    unchecked: '[so-hud] Schutz-Hook fehlgeschlagen; der Aufruf läuft ungeprüft (Profil locker).',
+    failed: '[so-hud] Schutz-Hook fehlgeschlagen; der Aufruf läuft nicht.',
+    receiptFailed: '[so-hud] Aktionsbeleg ließ sich nicht schreiben.',
+    redacted: kinds => `[so-hud] Secret in der Ausgabe geschwärzt (${kinds}); rotieren.`,
+    errorRedacted: '[so-hud] Fehlerausgabe enthielt ein Secret und ist geschwärzt:',
+    secretNote: kinds => `[so-hud] Die Ausgabe enthielt ein Secret (${kinds}) und ist geschwärzt. Den Wert nicht erneut ausgeben; den Owner auf Rotation hinweisen.`,
+    commandDescription: 'so-hud: Profil zeigen und wechseln (locker, ausgewogen, streng)',
+    commandFailed: '[so-hud] /profile ließ sich nicht anlegen; Profil in /config wechseln.',
+    close: 'Schließen', noRow: '[so-hud] Profil nicht gespeichert: /config hat keinen Eintrag strictness von so-hud.',
+    notSaved: why => `[so-hud] Profil nicht gespeichert: ${why}`, writeFailed: '[so-hud] Profil nicht gespeichert (Fehler beim Schreiben).',
+    saved: profile => `[so-hud] Profil ${profile} gespeichert (/config).`,
+  },
+  en: {
+    stepOne: ['Continue to confirmation', 'Refuse'], stepTwo: ['Run exactly once now', 'Refuse'],
+    command: 'Command', folder: 'Folder', unresolved: 'cannot be resolved', unmeasured: 'Outgoing commits: cannot be measured',
+    outgoing: (to, count) => `Outgoing commits to ${to}: ${count === 0 ? 'none' : count}`,
+    approve: labels => `Approve ${labels}?`, approveOnce: labels => `Run ${labels} exactly once now?`,
+    headerOutward: 'Outward', headerConfirm: 'Confirm', headerCollision: 'Collision',
+    writeAnyway: file => `Write to ${file} anyway?`,
+    refused: labels => `[so-hud] The owner refused ${labels}; nothing ran. Do not try the same call again.`,
+    notAsked: '[so-hud] The question to the owner could not be asked; nothing ran. The owner has not decided; try again once a question can be shown.',
+    moved: '[so-hud] The facts changed; confirm again. Nothing ran.',
+    expired: '[so-hud] The confirmation expired; nothing ran.',
+    headless: labels => `[so-hud] ${labels} refused: no owner can be reached (run without a surface, outwardHeadless: deny); nothing ran. To allow it, run the same step in a session with a surface, or set the outwardHeadless entry of so-hud to allow in /config.`,
+    again: '[so-hud] This call was already passed on and does not run again.',
+    noOneToAsk: who => `[so-hud] Collision with ${who} and nobody to ask (headless run); nothing was written.`,
+    collisionNotAsked: '[so-hud] The question to the owner could not be asked; nothing was written. The owner has not decided.',
+    suggest: command => `Nothing was written. Suggestion: ${command} — and keep working there.`,
+    aborted: '[so-hud] Aborted; nothing was written. Do not try again without asking the owner.',
+    withheld: '[so-hud] Output withheld (the protection hook failed).',
+    unchecked: '[so-hud] The protection hook failed; the call runs unchecked (profile locker).',
+    failed: '[so-hud] The protection hook failed; the call does not run.',
+    receiptFailed: '[so-hud] The action receipt could not be written.',
+    redacted: kinds => `[so-hud] Secret redacted in the output (${kinds}); rotate it.`,
+    errorRedacted: '[so-hud] The error output held a secret and is redacted:',
+    secretNote: kinds => `[so-hud] The output held a secret (${kinds}) and is redacted. Do not print the value again; tell the owner to rotate it.`,
+    commandDescription: 'so-hud: show and change the profile (locker, ausgewogen, streng)',
+    commandFailed: '[so-hud] /profile could not be created; change the profile in /config.',
+    close: 'Close', noRow: '[so-hud] Profile not saved: /config has no strictness entry of so-hud.',
+    notSaved: why => `[so-hud] Profile not saved: ${why}`, writeFailed: '[so-hud] Profile not saved (write failed).',
+    saved: profile => `[so-hud] Profile ${profile} saved (/config).`,
+  },
 }

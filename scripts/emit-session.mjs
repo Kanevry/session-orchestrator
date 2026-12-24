@@ -24,11 +24,11 @@
  *   2 — I/O / parse error (non-JSON input, unwritable path)
  *
  * On success the script echoes a single JSON line to stdout:
- *   {"action":"appended","path":"<file>","session_id":"<id>","schema_version":2}
+ *   {"action":"appended","path":"<file>","session_id":"<id>","schema_version":2,"costs":"<report line>"}
  */
 
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { resolveClaudeConfigDir } from './lib/claude-config-dir.mjs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { explainEventsLedgerRoot, resolveEventsLedgerRoot } from './lib/platform.mjs';
 import { appendJsonl } from './lib/common.mjs';
@@ -47,7 +47,7 @@ import { measureDelegatedBreadth } from './lib/session-breadth.mjs';
 import { measurePeakContext } from './lib/context-threshold.mjs';
 import { isNativeUuid } from './lib/fleet-protocol.mjs';
 import { encodeProjectDir } from './lib/skill-evidence-window.mjs';
-import { rollupSessionTokens } from './lib/session-token-rollup.mjs';
+import { coordinatorCost, describeSessionCost, rollupSessionTokens } from './lib/session-token-rollup.mjs';
 import { COST_BASIS, PRICING_TABLE_DATE } from './lib/telemetry/pricing.mjs';
 import { serializeSessionLineChecked } from './lib/session-schema/serializer.mjs';
 import { OUTCOME_OBSERVED_VALUES, OUTCOME_SOURCES } from './lib/session-schema/constants.mjs';
@@ -78,7 +78,7 @@ function siblingEventsFile(sessionsFile) {
 
 // The coordinator may close in a different worktree from the one where it started.
 function findCoordinatorTranscript(sessionId) {
-  const projects = join(homedir(), '.claude', 'projects');
+  const projects = join(resolveClaudeConfigDir().dir, 'projects');
   const name = sessionId + '.jsonl';
   const preferred = new Set([process.cwd(), process.env.CLAUDE_PROJECT_DIR].filter(Boolean).map(encodeProjectDir));
   for (const dir of preferred) {
@@ -135,6 +135,7 @@ const ROLLUP_KEYS = Object.freeze([
   'total_token_cache_read',
   'total_token_cache_creation',
   'total_cost_usd',
+  'overhead_cost_usd',
   'subagents_with_tokens',
   'matched_records',
   'cost_records_priced',
@@ -888,6 +889,12 @@ async function main() {
     ])]
     : [join(dirname(args.file), 'subagents.jsonl')];
 
+  const transcript = isNativeUuid(ownUuid) ? findCoordinatorTranscript(ownUuid) : null;
+  const close = {
+    file: args.file, sessionId: repaired.session_id,
+    startedAt: repaired.started_at, completedAt: repaired.completed_at,
+  };
+
   if (!hasOwn('breadth')) {
     const subagents = measureDelegatedBreadth({
       platform: repaired.platform,
@@ -897,7 +904,6 @@ async function main() {
       startedAt: repaired.started_at,
       completedAt: repaired.completed_at,
     });
-    const transcript = isNativeUuid(ownUuid) ? findCoordinatorTranscript(ownUuid) : null;
     let peakContextK = null;
     if (transcript) {
       const scan = measurePeakContext(transcript);
@@ -908,6 +914,21 @@ async function main() {
       if (scan.reason) process.stderr.write(`emit-session: WARN coordinator peak context: ${scan.reason}\n`);
     }
     repaired = { ...repaired, breadth: { ...subagents, coordinator_peak_context_k: peakContextK } };
+  }
+
+  // The main session's own cost (#2436), beside `total_cost_usd` (subagents only)
+  // and never inside it. An explicit null says it was tried and why it failed.
+  if (isNativeUuid(ownUuid) && !hasOwn('coordinator_cost_usd')) {
+    const { cost, reason } = coordinatorCost({ transcriptPath: transcript, parentSessionId: ownUuid, close });
+    repaired = { ...repaired, coordinator_cost_usd: cost };
+    if (cost === null) {
+      repaired.coordinator_cost_reason = reason;
+      process.stderr.write(`emit-session: WARN main session cost unknown: ${reason}\n`);
+    } else {
+      // A subagent cost the caller brought along must not get our label.
+      if (!hasOwn('cost_basis') && !hasOwn('total_cost_usd')) repaired.cost_basis = COST_BASIS;
+      if (!hasOwn('pricing_table_date') && !hasOwn('total_cost_usd')) repaired.pricing_table_date = PRICING_TABLE_DATE;
+    }
   }
 
   // Token rollup (#1436) — mechanical, replacing the session-metrics-write.md
@@ -927,11 +948,7 @@ async function main() {
     try {
       for (const subagentsPath of subagentPaths) {
         rollup = rollupSessionTokens({
-          parentSessionId: ownUuid, subagentsPath,
-          close: {
-            file: args.file, sessionId: repaired.session_id,
-            startedAt: repaired.started_at, completedAt: repaired.completed_at,
-          },
+          parentSessionId: ownUuid, subagentsPath, close,
         });
         if (rollup.matched_records > 0) break;
       }
@@ -964,9 +981,11 @@ async function main() {
         delete merged.total_cost_usd;
         process.stderr.write('emit-session: WARN cost coverage differs from rollup; omitting calculated price\n');
       }
+      // The overhead is a share of the calculated price, not of an explicit one.
+      if (!('total_cost_usd' in merged)) delete merged.overhead_cost_usd;
       // #1470 Pkt 4/6 — label the merged cost fields. A dollar figure is the
       // API list-price equivalent, never a payment (`cost_basis`, only beside
-      // a written `total_cost_usd`). The coverage counters, too, depend on
+      // a written `total_cost_usd` or `coordinator_cost_usd`). The coverage counters, too, depend on
       // which models the table knows, so `pricing_table_date` names the table
       // that produced them — read from pricing.mjs, the same module the rollup
       // priced with, never a second copy of the date.
@@ -1079,6 +1098,7 @@ async function main() {
     path: args.file,
     session_id: validated.session_id,
     schema_version: validated.schema_version ?? CURRENT_SESSION_SCHEMA_VERSION,
+    costs: describeSessionCost(validated),
   };
   process.stdout.write(JSON.stringify(summary) + '\n');
 }

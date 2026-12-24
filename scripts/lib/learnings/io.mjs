@@ -28,6 +28,7 @@ import {
   validateLearning,
   normalizeLearning,
   SessionMaskError,
+  assertNoWithheldRows,
   CURRENT_SCHEMA_VERSION,
   deriveExpiresAt,
   ValidationError,
@@ -812,6 +813,7 @@ export async function rewriteLearnings(
   ) {
     throw new TypeError('rewriteLearnings: malformedLines must be an array of non-empty single-line strings');
   }
+  assertNoWithheldRows(entries);
   const validated = entries.map((e) =>
     validateLearning(
       {

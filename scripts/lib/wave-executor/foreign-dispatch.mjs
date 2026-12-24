@@ -45,6 +45,7 @@
  * returns the diff so a Claude reviewer can read it; it never merges anything.
  *
  * Trust boundary (#2549): agy runs under a macOS write profile. Reads remain open.
+ * On macOS the measurement after a codex run is under that profile too (#2550).
  *
  * ## Containment: the worktree is NOT a boundary
  *
@@ -236,10 +237,10 @@ export function agyPrintTimeoutSec(timeoutSec) {
 /**
  * Codex features a wave run does not need (#2558). Codex offers no allow list,
  * so this names what codex-cli 0.179.0 has on by default and a run can use to
- * reach beyond its worktree. `scripts/review-checks.mjs` keeps its own, longer
- * list for a reviewer without commands.
+ * reach beyond its worktree. `scripts/review-checks.mjs` switches these off too,
+ * and commands on top.
  */
-const CODEX_FEATURES_OFF = Object.freeze([
+export const CODEX_FEATURES_OFF = Object.freeze([
   'apps', 'plugins', 'remote_plugin', 'hooks', 'multi_agent', 'image_generation', 'computer_use',
   'browser_use', 'browser_use_external', 'browser_use_full_cdp_access', 'browser_annotation_api', 'in_app_browser',
   'skill_mcp_dependency_install',
@@ -721,7 +722,7 @@ const MEASUREMENT_TIMEOUT_MS = 60_000;
  * otherwise start with every variable the coordinator holds. HOME stays the
  * real one on purpose: git needs the operator's global ignore file and
  * settings to report the same changes, and reads are open under the profile
- * anyway. Not used for codex, which also runs on Windows.
+ * anyway. Not used for a codex run outside macOS, whose measurement has no profile.
  */
 const MEASUREMENT_ENV_ALLOWLIST = Object.freeze(['PATH', 'HOME', 'XDG_CONFIG_HOME', 'LANG', 'LC_ALL']);
 
@@ -775,10 +776,36 @@ function worktreeIdentity(wt) {
 function relinkWorktree(wt, gitDir, gitFile) {
   const link = path.join(wt, '.git');
   const fresh = `${wt}.git`;
-  fs.writeFileSync(fresh, gitFile, { flag: 'wx' });
-  fs.rmSync(link, { recursive: true, force: true });
-  fs.renameSync(fresh, link); // direct-rename:ok macOS-only swap of the .git file, not a data write
+  // A run may leave the folder with mode 0; without this the swap below fails and
+  // both the fresh file and a stale worktree entry stay behind (#2551). The caller
+  // has checked that this is still our own folder.
+  fs.chmodSync(wt, fs.statSync(wt).mode | 0o700);
   fs.writeFileSync(path.join(gitDir, 'gitdir'), `${link}\n`);
+  fs.writeFileSync(fresh, gitFile, { flag: 'wx' });
+  try {
+    fs.rmSync(link, { recursive: true, force: true });
+    fs.renameSync(fresh, link); // direct-rename:ok macOS-only swap of the .git file, not a data write
+  } finally {
+    fs.rmSync(fresh, { force: true });
+  }
+}
+
+/**
+ * Changed files whose section in `diff` shows a git-lfs pointer instead of the
+ * content (#2551), spelled as in `git diff --name-only`. The new object is not
+ * in the target repo after a run measured under the write profile, so applying
+ * such a section leaves the file without content. A deleted file is not listed:
+ * there is nothing to copy.
+ * @param {string} diff
+ * @returns {string[]}
+ */
+export function lfsPointerFiles(diff) {
+  return diff.split(/^(?=diff --git )/m).flatMap((section) => {
+    if (!/^\+oid sha256:[0-9a-f]{64}$/m.test(section) || !/^[ +]version https:\/\/git-lfs\.github\.com\/spec\/v1$/m.test(section)) return [];
+    // git quotes unusual names and ends a name with spaces in a tab.
+    const name = /^\+\+\+ ("?)(?:[a-z]\/)?(.*?)\t?$/m.exec(section);
+    return name ? [name[1] + name[2]] : [];
+  });
 }
 
 /** Remove a scratch folder. A subfolder with mode 0 makes rmSync throw, which must not cost the result. */
@@ -884,6 +911,9 @@ function hooksFingerprint(repoRoot, execFn) {
  *   read by the repo's own worktree scanners.
  * @param {object} [deps]
  * @param {{selfTest: Function, prefix: Function}} [deps.agySandbox] — sandbox test seam.
+ * @param {string} [deps.platform] — on `darwin` a codex run is measured under
+ *   the write profile; when that is missing or fails its self-test, the run is
+ *   refused with the same `agy-sandbox-*` reasons as agy (#2550).
  * @param {Function} [deps.spawnFn] — `child_process.spawn` seam.
  * @param {Function} [deps.now] — clock seam (ms).
  * @param {Function} [deps.execFn] — `child_process.execFileSync` seam (git).
@@ -901,6 +931,9 @@ function hooksFingerprint(repoRoot, execFn) {
  *   and fail with `report-wrote-files` if any files changed.
  *   `cleanupFailed` lists scratch folders that could not be removed; the field
  *   is absent when none is left. It does not affect `ok`.
+ *   `lfsFiles` lists changed files that `diff` shows only as a git-lfs pointer:
+ *   copy them out of the worktree like new files, do not apply their part of the
+ *   diff. Absent when there is none.
  */
 export async function dispatchForeign(
   {
@@ -918,6 +951,7 @@ export async function dispatchForeign(
   {
     spawnFn = nodeSpawn,
     agySandbox = { selfTest: agySandboxSelfTest, prefix: agySandboxPrefix },
+    platform = process.platform,
     now = Date.now,
     execFn = execFileSync,
     emitFn = emitEvent,
@@ -1056,6 +1090,12 @@ export async function dispatchForeign(
   const hooksBefore = hooksFingerprint(repoRoot, execFn);
 
   const sandbox = channel === 'agy' ? 'sandbox-exec' : null;
+  // codex confines itself, and a sandbox-exec around it would break that, so only
+  // the measurement after it gets the profile (#2550).
+  // CEILING (BV-004): on Linux and Windows a codex run is measured without a
+  // write profile, by the git switches alone. REVISIT TRIGGER: a write profile
+  // for Linux (bubblewrap), or a second channel that runs there.
+  const measureConfined = sandbox !== null || platform === 'darwin';
   const childEnv = buildForeignEnv(envSource, spec.envAllowlist);
   const home = childEnv.HOME ?? os.homedir();
   const sandboxApi = { selfTest: agySandboxSelfTest, prefix: agySandboxPrefix, resolve: resolveOnPath, ...agySandbox };
@@ -1099,6 +1139,12 @@ export async function dispatchForeign(
         return refuseEarly(probe.reason);
       }
       childEnv.TMPDIR = runTmp;
+    } else if (measureConfined) {
+      // Before the run: without a working profile its result could not be measured.
+      const dir = fs.mkdtempSync(path.join(parent, `${runId}.probe-`));
+      const probe = sandboxApi.selfTest({ runTmp: dir, home: dir, outsidePath: `${dir}.outside` });
+      if (!removeScratch(dir)) cleanupFailed.push(dir);
+      if (!probe.ok) return refuseEarly(probe.reason);
     }
 
     // Detached, never branch-oriented: createWorktree()/enterWorktree() both
@@ -1253,7 +1299,9 @@ export async function dispatchForeign(
   // state folder, stays writable to it, so a NEW file may still change after
   // the measurement; `.git` is replaced below.
   // REVISIT TRIGGER: a way to revoke a running process's sandbox write rights.
-  // codex has no path-bound profile here (#2550).
+  // A codex worktree is not moved: its own sandbox, not this profile, held the
+  // run. What a surviving process plants there can only start under the profile
+  // on macOS (#2550).
   let measurementFailed = false;
   let outDir = wt;
   if (sandbox && wtIdentityBefore !== null) {
@@ -1278,21 +1326,22 @@ export async function dispatchForeign(
   const gitBase = gitDir
     ? ['--git-dir', gitDir, '--work-tree', outDir, '-c', 'core.fsmonitor=false']
     : ['-C', outDir, '-c', 'core.fsmonitor=false'];
-  // Class fix (#2549, reviews 477951/477970, Lead b98): after an agy run the
-  // measurement itself runs under the same write profile. Whatever the run
+  // Class fix (#2549, reviews 477951/477970, Lead b98): after an agy run, and on
+  // macOS after a codex run (#2550), the measurement itself runs under the write
+  // profile. Whatever the run
   // planted in the tree (hook, filter, fsmonitor, submodule config) may still
   // start, but it can write only into a scratch folder, not even into the
   // worktree: WORKTREE is the scratch folder here. The
   // switches above stay as a second layer. git tolerates the refused index
-  // write (measured 2026-12-21). codex runs are not under this profile, so
-  // their measurement keeps only the switches (follow-up issue).
+  // write (measured 2026-12-21). Elsewhere a codex measurement keeps only the
+  // switches (see the ceiling at measureConfined).
   const canMeasure = !gitTampered && !measurementFailed;
   let measureTmp;
   let gitCall = ['git', ...gitBase];
   const measureOpts = {
     encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: MEASUREMENT_TIMEOUT_MS, killSignal: 'SIGKILL',
   };
-  if (sandbox && canMeasure) {
+  if (measureConfined && canMeasure) {
     measureTmp = fs.mkdtempSync(path.join(parent, `${runId}.measure-`));
     const wrap = sandboxApi.prefix({ worktree: measureTmp, runTmp: measureTmp, home: measureTmp });
     const gitBin = resolveOnPath('git', process.env.PATH) ?? 'git';
@@ -1301,7 +1350,8 @@ export async function dispatchForeign(
     // Committed LFS attributes do apply, and git-lfs stores what it cleans even
     // for untouched files (review 478135), so its store goes to the scratch folder.
     // CEILING (BV-004): any other filter that writes elsewhere ends the run as
-    // `measurement-failed`. REVISIT TRIGGER: a target repo that needs one.
+    // `measurement-failed`, and so does a git too old for `--attr-source`.
+    // REVISIT TRIGGER: a target repo or host that needs one of them.
     gitCall = [
       AGY_SANDBOX_EXEC, ...wrap, gitBin, ...gitBase,
       '-c', `lfs.storage=${path.join(measureTmp, 'lfs')}`, '--attr-source=HEAD',
@@ -1334,6 +1384,7 @@ export async function dispatchForeign(
   const toLines = (s) => s.split('\n').map((l) => l.trim()).filter(Boolean);
   const modifiedFiles = toLines(nameOnly);
   const newFiles = toLines(untracked);
+  const lfsFiles = lfsPointerFiles(diff);
   const changedFiles = [...new Set([...modifiedFiles, ...newFiles])].sort();
 
   let reason;
@@ -1422,6 +1473,8 @@ export async function dispatchForeign(
     changedFiles,
     modifiedFiles,
     newFiles,
+    // Changed files the diff shows only as a git-lfs pointer; absent when none.
+    ...(lfsFiles.length > 0 ? { lfsFiles } : {}),
     resultText,
     // agy only: the actions the CLI refused (e.g. `command`), else `[]`.
     // usage: the token counters agy and codex report, else `null`.

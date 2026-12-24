@@ -10,12 +10,12 @@
  */
 
 import path from 'node:path';
-import os from 'node:os';
+import { resolveClaudeConfigDir } from './claude-config-dir.mjs';
 
 /**
  * Resolve the project-specific memory directory used by the Claude Code harness.
  *
- * Mirrors the harness convention: `~/.claude/projects/<encoded-root>/memory/`
+ * Mirrors the harness convention: `<Claude config dir>/projects/<encoded-root>/memory/`
  * where `<encoded-root>` is the project root with BOTH `/` AND `.` replaced by
  * `-`. The dot replacement matters for users with a trailing-`.` in their home
  * dir (e.g. `/Users/<owner>.`) — without it the resolved path diverges from
@@ -36,5 +36,5 @@ export function resolveMemoryDir(repoRoot = process.cwd()) {
   const root =
     typeof repoRoot === 'string' && repoRoot.length > 0 ? repoRoot : process.cwd();
   const encoded = root.replaceAll('/', '-').replaceAll('.', '-');
-  return path.join(os.homedir(), '.claude', 'projects', encoded, 'memory');
+  return path.join(resolveClaudeConfigDir().dir, 'projects', encoded, 'memory');
 }

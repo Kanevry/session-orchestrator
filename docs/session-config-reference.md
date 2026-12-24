@@ -157,7 +157,7 @@ A mapping value has three forms, distinguished by the colon:
 | `<project-agent>` (no colon) | An agent file under `<state-dir>/agents/<name>.md` | Agent tool, unchanged |
 | `session-orchestrator:<plugin-agent>` | A plugin agent shipped by this repo | Agent tool, unchanged |
 | `cursor:<model>` | **Closed** (#2558). Still parses, so an existing config keeps loading | None: `dispatchForeign` refuses with `cursor-channel-closed`. Use a Claude agent, `codex:<model>` or `agy:<model>` |
-| `agy:<model>` | A **foreign model** over Google's official Antigravity CLI (`agy -p`, #2420); the model ID carries the tier, e.g. `gemini-4-neon-high` (`agy models`) | Coordinator-direct via `dispatchForeign({ channel: 'agy', … })` — **not** the Agent tool, never the local model gateway |
+| `agy:<model>` | A **foreign model** over Google's official Antigravity CLI (macOS only, agy 1.6.0 or later, #2420); the model ID carries the tier, e.g. `gemini-4-neon-high` (`agy models`) | Coordinator-direct via `dispatchForeign({ channel: 'agy', … })` — **not** the Agent tool, never the local model gateway |
 | `codex:<model>` | A **foreign model** over OpenAI's Codex CLI (`codex exec`, #2485), e.g. `gpt-6.3-astra`, on the login in the host's `CODEX_HOME` | Coordinator-direct via `dispatchForeign({ channel: 'codex', … })` — **not** the Agent tool |
 | `ssh:<alias>` | Claude on a declared offload host (#1160) | Coordinator-direct via `dispatchRemote()` |
 
@@ -166,7 +166,9 @@ agent-mapping: { impl: agy:gemini-4-neon-high, security: security-reviewer }
 agent-mapping: { impl: codex:gpt-6.3-astra, security: security-reviewer }
 ```
 
-**Install the plugin before the mapping.** A build without the `agy` or `codex` channel throws on such a value, so every config parse in that repo fails. Set an `agy:` or `codex:` mapping only on hosts that run a plugin version which knows the channel.
+**Install the plugin before the mapping.** A build without the `agy` or `codex` channel throws on such a value, so every config parse in that repo fails. Set an `agy:` or `codex:` mapping only on hosts that run a plugin version which knows the channel. The `agy` channel needs macOS and agy 1.6.0 or later. On other platforms quota routing leaves `docs` where it is and names the reason `agy-needs-macos`.
+
+On Windows, `codex` must be on `PATH` as a `.exe` or `.com` file: the launcher cannot run the `.cmd` shims that a global npm install creates.
 
 **`codex:` is a dispatch target, not the Codex platform.** It does not matter which harness runs the plugin. The plugin uses the login it finds and never picks, counts or switches accounts. It starts Codex with `--ignore-user-config`, so settings in `$CODEX_HOME/config.toml` (model provider, MCP servers) do not apply to the run; project and system configuration may. Reasoning effort is fixed at `medium` in argv. The run has commands and file edits in its worktree, but no web, connected apps, plugins, browser or subagents (#2558). The call restricts writes, not reads; `HOME` points to an empty directory for the run, so only `~`-relative reads are kept off the host home. Quota routing never selects `codex`; only an explicit mapping entry does. The plugin's guard hooks do not protect a `codex:` run. Argv, limits and what is not measured: `skills/wave-executor/references/wave-loop-dispatch.md` § Third branch.
 
@@ -331,6 +333,7 @@ issue-budget:
   max-per-session: 12          # integer >= 0; 0 blocks every non-exempt creation
   mode: strict                 # strict | warn | off
   overflow: collect-issue      # collect-issue | vault-note
+  rest-waves: 1                # 0 = no rest wave
 ```
 
 | Field | Type | Default | Description |
@@ -338,6 +341,7 @@ issue-budget:
 | `issue-budget.max-per-session` | integer or integer with overrides | `12` | Non-exempt issues one session may create before the cap bites. `0` is valid (blocks everything non-exempt). Malformed or negative values fall back to `12`. **Accepts the same session-type override syntax `agents-per-wave` uses**: `12 (feature: 6)` parses via `_coerceInteger` into `{default: 12, feature: 6}`. The override key set is OPEN — any session-type label the operator writes, because the vocabulary lives in session-start, not in this parser. |
 | `issue-budget.mode` | string | `strict` | `strict` blocks over-cap creations (exit 2 from the hook) and parks them as overflow; `warn` allows them with a stderr notice; `off` disables the gate entirely (no counter is written). |
 | `issue-budget.overflow` | string | `collect-issue` | Where session-end drains parked creations. `collect-issue` files exactly ONE `[Backlog-Sammel] <session-id>, N zurückgestellte Punkte` issue (`type::backlog`, `priority::low`) whose body is a checklist of the parked items; `vault-note` writes a single Markdown file under `vault/00-inbox/` instead. |
+| `issue-budget.rest-waves` | integer >= 0 | `1` | How many extra waves session-end Phase 1.85 may run to finish follow-ups before filing them (#2174). `0` switches it off; malformed values fall back to `1`. Independent of `mode`. No wave starts at a measured context at or above `context-threshold.prepare-k` (no limit with `context-threshold.enabled: false`); a task that failed twice is filed (RCR-008). |
 
 **Override resolution (#1163-adjacent, load-bearing split).** `_parseIssueBudget()` (`scripts/lib/config/issue-budget.mjs`) returns TWO keys: `"max-per-session"` (always a plain number — the resolved `.default`, so the three existing consumers that treat it as a number never see `[object Object]`) and `"max-per-session-raw"` (the full parsed value, number or override object). `loadIssueBudgetConfig()` (`scripts/lib/issue-budget.mjs`) resolves the effective cap for the CURRENT session by reading `session-type:` off the active STATE.md frontmatter (`readSessionTypeFromStateMd()`, never throws — a missing/unparseable STATE.md yields `null`, read as "use the default"; since #1636 a STATE.md that `resolveStateMdWriteTarget()` rejects as foreign counts as missing, so a peer's `session-type` never sets this session's cap) and calling `resolveMaxPerSession(cfg, sessionType)`, whose precedence is `raw[sessionType] ?? raw.default ?? cfg['max-per-session']`. The resolved session type is also returned as `"session-type-resolved"` (`null` when STATE.md carries none) so a caller can tell the resolution actually happened rather than fallen through.
 
@@ -391,9 +395,10 @@ slopcheck:
 | `max-turns` | integer or string | `auto` | Maximum agent turns before PARTIAL. Auto expands PER SESSION TYPE inside the resolved shape (`scripts/lib/session-shape.mjs` `MAX_TURNS_DEFAULT`, § Session Shapes above): housekeeping=8, feature=15, deep=25 (`maxTurnsDefault` in the shape JSON, applied to every wave). The `ultradeep` profile does **not** use one flat number — it sets `max-turns` PER WAVE: 40 for the Research+Code-Discovery wave, 25 for Impl-Core/Impl-Polish/Quality, 15 for Release/Finalization (the Synthesis-Gate wave is coordinator-direct and carries no `max-turns` at all). |
 
 **Guard coverage (moved from CLAUDE.md Critical Gotchas, 2026-09-25).** **Destructive-Command Guard is active in main + subagent waves on harnesses with a compatible command hook.** On Claude Code, and through the supported Cursor and Pi bridges, `hooks/pre-bash-destructive-guard.mjs` applies `.orchestrator/policy/blocked-commands.json`:
-**14 of its 18 rules are `severity: block`, the other 4 only warn** (measured 2026-11-02: `jq '[.rules[].severity]|group_by(.)|map({(.[0]):length})|add' .orchestrator/policy/blocked-commands.json`).
-The 17th is `git-hooks-missing-in-worktree` (#1732): `git commit`/`git push` in a linked worktree whose relative `core.hooksPath` (husky: `.husky/_`) is missing there while the main checkout has it — such a worktree runs no hook at all, silently. The fix, each step as its own command: install the dependencies from the lockfile (`npm ci` / `pnpm install --frozen-lockfile` — a bare `npx husky` without them would fetch husky from the public registry past SEC-020 and leave hooks that fail on missing tools), then `npx husky`. Not judged, and on purpose not named in the deny message: a directory the guard cannot read (variable, `cd -`, a `cd` inside a subshell or command substitution, `--git-dir`/`--work-tree`, `-c core.hooksPath=…`) and an explicit skip (`--no-verify`, `commit -n`/`-nm`, `HUSKY=0`). The 16th is `ledger-delete-protected` (#1401): `rm`/`mv`/`unlink` on `.orchestrator/metrics/**` — added after a wave agent deleted a rotated 53.896-line ledger archive that no rule covered, because `rm` existed only as the pattern `rm -rf` and the redirect denylist's `*.jsonl` did not match `events.jsonl.1`.
-Path resets are judged by measurement, not by word pattern (#1834): `git checkout [HEAD] -- <path>` and `git restore` without a foreign `--source` are checked with a read-only `git status` (uncommitted changes or unmeasurable → deny, clean → allow with notice), while ref-sourced forms only warn; see [ADR-0017](https://github.com/Kanevry/session-orchestrator/blob/main/docs/adr/0017-destructive-guard-scope.md) § Path reset.
+**16 of its 21 rules are `severity: block`, the other 5 only warn** (measured 2026-12-22: `jq '[.rules[].severity]|group_by(.)|map({(.[0]):length})|add' .orchestrator/policy/blocked-commands.json`).
+`git-hooks-missing-in-worktree` (#1732): `git commit`/`git push` in a linked worktree whose relative `core.hooksPath` (husky: `.husky/_`) is missing there while the main checkout has it — such a worktree runs no hook at all, silently. The fix, each step as its own command: install the dependencies from the lockfile (`npm ci` / `pnpm install --frozen-lockfile` — a bare `npx husky` without them would fetch husky from the public registry past SEC-020 and leave hooks that fail on missing tools), then `npx husky`. Not judged, and on purpose not named in the deny message: a directory the guard cannot read (variable, `cd -`, a `cd` inside a subshell or command substitution, `--git-dir`/`--work-tree`, `-c core.hooksPath=…`) and an explicit skip (`--no-verify`, `commit -n`/`-nm`, `HUSKY=0`); on `commit` and `push`, `git-no-verify` judges the skips that git itself offers. `ledger-delete-protected` (#1401): `rm`/`mv`/`unlink` on `.orchestrator/metrics/**` — added after a wave agent deleted a rotated 53.896-line ledger archive that no rule covered, because `rm` existed only as the pattern `rm -rf` and the redirect denylist's `*.jsonl` did not match `events.jsonl.1`.
+Three rules read each git call by its arguments (#2414). `git-stash-whole-tree` denies a `git stash [push|save]` that names no path (`.` and `:/` count as none) when `git status` shows uncommitted changes or cannot be read; it cannot tell whose changes they are, so your own count too. Name the files instead (`git stash push -- <path>`); under the `relaxed` profile it warns. `git-add-all` warns on `git add -A|--all|.|:/` and `git commit -a`. `git-no-verify` denies `git commit --no-verify|-n`, `git push --no-verify` and, on either, a `-c core.hooksPath=…` that is empty or names no existing directory (a value it cannot read only warns); `git push -n` is a dry run and passes. Under `relaxed` it warns. `git stash list|show|pop|apply|branch` pass without a notice.
+Path resets are judged by measurement, not by word pattern (#1834): `git checkout [HEAD] -- <path>` and `git restore` without a foreign `--source` are checked with a read-only `git status` (uncommitted changes or unmeasurable → deny, clean → allow with notice), while ref-sourced forms only warn. `git checkout <path>` without `--` may also name a branch, so there only a measured uncommitted change denies; see [ADR-0017](https://github.com/Kanevry/session-orchestrator/blob/main/docs/adr/0017-destructive-guard-scope.md) § Path reset.
 On Codex the guard is wired in `hooks/hooks-codex.json` too: Codex sends shell calls as `tool_name: "Bash"` (#1669) and honours the deny — measured 2026-10-20 on codex-cli 0.160.1, a `printf x > CLAUDE.md` was blocked and the file stayed unchanged (#1691). Rule source of truth: [`.claude/rules/parallel-sessions.md`](https://github.com/Kanevry/session-orchestrator/blob/main/.claude/rules/parallel-sessions.md) (PSA-003). The guard reads the text of the call; it is an accident guard for a cooperating agent, not a containment boundary ([SECURITY.md](../SECURITY.md) § What the guards are, and are not). `allow-destructive-ops: true` in Session Config no longer relaxes it (#2089); relax it with the hook profile ([below](#hook-runtime-profile-control-211)).
 
 ### enforcement-gates: the five gate keys (#800/#915)
@@ -2192,7 +2197,7 @@ unaffected and takes no Session Config block.
 ## Review-Checks
 
 After the final commit, `/close` runs the following commands from the repository root.
-It skips the first command when there are no checker files. Both accept `--repo <path>`
+Without checker files it skips both and reports `not configured`. Both accept `--repo <path>`
 (default current directory), `--base <ref>` (default `refs/remotes/origin/main`), `--json` and `--help`.
 
 ```sh
@@ -2223,15 +2228,17 @@ one path matches its include list and escapes its exclude list. Checks run seque
 Both channels treat the diff as untrusted data.
 
 `channel: codex` gives Codex the task and the diff as text, in an empty folder and without
-access to commands, files, the web or connected apps. A check therefore judges the diff
+access to commands, files, the web, connected apps or subagents. A check therefore judges the diff
 without the rest of the repo. It runs on Codex's default model, because your `config.toml`
-and the repo's `AGENTS.md` are not loaded. Whether Codex still reads instructions from your own
-Codex home is not tested. Tested with codex-cli 0.179.0; a
-Codex version that does not know one of the switches ends the check as `error`.
+and the repo's `AGENTS.md` are not loaded. An `AGENTS.md` in your own Codex home does reach the
+reviewer, no switch turns it off, so keep personal rules there that must not steer a review out of
+it. Tested on macOS with codex-cli 0.179.0, not on Linux or Windows. A Codex version that does not
+know one of the switches ends the check as `error` with the reason `config` or `exit-<n>`.
 
 `channel: agy` is not available for review checks. If a check names it, `run` starts nothing,
 names the check on stderr and exits with 2. Set `codex` or `responses` instead. An invalid check
-file is reported first, as `invalid-checks`; nothing starts then either. Run records from 5.26.0
+or rules file and an unreadable HEAD are reported first, as `invalid-checks`, `invalid-rules` or
+`git-unavailable` with exit 0; nothing starts then either. Run records from 5.26.0
 no longer count as evidence, so run the checks again.
 
 `channel: responses` sends the check text and the diff to the OpenAI Responses API, for
@@ -2239,15 +2246,39 @@ example when OpenAI refuses an organization's key for Codex. It needs `model:` i
 frontmatter (`codex` rejects that field) and `OPENAI_API_KEY` in the environment. It is
 tested only against simulated answers, no real request has been sent yet.
 
+- **Nothing is sent without your consent, given outside the repository.** Without it the check
+  ends as `error` with the reason `no-consent`. No Session Config key and no check file can
+  agree, and there is no environment variable for it. There are two ways:
+  - On your machine, list the repository in `~/.config/session-orchestrator/owner.yaml`
+    ([schema](owner-config-schema.md)). Every repository inside a listed folder counts too, so
+    never list a folder you clone into; your whole home directory does not count. A linked
+    worktree needs its own entry. A file that `SO_CONFIG_HOME`, `XDG_CONFIG_HOME` or `HOME`
+    points to does not count here, and an invalid section means no consent.
+
+    ```yaml
+    review-checks:
+      responses-repos:
+        - ~/work/my-repo
+    ```
+
+  - In CI, pass the switch in the job. It needs no `owner.yaml`:
+
+    ```sh
+    node scripts/review-checks.mjs run --base "$BASE_SHA" --allow-paid-responses
+    ```
+
+    `/close` never passes it. Outside CI, use `owner.yaml`: a script in a repository that
+    passes the switch would agree for everyone who clones it.
 - **It is billed per token, not covered by a subscription.** Each `run` sends one request
-  per matching check, and `/close` starts `run` by itself. A second `run` on the same commit
+  per matching check, and `/close` starts `run` by itself in a listed repository too. A second `run` on the same commit
   is billed again.
 - **Fixed limits, not settable in a check file:** at most 3 requests per `run`, no retry,
   100,000 bytes of task and diff per request (else `input-too-large`), and 25,000 output
   tokens per request, reasoning included.
 - **Only checks that are already merged are sent.** The check file must stand in the merge
   base with the same bytes, else the result is `check-not-in-base`. A merge request can
-  therefore not bring its own paid check. This trusts `--base`: naming an unmerged branch
+  therefore not bring its own paid check. A cloned repository can, because it brings its own
+  merged state; only the consent above stops that one. This trusts `--base`: naming an unmerged branch
   there sends that branch's checks. With `core.autocrlf=true` the bytes differ and the
   check is refused.
 - **The content of the whole diff leaves your machine,** including files that `exclude`
@@ -2270,6 +2301,9 @@ The optional `.orchestrator/review/approvability.md` accepts only three YAML fro
 fields. Their defaults are `neverApprove: []`, `maxChangedLines: 400` and
 `minBlockingSeverity: medium`. Severity increases from `low` through `medium` and
 `high` to `critical`. These files require no Session Config keys.
+Rules and check files also count while they are untracked: the check for a dirty worktree sees
+tracked files only. A symlink at `.orchestrator/`
+or `.orchestrator/review/` is refused as `invalid-rules`.
 
 ### Decision order
 
@@ -2282,8 +2316,8 @@ fields. Their defaults are `neverApprove: []`, `maxChangedLines: 400` and
 3. Return `needs-human` for changes to `.orchestrator/review/**`, `.gitlab-ci.yml`,
    `.github/workflows/**`, `CODEOWNERS`, `package-lock.json`, `pnpm-lock.yaml`,
    `yarn.lock`, `.npmrc`, `.husky/**`, `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`,
-   `CLAUDE.local.md`, `GEMINI.md`, `copilot-instructions.md`, `.agents/**`, `.claude/**`, `.codex/**`,
-   `.cursor/**`, `.gemini/**`, `.github/instructions/**`, submodules (160000)
+   `CLAUDE.local.md`, `GEMINI.md`, `copilot-instructions.md`, `.mcp.json`, `.github/instructions/**`,
+   the folders `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/` and `.pi/` at any depth, submodules (160000)
    or symlinks (120000). These built-in protections also cover hidden descendants and ignore case.
 4. Return `needs-human` for a `neverApprove` match. Unlike checker `include` patterns,
    these globs also match hidden files and directories (`private/**` covers `private/.env`).
@@ -2310,6 +2344,10 @@ of the empty string. An unavailable commit ID is `null`.
   A finding has `severity`, `file`, one-based `line`, `title` and `why`. Status is
   `ok`, `error` (including invalid output or nonzero exit), `timeout` or `too-large`
   (no model call). CLI JSON replaces each findings array with `findings_count`.
+  Codex errors include a short `reason` such as `not-installed`, `org-blocked`, `auth`,
+  `rate-limit`, `model-not-found`, `sandbox`, `config`, `signal`, `exit-<n>`, `invalid-output`
+  or `unknown`. Codex may echo the prompt or diff, so matches near the end of stderr
+  are only hints. The runner discards stderr. A timeout has no `reason`.
   An unmeasurable run prints the skipped verdict.
 - `approvability --json` and `orchestrator.review_checks.completed` add `verdict`,
   `dirty`, arrays `reasons` and `reason_codes`, and integer counts `findings_count`
@@ -2423,6 +2461,8 @@ skill-evolution:
 **Cross-reference:** "Skill Self-Evolution Foundation (OpenSpace-inspired)" (#643; archived in the private Meta-Vault), Sub-issue #646.
 
 **Parity note.** The `skill-evolution:` key is documented in `docs/session-config-template.md` as a **standalone `## Skill Evolution` section** outside the `## Session Config` block — intentionally parity-exempt from `claude-md-drift-check` Check-6. Adding it as a column-0 key inside `## Session Config` would hard-fail every repo with `drift-check.mode: hard` that has not yet adopted the feature.
+
+A repair needs a target file and replacement content. If either is missing or the target has uncommitted changes, the MR opener returns advice without creating a branch. Otherwise it commits in a temporary worktree, checks for owner leakage, runs slopcheck for added packages and pushes before opening a draft. It removes the worktree on exit.
 
 **Root instruction-file activation capture (#652).** This repo's own `## Skill Evolution` block records why the feature was armed (`autonomy: autonomous-gated`) here specifically: the engine was activated for this repo (#652) after the C2 engine (#647/#651) plus the H1 `evidence_kind` guard (session-3) made autonomous-apply safe. Under that gate, the engine may auto-apply ONLY the `command-count` drift shape on the root instruction file, behind the quadruple condition (autonomy ∧ safe-posture ∧ gate-green ∧ evidence ≥ evidence-floor) AND only for `filesystem-fact`-sourced candidates. Plugin-level, local-skill, and remote-skill repair targets are ALWAYS MR-only regardless of this setting.
 

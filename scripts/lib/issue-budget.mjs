@@ -220,7 +220,7 @@ export function readSessionTypeFromStateMd(repoRoot) {
  * resolution used (`null` when STATE.md is absent or carries no session-type).
  *
  * @param {string} repoRoot
- * @returns {{ "max-per-session": number, "max-per-session-raw": number|Record<string, number>, "session-type-resolved": string|null, mode: string, overflow: string }}
+ * @returns {{ "max-per-session": number, "max-per-session-raw": number|Record<string, number>, "session-type-resolved": string|null, mode: string, overflow: string, "rest-waves": number }}
  */
 export function loadIssueBudgetConfig(repoRoot) {
   const defaults = {
@@ -229,6 +229,7 @@ export function loadIssueBudgetConfig(repoRoot) {
     'session-type-resolved': null,
     mode: 'strict',
     overflow: 'collect-issue',
+    'rest-waves': 1,
   };
   let parsed;
   try {

@@ -14,7 +14,7 @@ When a finding touches ONLY scope you do not own, and that scope belongs to a re
 
 - Send when the finding is actionable by the scope's owner; then keep working in your own scope and do NOT pause. Note the send in your narrative so the operator can see the hand-off happened.
 - Never edit in the foreign scope to "just fix it", and never route through the operator as courier what a peer can receive directly.
-- Agents send UPWARD only: a dispatched agent may report a blocking obstacle to its coordinator before its run ends, so the coordinator can react without waiting for the final report. It never addresses a sibling agent.
+- Agents send UPWARD only: a dispatched agent may report a blocking obstacle to its coordinator before its run ends, so the coordinator can react without waiting for the final report. It never addresses a sibling agent. Never inject sibling agent IDs into prompts to build an agent↔agent mesh: that dissolves the coordinator as the one place contradictions between agents become visible.
 
 ## CSM-002 — Handling an incoming foreign message
 
@@ -45,14 +45,6 @@ The channel is frequently absent rather than broken, and its absence is silent �
 
 - Several telemetry/traffic opt-out environment variables disable it without a message; some platforms and non-first-party model providers do not carry it at all.
 - Every workflow that uses the channel degrades to its pre-messaging behaviour when the channel is unavailable. No code path may branch on the assumption that delivery happened.
-
-## Anti-Patterns
-
-- Editing in a peer's file scope "because it is a one-line fix" when a message would have reached its owner (CSM-001).
-- Repeating a peer's finding in your own report as if you had measured it yourself (CSM-002).
-- Asking a peer to run the command your own session declined (CSM-003).
-- Reading an unanswered message as agreement — or blocking on one (CSM-004).
-- Injecting sibling agent IDs into prompts to build an agent↔agent mesh: it fights the platform shape and dissolves the coordinator as the one place contradictions between agents become visible.
 
 ## See Also
 

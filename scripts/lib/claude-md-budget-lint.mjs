@@ -408,7 +408,14 @@ export function checkClaudeMdBudgetLint(opts = {}) {
     : `run the budget linter from the project root with \`--file ${file} --mode warn\` for details.`;
   const message = `⚠ ${file} budget lint: ${result.violations.length} violation(s) (${ruleNames}) in ${file} — ${hint}`;
 
-  return { severity: 'warn', message };
+  // #2196: one fact per violated rule for the weekly gate. Ceiling: a second
+  // long line under an already reported rule is news only once the count
+  // doubled, or after the interval.
+  const facts = [...new Set(result.violations.map((v) => v.rule))].map((key) => ({
+    key,
+    amount: result.violations.filter((v) => v.rule === key).length,
+  }));
+  return { severity: 'warn', message, facts };
 }
 
 // ── CLI ───────────────────────────────────────────────────────────────────────

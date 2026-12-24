@@ -173,7 +173,7 @@
           "name": "Can it break my project?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "It can still make mistakes. On Claude Code and Codex, an active destructive-command hook applies 14 blocking rules and 4 warning rules. Cursor and Pi use bridges with documented limits. In Codex, the approved scope hook checks apply_patch edits against the active file list. For supported edits outside that list, strict blocks the edit, warn reports it and off skips this check. Review changes and keep backups; the checks do not guarantee correct code."
+            "text": "It can still make mistakes. On Claude Code and Codex, an active destructive-command hook applies 16 blocking rules and 5 warning rules. Cursor and Pi use bridges with documented limits. In Codex, the approved scope hook checks apply_patch edits against the active file list. For supported edits outside that list, strict blocks the edit, warn reports it and off skips this check. Review changes and keep backups; the checks do not guarantee correct code."
           }
         },
         {
@@ -201,7 +201,7 @@
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.28.0</span></span></a>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.29.0</span></span></a>
     <nav class="nav" aria-label="Main"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide" aria-current="page">Guide</a><a href="/lead">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a></nav>
     <p class="lang"><a href="/guide" aria-current="page" lang="en">EN</a><a href="/de" lang="de" hreflang="de" title="Startseite auf Deutsch – die Anleitung gibt es nur auf Englisch">DE<span class="sr"> – Startseite auf Deutsch, die Anleitung gibt es nur auf Englisch</span></a></p>
     <details class="nav-menu"><summary>Menu</summary><nav class="nav" aria-label="Mobile navigation"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide" aria-current="page">Guide</a><a href="/lead">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a><a class="menu-de" href="/de" lang="de" hreflang="de">Deutsch</a></nav></details>
@@ -484,7 +484,7 @@ enforcement: warn</pre>
       <details class="technical-detail" id="guards">
         <summary><h3>What the guards block, and where they stop</h3></summary>
         <div>
-          <p>The destructive-command guard follows <code>.orchestrator/policy/blocked-commands.json</code>: 14 blocking and 4 warning rules. It blocks hard resets, discarding checkouts, forced cleaning, destructive removal, force-push, SQL <code>DROP TABLE</code> and deleting the session records. It warns on soft resets, stash and <code>git push --force-with-lease</code>.</p>
+          <p>The destructive-command guard follows <code>.orchestrator/policy/blocked-commands.json</code>: 16 blocking and 5 warning rules. It blocks hard resets, discarding checkouts, forced cleaning, destructive removal, force-push, SQL <code>DROP TABLE</code>, deleting the session records, a stash of the whole tree and skipping the git hooks. It warns on soft resets, a stash of named files, staging everything at once and <code>git push --force-with-lease</code>.</p>
           <table class="table">
             <caption class="sr">Guard behaviour per coding tool</caption>
             <thead>
@@ -702,7 +702,7 @@ enforcement: warn</pre>
 
   <section class="sec story-sec" id="story"><div class="wrap story-grid"><div><p class="eyebrow">Made by Bernhard Götzendorfer</p><h2>It started with<br>a Notion page.</h2></div><div class="story-copy"><p>I kept 20–30 prompts there for different projects. Before each session I would find the right row, copy it, and explain how I wanted to work all over again.</p><p>That routine gradually became Plan, Go, Close. I now use it on my Mac M4 and the M5 at the office. Session Orchestrator is the tool that grew out of it.</p></div></div></section>
 
-  <section class="sec technical-sec" id="under-the-hood"><div class="wrap"><div class="section-heading"><div><p class="eyebrow">Under the hood</p><h2>What is enforced,<br>and where it stops.</h2></div><p>See which checks run, what they cover and where their limits are. With the source files to inspect.</p></div><p class="measured-line"><span class="n"><span class="num" data-metric="sessions">346</span></span><span>sessions have built Session Orchestrator with itself so far, counted from the maintainer&rsquo;s session log (development activity, not users). Counted on <span class="num" data-metric="counted-at">2026-12-22</span>. <a href="/_census.json">See the receipt</a> or <a href="#measured">all numbers</a>.</span></p><details class="technical-detail" id="enforced"><summary>Checks and their source files</summary><div class="detail-body">
+  <section class="sec technical-sec" id="under-the-hood"><div class="wrap"><div class="section-heading"><div><p class="eyebrow">Under the hood</p><h2>What is enforced,<br>and where it stops.</h2></div><p>See which checks run, what they cover and where their limits are. With the source files to inspect.</p></div><p class="measured-line"><span class="n"><span class="num" data-metric="sessions">346</span></span><span>sessions have built Session Orchestrator with itself so far, counted from the maintainer&rsquo;s session log (development activity, not users). Counted on <span class="num" data-metric="counted-at">2026-12-23</span>. <a href="/_census.json">See the receipt</a> or <a href="#measured">all numbers</a>.</span></p><details class="technical-detail" id="enforced"><summary>Checks and their source files</summary><div class="detail-body">
       <div class="grid-12">
         <div class="col-4">
           <p class="lede">Some protections run in code; others are instructions the agent must follow. Their strength depends on the tool and configuration.</p>
@@ -723,8 +723,8 @@ enforcement: warn</pre>
             <td data-label="Source"><code>hooks/enforce-scope.mjs</code>, <code>hooks/codex-apply-patch-guard.mjs</code></td>
           </tr>
           <tr>
-            <td data-label="Claim">With the destructive-command hook active, Claude Code and Codex apply 14 blocking rules and 4 warning rules. Cursor and Pi use bridges.</td>
-            <td data-label="Source"><code>.orchestrator/policy/blocked-commands.json</code>, 18 rules</td>
+            <td data-label="Claim">With the destructive-command hook active, Claude Code and Codex apply 16 blocking rules and 5 warning rules. Cursor and Pi use bridges.</td>
+            <td data-label="Source"><code>.orchestrator/policy/blocked-commands.json</code>, 21 rules</td>
           </tr>
           <tr>
             <td data-label="Claim">Subagents are instructed to leave staging and commits to the coordinator. This is a workflow rule.</td>
@@ -760,19 +760,19 @@ enforcement: warn</pre>
     </div></details><details class="technical-detail" id="measured"><summary>Repository numbers and their receipt</summary><div class="detail-body">
 
       <div class="cards">
-        <div class="card"><p class="n">v<span class="num" data-metric="version">5.28.0</span></p><p class="l">current release</p></div>
+        <div class="card"><p class="n">v<span class="num" data-metric="version">5.29.0</span></p><p class="l">current release</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="skills">57</span></p><p class="l">skills</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="commands">36</span></p><p class="l">slash commands</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="agents">14</span></p><p class="l">typed sub-agents</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="hooks">34</span></p><p class="l">hook files</p></div>
-        <div class="card"><p class="n"><span class="num" data-metric="tests">975</span></p><p class="l">test files</p></div>
+        <div class="card"><p class="n"><span class="num" data-metric="tests">978</span></p><p class="l">test files</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="sessions">346</span></p><p class="l">session records in this repo</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="learnings">47</span></p><p class="l">learnings in this repo</p></div>
-        <div class="card"><p class="n"><span class="num" data-metric="npm-downloads-30d">2889</span></p><p class="l">npm downloads, last 30 days</p></div>
+        <div class="card"><p class="n"><span class="num" data-metric="npm-downloads-30d">3222</span></p><p class="l">npm downloads, last 30 days</p></div>
         <div class="card"><p class="n"><span class="num" data-metric="github-stars">54</span></p><p class="l">GitHub stars</p></div>
       </div>
 
-      <p class="small muted">Counted on <span class="num" data-metric="counted-at">2026-12-22</span> in the working tree at <span class="num" data-metric="counted-sha">dc28bb654</span>. Session and learning counts use the latest snapshot from a checkout with local logs. Downloads and stars use the last online measurement. Repository records describe development activity, not active users. The session count includes only sessions that actually ran, not every line in the session log, so it is lower than on older versions of this page. npm downloads include automated requests. <a href="/_census.json">See the count receipt</a>.</p>
+      <p class="small muted">Counted on <span class="num" data-metric="counted-at">2026-12-23</span> in the working tree at <span class="num" data-metric="counted-sha">613b836b1</span>. Session and learning counts use the latest snapshot from a checkout with local logs. Downloads and stars use the last online measurement. Repository records describe development activity, not active users. The session count includes only sessions that actually ran, not every line in the session log, so it is lower than on older versions of this page. npm downloads include automated requests. <a href="/_census.json">See the count receipt</a>.</p>
     </div></details></div></section>
 
   <section class="sec" id="faq">
@@ -822,7 +822,7 @@ enforcement: warn</pre>
         </details>
         <details class="faq-item">
           <summary>Can it break my project?</summary>
-          <p>It can still make mistakes. On Claude Code and Codex, an active destructive-command hook applies 14 blocking rules and 4 warning rules. Cursor and Pi use bridges with documented limits. In Codex, the approved scope hook checks apply_patch edits against the active file list. For supported edits outside that list, strict blocks the edit, warn reports it and off skips this check. Review changes and keep backups; the checks do not guarantee correct code.</p>
+          <p>It can still make mistakes. On Claude Code and Codex, an active destructive-command hook applies 16 blocking rules and 5 warning rules. Cursor and Pi use bridges with documented limits. In Codex, the approved scope hook checks apply_patch edits against the active file list. For supported edits outside that list, strict blocks the edit, warn reports it and off skips this check. Review changes and keep backups; the checks do not guarantee correct code.</p>
         </details>
         <details class="faq-item">
           <summary>Who maintains it?</summary>

@@ -110,11 +110,32 @@ export function normalizeRole(role) {
 }
 
 /**
+ * Compares word parts, not the literal spelling (#2562). A role is split at
+ * every separator and at every camel-case boundary, and is locked as soon
+ * as a locked name appears in it as a run of WHOLE parts: `Security_Review`,
+ * `impl core`, `SecurityReview`, `db-migration` and `security-reviewer` are
+ * locked, `dbt-models` is not. Parts are joined before comparing, so
+ * `securityreview` is locked too.
+ *
+ * Pass the role as the plan spells it: {@link normalizeRole} lowercases it, and
+ * `DbMigration` then has no word boundary left.
+ *
+ * `Release/Finalization`, the last wave of the ultradeep shape
+ * (scripts/lib/session-shape.mjs), is locked on purpose: it names the release.
+ * CEILING (BV-004): inflected or misspelled names (`migrations`, `secret`) pass.
+ * Revisit when a plan is seen using one.
+ *
  * @param {string} role
  * @returns {boolean} true when the role is locked to Claude.
  */
 export function isNeverForeignRole(role) {
-  return NEVER_FOREIGN_ROLES.includes(normalizeRole(role));
+  const parts = String(role ?? '')
+    .replace(/([a-z0-9])([A-Z])|([A-Z])([A-Z][a-z])/g, '$1$3 $2$4')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  const runs = new Set(parts.flatMap((_, i) => parts.slice(i).map((_part, n) => parts.slice(i, i + n + 1).join(''))));
+  return NEVER_FOREIGN_ROLES.some((locked) => runs.has(locked.replaceAll('-', '')));
 }
 
 // Grow on demand, then overwrite the oldest bytes in place. A stream of
@@ -154,15 +175,23 @@ function createCaptureTail(limit) {
   return { append, read };
 }
 
+/** How long output may still arrive after the child itself has ended (#2551). */
+export const EXIT_DRAIN_MS = 2_000;
+
 /**
  * Run the child process, capturing stdout+stderr merged, with a hand-rolled
  * SIGTERM timeout that ESCALATES to SIGKILL. `spawnFn` is the DI seam so tests
  * never touch a real model CLI.
  *
  * The escalation is the difference between a bounded dispatch and a hung wave:
- * this function's only resolve paths are the child's `close` and `error`
- * events, so a child that ignores SIGTERM never lets the promise settle. The
- * callers pass `DEFAULT_KILL_GRACE_MS` from `process-group.mjs`.
+ * this function resolves only once the child has ended or failed to start, so a
+ * child that ignores SIGTERM never lets the promise settle. The callers pass
+ * `DEFAULT_KILL_GRACE_MS` from `process-group.mjs`.
+ *
+ * `close` waits for everyone who holds stdout. A process in its own session
+ * (setsid) can hold it for as long as it likes, out of reach of the group kill,
+ * so {@link EXIT_DRAIN_MS} after the child's own end the result is what has
+ * been captured so far (#2551).
  *
  * `input`, when a string, is written to the child's stdin, which is then
  * closed (the `codex` channel takes its prompt there, #2485). Without it stdin
@@ -208,15 +237,18 @@ export function runChild(cmd, args, options, {
 
     let timerFired = false;
     let settled = false;
+    let exited = false;
     // A failed spawn can also return a ChildProcess without a PID and emit error later.
     const groupTarget = options?.detached === true && process.platform !== 'win32' &&
       Number.isInteger(child.pid) && child.pid > 1 ? -child.pid : null;
     const unregister = groupTarget === null ? null : registerCleanup(() => {
-      if (!settled) killFn(groupTarget, 'SIGKILL');
+      if (!settled && !exited) killFn(groupTarget, 'SIGKILL');
     });
     let errorCode = null;
     /** @type {ReturnType<typeof setTimeout>|null} */
     let graceTimer = null;
+    /** @type {ReturnType<typeof setTimeout>|null} */
+    let drainTimer = null;
 
     const stdout = new StringDecoder('utf8');
     const stderr = new StringDecoder('utf8');
@@ -262,6 +294,7 @@ export function runChild(cmd, args, options, {
       unregister?.();
       clearTimeout(timer);
       if (graceTimer) clearTimeout(graceTimer);
+      if (drainTimer) clearTimeout(drainTimer);
       tail.append(stdout.end());
       tail.append(stderr.end());
       resolve({ ...tail.read(), started, exitCode, signal, timerFired, killSignals, errorCode });
@@ -277,11 +310,23 @@ export function runChild(cmd, args, options, {
     // and delay `close` for seconds, while the emptied group's ID is free for
     // reuse. A surviving member keeps the ID taken, so right after the exit this
     // reaches our group or nobody (ESRCH).
-    if (reapGroup && groupTarget !== null) {
-      child.on('exit', () => {
+    // After a timeout this replaces the pending SIGKILL, which would come late.
+    child.on('exit', (code, signal) => {
+      if (settled) return;
+      exited = true;
+      clearTimeout(timer);
+      if (graceTimer) clearTimeout(graceTimer);
+      if ((reapGroup || timerFired) && groupTarget !== null) {
         try { killFn(groupTarget, 'SIGKILL'); } catch { /* nothing left */ }
-      });
-    }
+      }
+      // After a busy event loop the timer fires before the pipes are read, so
+      // give them one more turn.
+      drainTimer = setTimeout(() => setImmediate(() => {
+        finish(code, signal ?? null, true);
+        child.stdout?.destroy?.();
+        child.stderr?.destroy?.();
+      }), EXIT_DRAIN_MS);
+    });
     child.on('close', (code, signal) => finish(code, signal ?? null, true));
 
     if (typeof input === 'string') {

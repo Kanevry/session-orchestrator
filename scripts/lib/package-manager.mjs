@@ -18,6 +18,7 @@ const LOCKFILES = [
   ['pnpm-lock.yaml', 'pnpm'],
   ['yarn.lock', 'yarn'],
   ['bun.lockb', 'bun'],
+  ['bun.lock', 'bun'],
   ['package-lock.json', 'npm'],
 ];
 
@@ -142,7 +143,8 @@ const COMMANDS = {
     lint: { command: 'yarn lint', required: true },
   },
   bun: {
-    test: { command: 'bun test', required: true },
+    // `bun test` is Bun's own runner; the check is the package.json script.
+    test: { command: 'bun run test', required: true },
     typecheck: { command: 'bun run typecheck', required: true },
     lint: { command: 'bun run lint', required: true },
   },

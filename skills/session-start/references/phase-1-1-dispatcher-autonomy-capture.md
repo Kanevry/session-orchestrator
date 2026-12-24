@@ -49,7 +49,7 @@ if (content && !isDispatcherAutonomyBlockPresent(content)) {
 }
 ```
 
-> Skip silently when no committed `CLAUDE.md` exists (e.g. a not-yet-bootstrapped repo) — the read failure is non-fatal. The capture then runs at bootstrap (Phase 3.5.1) instead.
+> Skip silently when no committed `CLAUDE.md` exists (e.g. a not-yet-bootstrapped repo) — the read failure is non-fatal. Bootstrap later writes the block with `autonomy: off` and does not ask (Phase 3.5.1).
 
 **WHERE:** Appended as a standalone `## Dispatcher Autonomy` H2 in the repo's committed `CLAUDE.md` (NOT a key inside `## Session Config` — the standalone-H2 placement keeps `claude-md-drift-check` Check-6 parity green).
 

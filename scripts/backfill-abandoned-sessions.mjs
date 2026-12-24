@@ -249,8 +249,8 @@ function planWithGaps({ repoRoot, runningIds: extraRunningIds = [] }) {
   // lead yield, #1651 released lock kept released, a lost acquire), so the
   // caller's own ids and fresh registry entries join the lock-based set.
   // Ceilings: (a) sweepZombies() drops a registry entry after 60 min without a
-  // heartbeat (refreshed every turn end), so a lockless session idle longer
-  // reads as dead again; (b) semantic labels are minted host-wide, so a label
+  // heartbeat (refreshed every turn end) unless its `claude_pid` still runs
+  // (#2342, up to the lock TTL), so without it a lockless session reads as dead; (b) semantic labels are minted host-wide, so a label
   // shared with a live session in ANOTHER repo only DELAYS a dead candidate's
   // stub to a later start — late, never wrong.
   const runningIds = new Set([...readRunningSessionIds(repoRoot), ...extraRunningIds]);
@@ -726,8 +726,8 @@ async function emitBackfillCompleted(repoRoot, item, res) {
  *      (`summary.registry_unreadable`).
  *
  * Residual risk, stated explicitly: a lockless session whose registry entry is
- * gone (`sweepZombies` removes it after 60 min without a heartbeat) or older
- * than the lock TTL reads as dead — the same TTL the lock model uses, rather
+ * gone (`sweepZombies` removes it after 60 min without a heartbeat unless its
+ * `claude_pid` still runs) or older than the lock TTL reads as dead — the same TTL the lock model uses, rather
  * than a second notion of liveness.
  *
  * Never throws — a backfill failure must NEVER block a session start.

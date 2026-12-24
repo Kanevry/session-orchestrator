@@ -111,7 +111,9 @@ Cursor / Pi on native Windows. WSL counts as Linux.
 The Node and shell binaries must be visible to the agent process, not just your
 interactive terminal. Hook shells do not read your shell startup files; use
 `SO_NODE_BIN=/absolute/path/to/node` if Node cannot be resolved on the inherited
-PATH. On native Windows, [Codex hooks](./codex-setup.md) use `commandWindows`
+PATH. The file must be named `node`, `nodejs`, `node<version>` or `bun` (also
+with `.exe`) and lie outside the project and `node_modules`; any other value is
+skipped. On native Windows, [Codex hooks](./codex-setup.md) use `commandWindows`
 through `cmd.exe` and require `node` on PATH. <!-- sources: hooks/run-node.sh:5-18,22-29; hooks/codex-win.cjs -->
 
 ### Bun as the hook runtime (opt-in) <!-- Bun als Hook-Laufzeit -->
@@ -216,6 +218,13 @@ and npm must be installed together or npm must be on an absolute PATH.
 In Windows PowerShell 5.1, run the clone commands below one at a time and
 stop on any error. [PowerShell 7](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_pipeline_chain_operators)
 and Git Bash support the `&&` chains as written.
+
+What you install by hand depends on the harness. All of them need Node.js 24 or
+later with npm. In Claude Code there is no further install step: current
+versions fetch the plugin's Node packages themselves (older ones did not, so
+[check once](#claude-code-check-the-node-dependencies)). Pi installs the plugin
+from npm with one command. The Codex CLI and Cursor IDE paths run from a clone
+and include an `npm install` step, the DeepSeek Harness preview an `npm ci` step.
 
 | Platform | Install |
 |---|---|
@@ -414,6 +423,8 @@ itself crashed while every dependency is present). It installs nothing unless
 you pass `--repair`, which runs `npm ci` (or `npm install` without a lockfile)
 with `--ignore-scripts`, and with `--omit=dev` only for a plugin install: in a
 git checkout it keeps the dev dependencies, so vitest and eslint survive.
+The report also names the running Node.js version and warns when it is older than
+the plugin needs (from the release after 5.28.0 on); the exit code stays the same.
 `--codex` and `--claude` pick the enabled install and stop when there is more
 than one:
 
@@ -425,7 +436,7 @@ From 5.21.0 on, the npm package also exposes the same check as a command, with
 the same options and exit codes: `npx session-orchestrator doctor`, or
 `session-orchestrator doctor` after a global install.
 
-Session start also runs a `runtime-readiness` banner probe (23 probes now). It
+Session start also runs a `runtime-readiness` banner probe (24 probes now). It
 warns at every start when the install the harness loaded lacks runtime
 dependencies, so a new version cache is re-checked automatically. It installs
 nothing.
@@ -527,6 +538,12 @@ The adapter covers command dispatch. Session Orchestrator's host-specific
 hooks and native session-ID integration are not installed in DeepSeek Harness. That includes the destructive-command guard and the file-scope guard.
 If ownership cannot be proven, `/close` uses the existing ownership check and
 confirmation flow.
+
+Tested so far: Windows 11, `dsh 0.2.2-rc.5`, model `deepseek-flash`, the web
+preset, and direct execution by the coordinator. Nested process launches needed
+workarounds there. That was a local checkout before the release: the three
+commands have not yet been run in the web preset from a published version. Other
+platforms and models are not tested. This integration is a preview.
 
 ## Platform support
 

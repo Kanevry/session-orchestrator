@@ -18,6 +18,7 @@
 import {
   existsSync,
   mkdirSync,
+  readFileSync,
   readdirSync,
   readlinkSync,
   realpathSync,
@@ -231,6 +232,7 @@ const FAIL_CLOSED_EVENTS = Object.freeze(['beforeShellExecution', 'preToolUse'])
 function renderHooksJson(soRoot) {
   const runNode = shQuote(path.join(soRoot, 'hooks', 'run-node.sh'));
   const bridge = shQuote(path.join(soRoot, 'scripts', 'lib', 'cursor-hook-bridge.mjs'));
+  const guards = JSON.parse(readFileSync(path.join(soRoot, 'hooks', 'hooks-cursor.json'), 'utf8')).hooks;
   const hooks = {};
   for (const eventName of Object.keys(CURSOR_TO_CANONICAL_EVENT)) {
     // The guard events must not run unchecked when node is missing:
@@ -241,8 +243,15 @@ function renderHooksJson(soRoot) {
     // Cursor treats exit 2 with empty stdout (block or ignore). Revisit when a
     // live Cursor probe shows the call still runs on exit 2.
     const failClosed = FAIL_CLOSED_EVENTS.includes(eventName) ? ' --fail-closed' : '';
+    // The entry carries failClosed when one of its hooks asks for it (#2210).
+    // Cursor reads this file only, not hooks-cursor.json, and one entry runs
+    // every hook of the event.
+    const blocksOnFailure = (guards[eventName] ?? []).some((group) => group.hooks.some((hook) => hook.failClosed === true));
     hooks[eventName] = [
-      { command: `sh ${runNode}${failClosed} ${bridge} --event ${eventName}` },
+      {
+        command: `sh ${runNode}${failClosed} ${bridge} --event ${eventName}`,
+        ...(blocksOnFailure ? { failClosed: true } : {}),
+      },
     ];
   }
   return `${JSON.stringify({ version: 1, hooks }, null, 2)}\n`;

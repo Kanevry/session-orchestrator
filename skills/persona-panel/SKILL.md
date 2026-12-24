@@ -163,6 +163,14 @@ For `--personas <names>`, lowercase the names and select only matching keys from
 `catalog` Map. This also selects presets (e.g. `--personas pm-lens,designer-lens`). Never merge
 catalogs or retry a missing name against another source. Report the active set.
 
+Count a `domain-expert` as an expert only when every criterion cites a rule, measurement or
+file in the target repository. With `source: 'plugin-presets'`, say once
+that the bundled personas cite no project files. Otherwise show the catalog entry's `sourceWarning` beside the name in
+the active set and final report. Verify each citation against the resolved project files
+and also mark missing or unsupported evidence **without source**. This advice never blocks
+dispatch or changes the vote. Include user personas (`buyer-persona`) alongside experts
+without requiring citations.
+
 **(c) `--personas <name>` arg specified but `name` not found in catalog:**
 ```
 Error (exit 1): Persona "<name>" not found in the active catalog.

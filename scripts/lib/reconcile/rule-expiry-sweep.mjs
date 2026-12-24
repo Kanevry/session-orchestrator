@@ -1063,7 +1063,8 @@ export async function planRuleExpirySweep(opts = {}) {
       const entry = parsed.entries[idx];
       const raw = expiryById.get(pair.id);
       const at = raw !== undefined ? Date.parse(raw) : Number.NaN;
-      if (at < nowMs) expiredNow += 1; // NaN falls through to unresolved.
+      // Expired once `now` reaches the date, as in the single-entry branch.
+      if (at <= nowMs) expiredNow += 1; // NaN falls through to unresolved.
       if (!Number.isFinite(at)) {
         unresolved.push({ pair, entry }); // FAIL-OPEN (decision 2)
       } else if (at < cutoffMs) {

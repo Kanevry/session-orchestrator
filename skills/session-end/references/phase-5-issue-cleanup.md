@@ -24,11 +24,17 @@
    Then add the closing note per issue with the note command from the "Common CLI Commands" section of the gitlab-ops skill (the CLI posts no notes).
 
 2. **Update in-progress issues**: ensure labels reflect actual state using the issue update command
-3. **Create carryover issues — from the Phase 1.65 gate's carry-list ONLY (#769):** file an issue for each item on the carry-list produced by the Handover Alignment Gate — i.e. the non-deselectable **auto-carry** class (`priority::critical|high`, SPIRAL/FAILED, or no-origin-issue candidates) PLUS the middle-band items the operator LEFT SELECTED in triage. Do NOT file anything the gate dropped, and do NOT file directly from Phase 1.2/1.3/1.4/1.6 — those phases only collected candidates.
-   - **Template stays source-specific:** 1.2 Partially-Done → `[Carryover] <task>` (labels `priority::<original>`, `status:ready`); 1.4 unfinished Emergent → a **normal** issue (NOT the `[Carryover]` template); 1.6 SPIRAL/FAILED → fire the deferred `createSpiralCarryoverIssue({ taskDescription, kind, context, priority: 'high', vcs })` (idempotent task-hash dedup — payload comes from the candidate's `_spiral` annotation set in Phase 1.6 step 5). 1.3 files no NEW issue: a carried 1.3 candidate simply keeps its ORIGINAL issue `status:ready`.
+3. **File the last Phase 1.85 plan — the only filing list (#769, #2174).** Every `issue` item, whatever its `source`, is filed here exactly once; no other step files one. What the plan does not contain is not filed: neither what the gate dropped nor what the rest wave finished. A candidate found after that plan (Phase 2 onwards) that has no issue yet joins the list first; what Phase 2 or 3.2 already filed itself (a failed check, "Warn + carryover and close", a broken-window issue) stays off it, or it would be filed twice. Re-run § 1.85 step 2 with `--skip "found after the follow-up wave"`.
+   - **`checklist` items first:** read the origin issue, add one `- [ ] <title>` line per item under `## Folgepunkte` in its description, skip a line that is already there, write it back and re-read it. If the issue is closed, or writing or re-reading fails, set the item's `disposition: "collector"`; step 3b then carries it.
+   - **Template by source:**
+     - `partially-done` (1.2) → `[Carryover] <task>` (labels `priority::<original>`, `status:ready`).
+     - `spiral-failed` (1.6) → fire the deferred `createSpiralCarryoverIssue({ taskDescription, kind, context, priority: 'high', vcs })` (idempotent task-hash dedup — payload comes from the candidate's `_spiral` annotation set in Phase 1.6 step 5).
+     - `discovery` → the template under "Discovery Issue Creation" below.
+     - Everything else (`emergent`, `review`, `question`, …) → a **normal** issue with its own `priority::` label and `status:ready`, NOT the `[Carryover]` template.
+     - `not-started` (1.3) with its own issue is a `keep` item: nothing new, that issue stays `status:ready`. Without one → `[Carryover] <task>`, like `partially-done`.
    - **Dropped middle-band items:** file NO `[Carryover]` duplicate; the origin issue stays open and unchanged. Record each drop in the Phase 6 Final Report under `### Dropped at Handover Gate` with its origin-issue reference and a reason slot.
    - **Fail-open / gate skipped:** when Phase 1.65 skipped fail-open, the carry-list is ALL candidates (status quo) and there is no drop-list.
-   - **Mark answered open questions `[x]` durably — atomic with the filing above (#769):** now, on the completed side of the Quality Gate, persist each answered open question captured in-memory at Phase 1.65 Step 4 to STATE.md via the lock-guarded sibling helper (PSA-005). Co-locating this write with the carryover-issue filing is the load-bearing correctness invariant: an earlier Quality-Gate abort leaves every question `- [ ]` on disk, so it correctly re-surfaces via `readOpenQuestions().filter(!answered)` on re-close — the `[x]` mark now reflects a COMPLETED handover, never a mid-close state a later abort would invalidate. Any implied-work candidate an answered question enqueued in Phase 1.65 is filed by the carry-list step above, so the mark and its issue land together:
+   - **Mark answered open questions `[x]` durably — run this after step 3b (#769):** then, on the completed side of the Quality Gate, persist each answered open question captured in-memory at Phase 1.65 Step 4 to STATE.md via the lock-guarded sibling helper (PSA-005). Writing this only after the filing is the load-bearing correctness invariant: an earlier Quality-Gate abort leaves every question `- [ ]` on disk, so it correctly re-surfaces via `readOpenQuestions().filter(!answered)` on re-close — the `[x]` mark now reflects a COMPLETED handover, never a mid-close state a later abort would invalidate. The work an answer implies may be an `issue` (this step) or a `collector` line (step 3b); after 3b both exist:
 
      ```js
      import { markOpenQuestionAnsweredOnDisk } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/state-md.mjs';
@@ -40,9 +46,9 @@
 
      Fail-open: a `markOpenQuestionAnsweredOnDisk` failure is non-fatal — log a WARN and proceed with the close; the question simply stays `- [ ]` and roundtrips to the next session.
 
-3b. **Drain the issue-budget overflow — exactly ONE collector artefact (issue-budget):** when this session's budget file (`budgetStatePath(repoRoot, accountingSessionId)` → `.orchestrator/runtime/issue-budget/<hash>.json`, #1141) has a non-empty `overflow[]`, the session hit its `issue-budget.max-per-session` cap and every over-cap creation was PARKED rather than filed. Fold the whole list into a single artefact so nothing is silently dropped. The same single collector also carries this session's LOW findings (#1947, below), so the step runs when EITHER `overflow[]` is non-empty OR a LOW finding is to be filed.
+3b. **Drain the issue-budget overflow — exactly ONE collector artefact (issue-budget):** when this session's budget file (`budgetStatePath(repoRoot, accountingSessionId)` → `.orchestrator/runtime/issue-budget/<hash>.json`, #1141) has a non-empty `overflow[]`, the session hit its `issue-budget.max-per-session` cap and every over-cap creation was PARKED rather than filed. Fold the whole list into a single artefact so nothing is silently dropped. The same single collector also carries the `collector` items of the § 1.85 plan, so the step runs when EITHER `overflow[]` is non-empty OR such an item exists.
 
-    **Ordering (load-bearing):** run this as the LAST issue-creating action of Phase 5 — after step 3, after "Discovery Issue Creation", after step 4 — and re-read the counter file at that moment. Those steps can themselves push new entries into `overflow[]`; draining early would leave them unfiled.
+    **Ordering (load-bearing):** run this as the LAST issue-creating action of Phase 5, after step 3, and re-read the counter file at that moment. Step 3 can itself push new entries into `overflow[]`; draining early would leave them unfiled.
 
     ```js
     import { readFileSync } from 'node:fs';
@@ -71,24 +77,24 @@
     A host rotation that changes both raw and semantic values has no guaranteed
     budget continuity.
 
-    - **LOW findings share this collector (#1947, default).** Every review (Phase 1.8 / W4 panel) or discovery (Phase 1.5) finding at `priority::low` that this close would FILE — a `follow-up` disposition under RCR-007, or an operator choice — becomes one checklist line in this same collector instead of its own issue. MEDIUM and above stay single issues (still gated by step 4 and the Phase 1.8 table; #617 is unchanged: unfiled MED/LOW findings stay in the Final Report under "Unresolved Review Findings"). The RCR-007 class `follow-up` is kept; only the filing shape changes. Plan the split and the body with the pure function, then file `plan.single` one by one and `plan.collector` once:
+    - **The plan's `collector` items share this collector (#1947, #2174).** Each becomes one checklist line instead of its own issue. Build the body with the pure function and file `plan.collector` once; file nothing from `plan.single` (`issue` items belong to step 3):
 
       ```js
       import { planBacklogCollector } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/issue-balance.mjs';
       const plan = planBacklogCollector({
         sessionId: accountingSessionId,
-        findings: toFile,            // [{ title, priority|severity, source: 'review'|'discovery', file?, line? }]
+        findings: collectorItems,    // ONLY `disposition: "collector"`, incl. those step 3 re-routed (+ source, file?, line?)
         overflow: state.overflow,    // issue-budget overflow[] — same collector
         thisRepo,                    // repo spec; foreign-repo overflow entries keep their description out
       });
-      // plan.collector === null → nothing LOW and no overflow: file no collector
+      // plan.collector === null → no collector item and no overflow: file no collector
       ```
 
-      `planBacklogCollector` renders the overflow entries by exactly the rules below, so the collector body is code, not hand-assembled. An unknown priority stays a single issue (never bundle what cannot be classified). Old issues are never closed automatically (explicitly rejected in #1947).
+      `planBacklogCollector` renders the overflow entries by exactly the rules below, so the collector body is code, not hand-assembled. Old issues are never closed automatically (explicitly rejected in #1947).
     - **`issue-budget.overflow: collect-issue` (default)** — create exactly ONE issue:
-      - Title: `[Backlog-Sammel] <accountingSessionId>, <N> zurückgestellte Punkte` (`N` = LOW findings + overflow entries; `plan.collector.title`)
+      - Title: `[Backlog-Sammel] <accountingSessionId>, <N> zurückgestellte Punkte` (`N` = `collector` items + overflow entries; `plan.collector.title`)
       - Labels: `type::backlog`, `priority::low`
-      - Body (`plan.collector.body`): a `## LOW-Folgepunkte` checklist when LOW findings were bundled, then a Markdown checklist with one `- [ ]` line per `overflow[]` entry (`title` when present, otherwise the truncated `command`, plus its `at` timestamp). Since #1314 an entry may also carry `description`, `repo` and `truncated`; older entries have only `title`/`command`/`at` and render exactly as before.
+      - Body (`plan.collector.body`): a `## LOW-Folgepunkte` checklist when there are `collector` items, then a Markdown checklist with one `- [ ]` line per `overflow[]` entry (`title` when present, otherwise the truncated `command`, plus its `at` timestamp). Since #1314 an entry may also carry `description`, `repo` and `truncated`; older entries have only `title`/`command`/`at` and render exactly as before.
         - `description` present → put it under the line as a collapsed `<details><summary>Beschreibung</summary>` block, verbatim. If `truncated: true`, append `(gekürzt)` to the summary.
         - `truncated: true` and NO `description` (the body file was over 1 MiB and was not read) → add an indented line `Beschreibung zu groß, nicht übernommen`.
         - `descriptionUnresolved: 'cwd-changed'` → add an indented line `Beschreibung nicht aufgelöst (cd in der Kette)`; the raw `command` still names the file.
@@ -139,21 +145,23 @@
       ```bash
       node "${CLAUDE_PLUGIN_ROOT}/scripts/issue-balance.mjs" --record .orchestrator/tmp/<sid>-record.json \
         --session-id <accountingSessionId> \
-        --raw-session-id <rawSessionId> --vcs <gitlab|github>
+        --raw-session-id <rawSessionId> --vcs <gitlab|github> --followups <n>
       ```
+
+      `--followups` = how many of the issues created in this session are follow-ups of its own work (the `issue` items of the last § 1.85 plan that were filed, plus any filed earlier). Add `--finding-session` when the session's purpose was finding (discovery, audit, ux-grill): it may end in plus without the hint. The line then reads e.g. `+2 angelegt (davon Folgepunkte: 2), −5 geschlossen, Saldo −3`. A plus balance adds `⚠ mehr angelegt als erledigt`; it never blocks.
 
       It prints one line, e.g. `Issues dieser Session: +7 angelegt, −3 geschlossen, Saldo +4 (Repo heute: +11) — Grundgesamtheit: …; gemessen <ISO>`. Sources, in order: created = `issues_created` of the record, else the issue-budget ledger (`count + exempt`, both keys); closed = the close CLI's `closed: true` lines (platform re-read), else — when `--close-results` is omitted or that file does not exist — `issues_closed`; a file that exists but is unreadable or malformed is `nicht messbar`, never a fallback; "Repo heute" = ONE `glab api`/`gh api` read of issues updated since local midnight, 10 s timeout (`--no-repo` skips it). Each value is measured, `kein Wert (…)` or `nicht messbar (…)` — never print an unmeasured value as `0`. Copy the line verbatim into the Phase 6 Final Report under `### New Issues Created`. Never blocks the close; exit is 0 in every measurement state.
 
 #### Discovery Issue Creation (if discovery ran in Phase 1.5)
 
-For each finding with severity `critical` or `high` from Phase 1.5:
-1. Create a VCS issue using the detected platform CLI:
-   - Title: `[Discovery] <description>` (truncated to 70 chars)
-   - Body: `**Probe:** <probe>\n**File:** <file>:<line>\n**Severity:** <severity>\n**Confidence:** <confidence>%\n**Recommendation:** <recommendation>`
-   - Labels: `type:discovery`, `priority::<severity>` (critical→critical, high→high)
-2. Log each created issue ID for the Final Report
-3. Update `discovery_stats.issues_created` count
+Step 3 files these like every other `issue` item of the last § 1.85 plan; nothing is filed here. Template:
 
-4. **Create gap issues for HIGH+/blocking newly-discovered problems only** — MED/LOW review findings are recorded in the Final Report, not filed as issues (#617; see the Phase 1.8 severity-disposition table). This mirrors the Phase 5 "Discovery Issue Creation" gate (critical/high only). A LOW finding that is filed anyway (follow-up disposition, operator choice) goes to the step-3b collector, never to its own issue (#1947).
+- Title: `[Discovery] <description>` (truncated to 70 chars)
+- Body: `**Probe:** <probe>\n**File:** <file>:<line>\n**Severity:** <severity>\n**Confidence:** <confidence>%\n**Recommendation:** <recommendation>`
+- Labels: `type:discovery`, `priority::<severity>`
+
+Log each created issue ID for the Final Report and update the `discovery_stats.issues_created` count.
+
+4. **Gap issues for newly-discovered problems:** step 3 files them as well; nothing is filed here. MED/LOW review findings the plan marks `report` are recorded in the Final Report (#617).
 5. **Update milestones**: if milestone progress changed
 

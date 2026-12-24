@@ -70,7 +70,7 @@ Before Phase 1, run the parallel-aware preamble per `skills/_shared/parallel-awa
 
 **Outcome handling:**
 - `PASS_THROUGH` → continue to Phase 1
-- `EXCLUSIVE_BLOCKED` → exit Phase 0 cleanly per the AUQ outcome
+- Also run `node "${CLAUDE_PLUGIN_ROOT}/scripts/session-mode-gate.mjs" --mode <type> --repo-root <project root> --running`. `<type>` is THIS session's type from session-start or the agreed plan; take it from STATE.md only when this session resumes exactly that plan (`status: active` or `paused`), and skip the call when neither applies: a foreign or finished plan would record a type that blocks others. `EXCLUSIVE_BLOCKED` → print one line naming `blockingSession` and continue; non-zero exit → one WARN line and continue
 - `PROMOTION_OFFER` → user picks Worktree-Promotion (see `parallel-aware-auq.md` outcome-handling — calls `enterWorktree()`), in-place + Deviation, or Abbrechen
 
 For session-end specifically: the preamble is DETECTION-ONLY. The lock-release path in later phases keeps its current behavior — releasing the OWN session's lock requires no matrix consultation.
@@ -268,6 +268,8 @@ Ordinary housekeeping is **ONE coordinator-direct wave**: `node "${CLAUDE_PLUGIN
 | 9 | quality sweep — `/security deps`, discovery probes, `/repo-audit`, quality pulse; procedure in [`../session-start/references/quality-sweep.md`](../session-start/references/quality-sweep.md) | runs only when the `quality-sweep` signal is due; issues and fixes by host-local `quality.autonomy` (`report`/`propose`/`act`); `act` fixes go on their own branch with gates and review, the exception to the mechanics below | `orchestrator.quality_sweep.completed` (`scripts/quality-sweep-emit.mjs`) |
 
 Row 3 runs directly after row 2 because its evidence comes from row 2's corpus: an entry's date is recoverable only via its `learning-id` → `learnings.jsonl` `expires_at`, so the rule sweep must see the store the learnings sweep left behind. Show the operator the dry-run plan — it names every rewrite, every delete, every skip (`no-1to1-mapping`, `no-provenance-block`, `unreadable`, `no-counter-sentence`) and every unresolvable pair — before asking. A `no-counter-sentence` skip (GH#70) is the sweep refusing to touch a file whose counter sentence it cannot read, deletion included — report it as a skip, never as a defect. Contract: `docs/rule-authoring.md` § Consolidated rules → "The expiry sweep".
+
+**Old files in `.orchestrator/tmp/` (#2196): propose, never delete.** The `stale-artifacts` finding of `project-hygiene` counts them; as a dry run, list the files older than 14 days with `find .orchestrator/tmp -type f -mtime +14 ! -name probe-repeat.json ! -path '*/event-once/*' ! -path '*/worktree-meta/*'` and report count and size. The exclusions are live state (the weekly banner gate, the once-only event markers and the worktree metadata). Removing anything needs the operator's approval of that listing.
 
 The session-start probe `maintenance-due` (`scripts/lib/maintenance-due-banner.mjs`) says which of these are DUE for this repo; a run that is not due may be skipped, and the skip is reported. An AUQ-gated run the operator declines is reported as declined — never as done. **Absence of the artefact event is the only evidence that counts**: a run claimed in prose without its event is not a run (`.claude/rules/verification-before-completion.md`).
 

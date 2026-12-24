@@ -1,5 +1,5 @@
 /**
- * session-end/phase-skip.mjs — Tail-Diät skip-plan aggregator (Issue #724).
+ * session-end/phase-skip.mjs — tail skip-plan aggregator (Issue #724).
  *
  * The session-end Phase 3.6.x tail (3.6.3 Memory-Proposals, 3.6.4 Expired-Sweep,
  * 3.6.5 Auto-Dream, 3.6.6 Skill-Judge, 3.6.7 Auto-Dialectic, 3.6.8 Reconcile) is
@@ -338,7 +338,7 @@ export function buildSkippedReport(plan) {
     const verb = d.run ? 'RUN' : 'skipped';
     return `${d.phase} ${verb} (${d.reason})`;
   });
-  return `Tail-Diät: ${parts.join(' · ')}`;
+  return `Tail plan: ${parts.join(' · ')}`;
 }
 
 // ---------------------------------------------------------------------------

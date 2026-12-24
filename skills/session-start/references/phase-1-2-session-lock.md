@@ -122,7 +122,7 @@ Where `sessionId` is the physical raw identity for this invocation: the native h
    - `.orchestrator/session.lock.write` (or its `.orchestrator/session.lock.write.acquire` guard) stayed held for the whole bounded retry budget, by a live writer or by a guard file a killed writer left behind. Nothing was written and nothing is known about the primary lock's owner or liveness — never treat `busy` as a takeover or as a free lock.
    - No AUQ (AUQ-001.2). Retry the same call once after a short pause. Still `busy`: log `⚠ session-lock: lock write guard stayed busy (.orchestrator/session.lock.write, .orchestrator/session.lock.write.acquire). Continuing without lock (degraded mode) — a leftover guard file needs inspection by hand.`, proceed without a lock, and after Phase 1.5 append a deviation: `Session lock busy (write guard held) — ran without a lock`.
 
-> **New reasons from P1.2 #570:** When called with the optional `activeSessions` argument, `acquire()` can also return `active-incompatible-exclusive`, `active-compatible-parallel`, or `active-readonly-bypass`. Session-start invokes `acquire()` WITHOUT `activeSessions` (the preamble in Phase 0.5 already handled cross-worktree detection); these new reasons surface only in callers that bypass the preamble. Other entry-points (autopilot, session-plan, wave-executor, session-end) follow the same pattern.
+> `acquire()` covers the local lock only. Exclusivity between sessions is Phase 0.5's `scripts/session-mode-gate.mjs` (#2337).
 
 ### Cross-host behaviour
 

@@ -11,7 +11,7 @@ It agrees on a plan with you, runs your tests after each round of changes, and w
 
 [![Tests](https://github.com/Kanevry/session-orchestrator/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Kanevry/session-orchestrator/actions/workflows/test.yml)
 [![npm](https://img.shields.io/npm/v/session-orchestrator)](https://www.npmjs.com/package/session-orchestrator)
-[![Version](https://img.shields.io/badge/version-5.28.0-blue.svg)](https://github.com/Kanevry/session-orchestrator/blob/main/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-5.29.0-blue.svg)](https://github.com/Kanevry/session-orchestrator/blob/main/CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Website](https://img.shields.io/badge/website-session--orchestrator.com-blue)](https://session-orchestrator.com)
 
@@ -50,7 +50,7 @@ Runs on your machine. Two background checks are on by default: an update check a
 - A git repository.
 - One of Claude Code, Codex CLI (0.160 or later; 0.177.1 or later with a ChatGPT account), Cursor IDE or Pi. Claude Code has no declared minimum version.
 - Optional: `glab` for GitLab or `gh` for GitHub, only if you want issues and merge requests filed there.
-- Nothing else to install or sign up for.
+- Nothing to sign up for. npm comes with Node.js. In Claude Code there is no further install step: current versions fetch the plugin's Node packages themselves (older ones did not, so [check once](docs/install.md#claude-code-check-the-node-dependencies)). Pi installs the plugin from npm with one command. The Codex CLI and Cursor IDE paths run from a clone and include an `npm install` step, the DeepSeek Harness preview an `npm ci` step and pnpm ([docs/install.md](docs/install.md)).
 
 ## Install
 
@@ -76,7 +76,7 @@ Cursor IDE also accepts [install links](https://cursor.com/docs/context/mcp/inst
 
 [Cursor setup and connection checks](https://session-orchestrator.com/mcp#connect) · [Deutsch](https://session-orchestrator.com/de/mcp#connect). Ask your agent to call `list_skills` with `{"query":"debug"}` and show the skill link. The [docs version](https://mcp.session-orchestrator.com/healthz) may lag behind the plugin.
 
-Codex CLI, Cursor IDE, Pi, upgrade and uninstall: [docs/install.md](docs/install.md). The guide also covers [installing the Lead add-on](docs/install.md#add-on-lead-session-orchestrator).
+Codex CLI, Cursor IDE, Pi, upgrade and uninstall: [docs/install.md](docs/install.md). [DeepSeek Harness](docs/install.md#deepseek-harness-local-checkout) (preview) runs `/session`, `/go` and `/close` from a local checkout, without the guard hooks. The guide also covers [installing the Lead add-on](docs/install.md#add-on-lead-session-orchestrator).
 
 The npm release check installs the tagged version in a clean Node.js 24 environment and exercises the shipped Bash guard. [Public check runs](https://github.com/Kanevry/session-orchestrator/actions/workflows/publish.yml)
 
@@ -90,7 +90,7 @@ For releases published by the trusted workflow, the version's npm page links to 
 
 In this overview, `/session` stands for `/session-orchestrator:session` in Claude Code.
 
-- **`/session`** reads your repository, your open issues and the last session, proposes what to work on, and waits for your correction. Nothing changes in your code until you agree.
+- **`/session`** reads your repository, your open issues and the last session, proposes what to work on, and waits for your correction. Nothing changes in your code until you agree. In a project without setup it first writes and commits its own setup files.
 - **`/go`** runs the agreed work in waves: rounds of parallel agents, each with its own list of files. Your tests and typecheck run after each wave; failures become fix tasks for the next one.
 - **`/close`** runs the full check (test, typecheck and lint), checks every planned item against what happened, commits, and files the rest as GitLab or GitHub issues.
 
@@ -108,6 +108,8 @@ In the Claude Code prompt, run each command separately.
 1. Run `/session-orchestrator:bootstrap --fast --no-interview` once in a new project. It adds a Session Config block to `CLAUDE.md`.
 2. **Set the three check commands** in that block to what your project uses, for example `test-command: npm test`, `typecheck-command: npm run typecheck`, `lint-command: npm run lint`. Every other key is optional ([reference](docs/session-config-reference.md)).
 3. Run `/session-orchestrator:session feature` and describe the task. Review the plan before you approve it with `/session-orchestrator:go`. When the work is done, run `/session-orchestrator:close` to verify and commit it.
+
+You can also skip step 1: a session started in a project without setup writes local defaults without asking, marks missing checks as `skip` with the reason, and works without a git remote.
 
 For maintenance, start with `/session-orchestrator:session housekeeping`. See also [Codex commands](docs/codex-setup.md#usage) and [headless Claude Code](docs/install.md#headless-claude-code-claude--p-two-commands-need-the-namespaced-form).
 
@@ -140,7 +142,7 @@ These tables use short names. In Claude Code, use the full commands shown in [Fi
 
 [All 36 commands by situation](https://session-orchestrator.com/commands)
 
-The destructive-command guard has 18 rules. When its hook is active, 14 rules block a command and 4 issue a warning.
+The destructive-command guard has 21 rules. When its hook is active, 16 rules block a command and 5 issue a warning.
 
 ## It learns, with your yes
 

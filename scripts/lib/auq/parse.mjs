@@ -586,14 +586,11 @@ const PLACEHOLDER_LABEL_PATTERN = /^(?:option\s+[a-z]|[a-z]|…|\.{3})$/iu;
  *   `.claude/rules/ask-via-tool.md`, `skills/_shared/platform-tools.md`,
  *   `.cursor/rules/000-session-orchestrator.mdc`).
  *
- * **Bekannte Lücke, bewusst offen:** `skills/grill/SKILL.md:66` ist eine
- * Illustration, weil ihre Domäne (Orders, line-item, partial-refund) im Repo
- * nicht existiert — gemessen 2026-08-22: `line-item` und `partial-refund`
- * kommen in 0 Dateien ausserhalb `skills/grill/` vor. Ein solcher
- * Begriffs-Erdungstest bräuchte einen repo-weiten Term-Index, träfe genau
- * EINE bekannte Stelle und würde jede Vorlage mit eigenem Fachbegriff
- * („Telemetrie", „worktree") falsch verdächtigen. Der Preis übersteigt den
- * Ertrag; die Stelle wird als `template` geführt und hier benannt.
+ * **Bekannte Lücke, bewusst offen:** Ein erfundenes Beispiel mit eigenem
+ * Fachbegriff, aber ohne eines der beiden Merkmale, gilt als `template`. Ein
+ * Begriffs-Erdungstest bräuchte einen repo-weiten Term-Index und würde jede
+ * Vorlage mit eigenem Fachbegriff („Telemetrie", „worktree") falsch
+ * verdächtigen. Der Preis übersteigt den Ertrag.
  *
  * @returns {'template'|'illustration'}
  */

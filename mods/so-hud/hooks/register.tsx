@@ -1,7 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 import type { SoBeacon, SoProfile, SoSnapshot } from '../types/index'
-import { ageBeacon, comparablePath, completeState, configHooksFire, displayText, findings, fireableHooks, holdsProfile, hostFolder, isAbsoluteRoot, processTimeoutMs, PROFILES, profileLines, profileOf, profileText, statusText, validId, validateBeacon, windowsPath } from './logic'
-import { CD_SCRIPT, classifyAllOutward, collisionVerdict, findCollisions, findTraps, GITLINKS_SCRIPT, gitlinksFromRun, hasSecret, KIND_LABEL, plainSourceRefs, pushDestinations, pushNeedsConfirm, pushRemote, pushSources, redactDeep, redactText, REPO_CONFIG_READ, repoConfigEntries, trapVerdict, UNKNOWN_DIR, type Outward, type PushConfig, type PushFacts, type RepoConfig, type SecretHit } from './rules'
+import { ageBeacon, comparablePath, completeState, configHooksFire, displayText, findings, fireableHooks, gateTexts, holdsProfile, hostFolder, isAbsoluteRoot, languageOf, processTimeoutMs, PROFILES, profileLines, profileOf, profileText, statusText, validId, validateBeacon, windowsPath } from './logic'
+import { actionLabel, CD_SCRIPT, classifyAllOutward, collisionVerdict, findCollisions, findTraps, GITLINKS_SCRIPT, gitlinksFromRun, hasSecret, kindLabel, plainSourceRefs, pushDestinations, pushNeedsConfirm, pushRemote, pushSources, redactDeep, redactText, REPO_CONFIG_READ, repoConfigEntries, trapVerdict, UNKNOWN_DIR, type Outward, type PushConfig, type PushFacts, type RepoConfig, type SecretHit } from './rules'
 
 // Only these closures cross helper boundaries; the engine table never does.
 type IO = {
@@ -28,8 +28,6 @@ const CONFIRM_WINDOW_MS = 30_000
 // Ceiling for retrying `claude plugin list` without a Session Orchestrator root (F13): an install made mid-session shows
 // within 5 minutes, `so-hud.mjs --register-root` at the next refresh (that file is read every time). Revisit if 5 minutes is too slow.
 const PLUGIN_LIST_RETRY_MS = 5 * 60_000
-const STEP_ONE = ['Weiter zur Bestätigung', 'Ablehnen'] as const
-const STEP_TWO = ['Jetzt genau einmal ausführen', 'Ablehnen'] as const
 // The engine's rejection texts for a question the owner answered without a label (#1856); see askOwner below.
 // The engine builds `$.ui.ask: no answer (<deny or text, else "the dialog was dismissed">)`: an empty answer gives
 // the default, Esc on the dialog the permission deny text (claude-code 2.1.312 binary, read 2026-10-28).
@@ -87,6 +85,9 @@ export const register: Register = (on, options) => {
   // Opt-in (#1817): only the exact value `deny` refuses outward actions in a run with no surface; anything else,
   // the default `allow` included, keeps today's receipt-and-run.
   const headlessDeny = options.outwardHeadless === 'deny'
+  // Every text the owner or the model reads is spelled in this language (GH#102).
+  const language = languageOf(options.language)
+  const t = gateTexts[language]
   // Profile band (#1552). Closure state, because $.state refuses writes while a render hook draws. `chosen` stays
   // null until session.start has read it, so a chosen profile never flashes the band; `opened` is /profile's.
   let chosen: boolean | null = null
@@ -347,9 +348,9 @@ export const register: Register = (on, options) => {
   // The commits a push sends, measured — never guessed. Only a single destination that is the branch
   // checked out has a known source (HEAD); every other shape says it could not be measured.
   const effect = async (io: IO, a: Assessed): Promise<string[]> => {
-    const head = `${KIND_LABEL[a.hit.kind]}: ${displayText(a.hit.label)}`
+    const head = `${kindLabel(a.hit.kind, language)}: ${displayText(actionLabel(a.hit.label, language))}`
     if (a.hit.kind !== 'push') return [head]
-    const unmeasured = [head, 'Ausgehende Commits: nicht messbar']
+    const unmeasured = [head, t.unmeasured]
     if (a.cwd === null || a.facts === null || a.hit.args.some(arg => !arg.startsWith('-') && arg.includes(':'))) return unmeasured
     const remote = pushRemote(a.hit, a.facts.remote)
     const dsts = pushDestinations(a.hit, a.facts.current, a.facts.upstream, remote)
@@ -357,7 +358,7 @@ export const register: Register = (on, options) => {
     const ran = await io.run(['git', 'log', '--oneline', '-n', '10', `${remote}/${dsts[0]}..HEAD`], { cwd: a.cwd, timeoutMs: 5000 }).catch(() => null)
     if (ran?.exitCode !== 0) return unmeasured
     const lines = ran.stdout.split('\n').map(line => line.trim()).filter(Boolean)
-    return [head, `Ausgehende Commits nach ${remote}/${dsts[0]}: ${lines.length === 0 ? 'keine' : lines.length}`, ...lines.map(line => `  ${displayText(line)}`)]
+    return [head, t.outgoing(`${remote}/${dsts[0]}`, lines.length), ...lines.map(line => `  ${displayText(line)}`)]
   }
   /** Appends one receipt; false when it could not be written. Never throws: a write failure must not deny or re-run. */
   const receipt = async (io: IO, r: Receipt, ergebnis: 'ausgefuehrt' | 'abgelehnt' | 'verfallen' | 'ohne-zeichenflaeche' | 'ohne-zeichenflaeche-abgelehnt' | 'fehler', exit: number | null): Promise<boolean> => {
@@ -412,8 +413,8 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     interactive = e.isInteractive
     // Band and /profile need no Session Orchestrator root, collector or vault (F13), so they come before initialize.
-    await $.command.register({ name: 'profile', description: 'so-hud: Profil zeigen und wechseln (locker, ausgewogen, streng)', immediate: true })
-      .catch(() => { try { $.ui.toast('[so-hud] /profile ließ sich nicht anlegen; Profil in /config wechseln.', { timeoutMs: 8000 }) } catch { /* best effort */ } })
+    await $.command.register({ name: 'profile', description: t.commandDescription, immediate: true })
+      .catch(() => { try { $.ui.toast(t.commandFailed, { timeoutMs: 8000 }) } catch { /* best effort */ } })
     // Chosen = this mod stored a choice, or any settings source holds one (also set in /config by hand). A failed read shows the band.
     try { chosen = await $.store.get('profile-chosen') === true || holdsProfile(await $.settings.read(), $.plugin.name) }
     catch { chosen = false }
@@ -422,7 +423,7 @@ export const register: Register = (on, options) => {
     await initialize(io, e.cwd)
     const updateUI = async () => {
       if (interactive && !ending) {
-        $.ui.status(statusText(await snapshot(io), profile, 'de', [...problems]))
+        $.ui.status(statusText(await snapshot(io), profile, language, [...problems]))
         $.ui.invalidate('ui.render')
       }
     }
@@ -440,7 +441,7 @@ export const register: Register = (on, options) => {
       await initialize(io, await io.cwd())
       const updateUI = async () => {
         if (interactive && !ending) {
-          $.ui.status(statusText(await snapshot(io), profile, 'de', [...problems]))
+          $.ui.status(statusText(await snapshot(io), profile, language, [...problems]))
           $.ui.invalidate('ui.render')
         }
       }
@@ -463,7 +464,7 @@ export const register: Register = (on, options) => {
   // first outermost, so a deny here never reaches the beacon and a confirmed call runs through it once.
   on('tool.call', async ($, e, next) => {
     const id = e.tool_use_id
-    if (passed.has(id)) return { deny: '[so-hud] Dieser Aufruf wurde bereits weitergereicht und läuft nicht erneut.' }
+    if (passed.has(id)) return { deny: t.again }
     const args = e as unknown as Record<string, unknown>
     const command = COMMAND_TOOLS.has(e.tool) && typeof args.command === 'string' ? args.command : null
     const traps = command === null ? [] : findTraps(command)
@@ -486,7 +487,7 @@ export const register: Register = (on, options) => {
     const record = async (list: readonly Receipt[], ergebnis: Ergebnis, exit: number | null) => {
       let ok = true
       for (const r of list) ok = await receipt(io, r, ergebnis, exit) && ok
-      if (!ok) toast('[so-hud] Aktionsbeleg ließ sich nicht schreiben.')
+      if (!ok) toast(t.receiptFailed)
     }
     const after: Receipt[] = []
     // Who can be asked is decided per call: an SDK host or an attached app draws although the session started
@@ -499,7 +500,7 @@ export const register: Register = (on, options) => {
     }
 
     // Traps the rules name (SEC-008 refuses on every profile).
-    const verdict = trapVerdict(traps, profile)
+    const verdict = trapVerdict(traps, profile, language)
     if (verdict.aktion === 'ablehnen') return done({ deny: verdict.text })
     if (verdict.aktion === 'warnen') toast(verdict.text)
 
@@ -519,32 +520,30 @@ export const register: Register = (on, options) => {
         if (headlessDeny) {
           // Opt-in (#1817): with nobody to ask, refuse instead of passing it to the CLI's own gates.
           await record(receipts, 'ohne-zeichenflaeche-abgelehnt', null)
-          const labels = [...new Set(needing.map(a => KIND_LABEL[a.hit.kind]))].join(' + ')
-          return done({ deny: `[so-hud] ${labels} abgelehnt: kein Owner erreichbar (Lauf ohne Oberfläche, outwardHeadless: deny); nichts ausgeführt. Freigeben: denselben Schritt in einer Sitzung mit Oberfläche ausführen, oder in /config den Eintrag outwardHeadless von so-hud auf allow stellen.` })
+          const labels = [...new Set(needing.map(a => kindLabel(a.hit.kind, language)))].join(' + ')
+          return done({ deny: t.headless(labels) })
         }
         // No surface to confirm on: the CLI's own gates decide; the mod only records.
         await record(receipts, 'ohne-zeichenflaeche', null)
       } else if (needing.length > 0) {
-        const labels = [...new Set(needing.map(a => KIND_LABEL[a.hit.kind]))].join(' + ')
-        const lines = [`Befehl: ${displayText(await redactText(command, []), 300)}`]
-        needing.forEach((a, i) => lines.push(`Ordner: ${displayText(a.cwd ?? 'nicht auflösbar', 300)}`, ...effects[i] ?? []))
+        const labels = [...new Set(needing.map(a => kindLabel(a.hit.kind, language)))].join(' + ')
+        const lines = [`${t.command}: ${displayText(await redactText(command, [], language), 300)}`]
+        needing.forEach((a, i) => lines.push(`${t.folder}: ${displayText(a.cwd ?? t.unresolved, 300)}`, ...effects[i] ?? []))
         const decline = async (ergebnis: 'abgelehnt' | 'verfallen' | 'fehler', text: string) => {
           await record(receipts, ergebnis, null)
           return done({ deny: text })
         }
-        const refused = `[so-hud] Der Owner hat ${labels} abgelehnt; nichts ausgeführt. Denselben Aufruf nicht erneut versuchen.`
-        const notAsked = '[so-hud] Die Rückfrage an den Owner ließ sich nicht stellen; nichts ausgeführt. Der Owner hat nicht entschieden; erneut versuchen, sobald gefragt werden kann.'
-        const first = await askOwner([...lines, `${labels} freigeben?`].join('\n'), { options: [...STEP_ONE], header: 'Außenwirkung' })
-        if (!first.asked) return decline('fehler', notAsked)
-        if (first.answer !== STEP_ONE[0]) return decline('abgelehnt', refused)
+        const first = await askOwner([...lines, t.approve(labels)].join('\n'), { options: [...t.stepOne], header: t.headerOutward })
+        if (!first.asked) return decline('fehler', t.notAsked)
+        if (first.answer !== t.stepOne[0]) return decline('abgelehnt', t.refused(labels))
         const firstAt = await io.now()
         // Step two shows the facts measured again; a push whose facts moved since step one is not confirmed on old ones.
         const again = await measure()
-        if (again.key !== key) return decline('abgelehnt', '[so-hud] Stand hat sich geändert; neu bestätigen. Nichts ausgeführt.')
-        const second = await askOwner([...again.effects.flat(), `${labels} jetzt genau einmal ausführen?`].join('\n'), { options: [...STEP_TWO], header: 'Bestätigen' })
-        if (!second.asked) return decline('fehler', notAsked)
-        if (await io.now() - firstAt > CONFIRM_WINDOW_MS) return decline('verfallen', '[so-hud] Bestätigung verfallen; nichts ausgeführt.')
-        if (second.answer !== STEP_TWO[0]) return decline('abgelehnt', refused)
+        if (again.key !== key) return decline('abgelehnt', t.moved)
+        const second = await askOwner([...again.effects.flat(), t.approveOnce(labels)].join('\n'), { options: [...t.stepTwo], header: t.headerConfirm })
+        if (!second.asked) return decline('fehler', t.notAsked)
+        if (await io.now() - firstAt > CONFIRM_WINDOW_MS) return decline('verfallen', t.expired)
+        if (second.answer !== t.stepTwo[0]) return decline('abgelehnt', t.refused(labels))
         after.push(...receipts)
       }
     }
@@ -558,29 +557,29 @@ export const register: Register = (on, options) => {
       const spell = windowsPath(filePath) || windowsPath(current.repo.root) ? comparablePath : (p: string) => p
       const peers = current.peers.map(p => p.scope_paths === null ? p : { ...p, scope_paths: p.scope_paths.map(spell) })
       const { hits } = findCollisions({ filePath: spell(filePath), repoRoot: spell(current.repo.root), ownSessionId: await io.sessionId(), peers })
-      const collision = collisionVerdict(hits, profile)
+      const collision = collisionVerdict(hits, profile, language)
       if (collision.aktion === 'ablehnen') return done({ deny: collision.text })
       if (collision.aktion === 'warnen') toast(collision.text)
       if (collision.aktion === 'fragen') {
         const r: Receipt = { aktion: 'kollision', tool: e.tool, text: filePath, art: e.tool.toLowerCase() }
         const asking = await canAsk()
-        const asked = asking ? await askOwner(`${collision.text}\nTrotzdem in ${displayText(filePath)} schreiben?`, { options: [...collision.optionen], header: 'Kollision' }) : null
+        const asked = asking ? await askOwner(`${collision.text}\n${t.writeAnyway(displayText(filePath))}`, { options: [...collision.optionen], header: t.headerCollision }) : null
         const answer = asked?.answer ?? null
-        if (answer === 'Trotzdem') after.push(r)
+        if (answer === collision.optionen[0]) after.push(r)
         else {
           if (!asking) {
             const who = [...new Set(hits.map(hit => hit.session_id))].join(', ')
-            return done({ deny: `[so-hud] Kollision mit ${who} und niemand zum Fragen da (kopfloser Lauf); nichts geschrieben.` })
+            return done({ deny: t.noOneToAsk(who) })
           }
           if (asked !== null && !asked.asked) {
             await record([r], 'fehler', null)
-            return done({ deny: `${collision.text}\n[so-hud] Die Rückfrage an den Owner ließ sich nicht stellen; nichts geschrieben. Der Owner hat nicht entschieden.` })
+            return done({ deny: `${collision.text}\n${t.collisionNotAsked}` })
           }
           await record([r], 'abgelehnt', null)
           const sid = (await io.sessionId()).slice(0, 8)
-          return done({ deny: answer === 'Worktree vorschlagen'
-            ? `${collision.text}\nNichts geschrieben. Vorschlag: git -C ${current.repo.root} worktree add ${current.repo.root}-${sid} -b wt/${sid} — dort weiterarbeiten.`
-            : `${collision.text}\n[so-hud] Abgebrochen; nichts geschrieben. Nicht erneut versuchen, ohne den Owner zu fragen.` })
+          return done({ deny: answer === collision.optionen[1]
+            ? `${collision.text}\n${t.suggest(`git -C ${current.repo.root} worktree add ${current.repo.root}-${sid} -b wt/${sid}`)}`
+            : `${collision.text}\n${t.aborted}` })
         }
       }
     }
@@ -603,24 +602,24 @@ export const register: Register = (on, options) => {
     const hits: SecretHit[] = []
     const kinds = () => [...new Set(hits.map(hit => hit.name))].join(', ')
     if (ran.isError === true) {
-      const text = await redactText(ran.text || serialized, hits)
-      toast(`[so-hud] Secret in der Ausgabe geschwärzt (${kinds()}); rotieren.`)
-      return done({ deny: `[so-hud] Fehlerausgabe enthielt ein Secret und ist geschwärzt:\n${text}` })
+      const text = await redactText(ran.text || serialized, hits, language)
+      toast(t.redacted(kinds()))
+      return done({ deny: `${t.errorRedacted}\n${text}` })
     }
-    const result = await redactDeep(ran.result, hits) as typeof ran.result
-    const text = ran.text === undefined ? {} : { text: await redactText(ran.text, hits) }
-    toast(`[so-hud] Secret in der Ausgabe geschwärzt (${kinds()}); rotieren.`)
-    return done({ result, ...text, context: [`[so-hud] Die Ausgabe enthielt ein Secret (${kinds()}) und ist geschwärzt. Den Wert nicht erneut ausgeben; den Owner auf Rotation hinweisen.`] })
+    const result = await redactDeep(ran.result, hits, language) as typeof ran.result
+    const text = ran.text === undefined ? {} : { text: await redactText(ran.text, hits, language) }
+    toast(t.redacted(kinds()))
+    return done({ result, ...text, context: [t.secretNote(kinds())] })
   }).catch(($, e) => {
     const id = e.tool_use_id
     const seen = classes.get(id)
     classes.delete(id)
-    if (passed.has(id)) return { deny: '[so-hud] Ausgabe zurückgehalten (Fehler im Schutz-Hook).' }
+    if (passed.has(id)) return { deny: t.withheld }
     if (profile === 'locker' && seen !== undefined && !seen.outward && !seen.sec008) {
-      try { $.ui.toast('[so-hud] Schutz-Hook fehlgeschlagen; der Aufruf läuft ungeprüft (Profil locker).', { timeoutMs: 8000 }) } catch { /* best effort */ }
+      try { $.ui.toast(t.unchecked, { timeoutMs: 8000 }) } catch { /* best effort */ }
       return undefined
     }
-    return { deny: '[so-hud] Schutz-Hook fehlgeschlagen; der Aufruf läuft nicht.' }
+    return { deny: t.failed }
   })
   // The engine refuses a second unmatched registration of one event; this match-all matcher (every tool name)
   // lets the beacon hook stand beneath the gate. The gate itself stays unmatched, so no call can slip past it.
@@ -651,7 +650,7 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'profile' }, async ($) => {
     opened = true
     try { $.ui.invalidate('ui.render') } catch { /* nothing drawn to refresh (claude -p) */ }
-    return { text: profileText(profile, chosen === true) }
+    return { text: profileText(profile, chosen === true, language) }
   })
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
@@ -659,7 +658,7 @@ export const register: Register = (on, options) => {
     let lines: string[] = []
     try {
       const usage = await io.usage()
-      lines = findings(await snapshot(io), usage.context, own?.letzter_request_at ?? null, await io.now(), [...problems])
+      lines = findings(await snapshot(io), usage.context, own?.letzter_request_at ?? null, await io.now(), [...problems], language)
     } catch { /* the profile band still draws */ }
     const showProfile = opened || (chosen === false && !dismissed)
     if (!lines.length && !showProfile) return below
@@ -683,19 +682,19 @@ export const register: Register = (on, options) => {
         const row = (await $.config.list()).find(r => r.key === `${name}.strictness` || (r.provider.plugin === name && r.key.endsWith('.strictness')))
         if (!row) {
           await restore()
-          return toast('[so-hud] Profil nicht gespeichert: /config hat keinen Eintrag strictness von so-hud.')
+          return toast(t.noRow)
         }
         const set = await $.config.set({ key: row.key, value })
         if (set.deny !== undefined) {
           await restore()
-          return toast(`[so-hud] Profil nicht gespeichert: ${displayText(set.deny)}`)
+          return toast(t.notSaved(displayText(set.deny)))
         }
         chosen = true
         opened = false
-        toast(`[so-hud] Profil ${value} gespeichert (/config).`)
+        toast(t.saved(value))
       } catch {
         await restore()
-        toast('[so-hud] Profil nicht gespeichert (Fehler beim Schreiben).')
+        toast(t.writeFailed)
       }
       finally {
         choosing = false
@@ -705,10 +704,10 @@ export const register: Register = (on, options) => {
     // No hotkeys on the profile buttons: a bare digit typed into an empty prompt presses a band Button, and a
     // letter can take another mod's band hotkey — either would change the host-wide profile by accident.
     const band = showProfile ? <Box flexDirection="column">
-      {profileLines(profile, chosen === true).map((line, i) => <Text key={`profil-zeile-${i}`} dimColor={i > 0}>{line}</Text>)}
+      {profileLines(profile, chosen === true, language).map((line, i) => <Text key={`profil-zeile-${i}`} dimColor={i > 0}>{line}</Text>)}
       <Box gap={2}>
         {PROFILES.map(p => <Button key={`profil-${p}`} label={p} variant={p === profile ? 'primary' : undefined} onPress={() => void choose(p)} />)}
-        {opened ? <Button key="profil-schliessen" label="Schließen" role="dismiss" onPress={() => { opened = false; dismissed = true; $.ui.invalidate('ui.render') }} /> : null}
+        {opened ? <Button key="profil-schliessen" label={t.close} role="dismiss" onPress={() => { opened = false; dismissed = true; $.ui.invalidate('ui.render') }} /> : null}
       </Box>
     </Box> : null
     return <Box flexDirection="column">{band}{lines.length ? <Text color="yellow">{lines.join(' · ')}</Text> : null}{below}</Box>

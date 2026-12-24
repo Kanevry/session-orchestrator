@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo '🎯 Session Orchestrator v5.28.0 — Set up once with /bootstrap · /session-orchestrator:session [housekeeping|feature|deep] · /go · /close'",
+            "command": "echo '🎯 Session Orchestrator v5.29.0 — Set up once with /bootstrap · /session-orchestrator:session [housekeeping|feature|deep] · /go · /close'",
             "async": false
           },
           {
@@ -47,7 +47,8 @@
           {
             "type": "command",
             "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/enforce-scope.mjs\"",
-            "timeout": 5
+            "timeout": 10,
+            "onFailure": "block"
           },
           {
             "type": "command",
@@ -72,7 +73,8 @@
           {
             "type": "command",
             "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/pre-bash-destructive-guard.mjs\"",
-            "timeout": 5
+            "timeout": 10,
+            "onFailure": "block"
           },
           {
             "type": "command",
@@ -107,7 +109,8 @@
           {
             "type": "command",
             "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/enforce-commands.mjs\"",
-            "timeout": 5
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       },
@@ -117,12 +120,14 @@
           {
             "type": "command",
             "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/pre-bash-destructive-guard.mjs\"",
-            "timeout": 5
+            "timeout": 10,
+            "onFailure": "block"
           },
           {
             "type": "command",
             "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/enforce-commands.mjs\"",
-            "timeout": 5
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       },

@@ -182,11 +182,15 @@ async function refreshPvr(previous, git, gh, nowIso, deadlineMs) {
   }));
   let count = 0;
   let oldest = null;
+  let newest = null;
   const failures = [];
   for (const result of results) {
     if (result.status === 'fulfilled') {
       count += result.value.length;
-      for (const at of result.value) oldest = oldest === null ? at : Math.min(oldest, at);
+      for (const at of result.value) {
+        oldest = oldest === null ? at : Math.min(oldest, at);
+        newest = newest === null ? at : Math.max(newest, at);
+      }
     } else {
       const err = result.reason;
       failures.push(err?.code === 'ENOENT' ? 'gh-missing'
@@ -196,7 +200,7 @@ async function refreshPvr(previous, git, gh, nowIso, deadlineMs) {
   if (failures.length < names.length) {
     return {
       ...entry, status: 'ok', count,
-      ...(count > 0 ? { oldest_at: new Date(oldest).toISOString() } : {}),
+      ...(count > 0 ? { oldest_at: new Date(oldest).toISOString(), newest_at: new Date(newest).toISOString() } : {}),
       last_ok_at: nowIso,
       ...(failures.length > 0 ? { unreadable: failures.length } : {}),
     };

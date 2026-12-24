@@ -601,6 +601,30 @@ the husky `commit-msg` hook because the hook is inactive in a fresh clone until
   every non-scheduled pipeline. Behavioural tests: `tests/ci/commitlint.test.mjs`
   (they execute the committed script block against temp git repos).
 
+## `changelog-released` job (#2541)
+
+Fails when a `## [x.y.z]` section that exists on the default branch would differ
+after this commit is merged. Entries under `## [Unreleased]` and a release that
+adds a new section pass.
+
+- **Judges the merge, not the branch.** A branch that forked before a release has
+  no section for it, and the 3-way merge moves its `[Unreleased]` lines into that
+  section without a conflict. The script compares `git merge-tree` of
+  `origin/<default>` and `HEAD`; if `CHANGELOG.md` conflicts there, it compares
+  `HEAD`.
+- **Fail-closed.** A failed fetch, a missing ref, an unmergeable (shallow)
+  history or a base without any released heading is a red job.
+- **When it is red:** merge the default branch, move the reported lines to
+  `## [Unreleased]`, and push again. Run it locally with
+  `node scripts/check-changelog-released.mjs` after `git fetch origin`.
+- **Deliberate correction of a published section:** name the version in a commit
+  trailer on the branch, `Changelog-Correction: 1.2.3`.
+- **Moving old sections to `docs/changelog/`** changes them on purpose too: add one
+  trailer per moved version.
+- **Ceiling:** a release that lands after the pipeline ran needs a new pipeline.
+- Hard-`needs`-ed by `pipeline-gate`. Tests:
+  `tests/scripts/check-changelog-released.test.mjs`.
+
 ## `pipeline-gate` — the fan-in job
 
 The last stage holds one job that depends on every blocking gate. It exists

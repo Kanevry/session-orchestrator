@@ -126,6 +126,7 @@ export function appendRunRecord(repoRoot, record) {
     manifestHash: record.manifest_hash,
     rubricHash: record.rubric_hash,
     build: record.build,
+    journeys: record.journeys,
     skipped: Array.isArray(record.skipped) ? record.skipped : [],
     countsBySeverity: record.counts_by_severity,
     provisionalCount: record.provisional_count,

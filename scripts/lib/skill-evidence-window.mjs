@@ -48,7 +48,7 @@
  */
 
 import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { resolveClaudeConfigDir } from './claude-config-dir.mjs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -719,9 +719,7 @@ export function resolveRawSessionId({ repoRoot, env = process.env } = {}) {
  *
  * `malformed_lines` is part of the RETURN VALUE, not a silent skip: a
  * half-written line turns a partial result into a clean-looking verdict, which
- * is precisely the failure the judge exists to notice
- * (`.claude/rules/measurement-discipline.md` — "Ein still ueberspringender
- * JSONL-Parser macht aus einem Teilergebnis ein sauberes Verdikt").
+ * is precisely the failure the judge exists to notice.
  *
  * Text blocks are clipped at `maxBlockChars` AT READ TIME — see
  * `DEFAULT_MAX_BLOCK_CHARS` for the ceiling and its revisit trigger.
@@ -794,7 +792,7 @@ export async function readTranscriptRecords(path, opts = {}) {
  *
  * `transcriptPath` and `projectsDir` are dependency-injection parameters —
  * pass them in tests; in production omit both and the path resolves to
- * `~/.claude/projects/<encodeProjectDir(repoRoot)>/<sessionId>.jsonl`.
+ * `<Claude config dir>/projects/<encodeProjectDir(repoRoot)>/<sessionId>.jsonl`.
  *
  * NEVER throws: every failure degrades to a status the caller can log.
  *
@@ -841,7 +839,7 @@ export async function buildSkillEvidence({
 
   const baseDir =
     projectsDir ||
-    (repoRoot ? join(homedir(), '.claude', 'projects', encodeProjectDir(repoRoot)) : '');
+    (repoRoot ? join(resolveClaudeConfigDir(env).dir, 'projects', encodeProjectDir(repoRoot)) : '');
   const path = transcriptPath || (rawId && baseDir ? join(baseDir, `${rawId}.jsonl`) : '');
   if (!path || !existsSync(path)) return empty('no-transcript', path || null);
 

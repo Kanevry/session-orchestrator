@@ -30,7 +30,8 @@
  *      #2090: under `relaxed` a case measured `recoverable` warns — see
  *      redirectCaseClass / resetHardCaseClass)
  *      Special cases:
- *        git-stash-any: only warn when stash is non-empty
+ *        git-stash-any: only warn when stash is non-empty, and never on
+ *          stash list/show/pop/apply/branch
  *        rm-rf-destructive: path exception for .orchestrator/tmp, node_modules
  *          and <state-dir>/filescopes
  *        rule.type === 'redirect-truncate' (#983): decided by redirect TARGET
@@ -51,6 +52,10 @@
  *          of each `git commit`/`git push` (findHookedGitCalls) and the repo's
  *          relative core.hooksPath (missingWorktreeHooks) — a linked worktree
  *          without the generated hooks dir runs no hook at all, silently.
+ *        rule.type in GIT_CALL_RULES (#2414): decided per git call by its argv —
+ *          a `git stash` that names no path over uncommitted changes
+ *          (wholeTreeStash), whole-tree staging (wholeTreeStaging), skipped
+ *          hooks (skippedHooks).
  *   G6 no match → exit 0
  *
  * Telemetry (Epic #803 process-safety dimension): best-effort
@@ -236,6 +241,8 @@ async function bootstrap() {
           'gitInlineAliasWords',
           'gitEnvAliasUnfollowed',
           'oversizedCommand',
+          'neutralizeQuotedJq',
+          'takesNextWord',
         ],
       },
     },
@@ -739,6 +746,34 @@ const BARE_VARIABLE_RE = /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$/;
 const MKTEMP_CLEANUP_HINT =
   'A path held in a variable cannot be proven to be the mktemp result, so it stays blocked (#1883). ' +
   'Skip the cleanup (the OS clears $TMPDIR), or remove the literal path instead: rm -rf /tmp/<name> or $TMPDIR/<name>.';
+
+/** #2573 — the checked way to delete, on hosts with the navigator CLI, and the answer without it. */
+const NAVIGATOR_DELETE_WAY =
+  'Allowed form for a deletion the owner or the lead has decided: `navigator delete --coverage queue:<id> <absolute path>` shows a preview, ' +
+  'the same call with `--execute` deletes. The coverage must name every path. Without a decision there is no form: report the path to the lead.';
+const NO_DELETE_WAY = 'There is no allowed form for this target: ask the user to run it.';
+
+/**
+ * The way to name in an `rm-rf-destructive` deny (#2573). Text only: called
+ * after the deny is decided, starts no process, and a failed lookup counts as
+ * "not installed". "No allowed form" is said only of a target read as a literal
+ * path; behind a variable or an unknown directory the literal path may be free.
+ *
+ * @param {RmTarget|undefined} denied - the first rm operand that is not allowed
+ * @param {string} cwd
+ * @returns {string}
+ */
+function deleteWay(denied, cwd) {
+  if (denied === undefined) return '';
+  try {
+    if (hookProgram('navigator', cwd) !== hookProgram('')) return NAVIGATOR_DELETE_WAY;
+  } catch {
+    // not found
+  }
+  const literal = !denied.unread && !shellResolvedRmTarget(denied.text)
+    && (path.isAbsolute(denied.text) || !denied.dirs.includes(null));
+  return literal ? NO_DELETE_WAY : '';
+}
 
 /**
  * Check whether git stash is non-empty by running `git stash list`.
@@ -1747,8 +1782,9 @@ function gitRead(dir, args, timeout = 3000) {
  * pipe-data readers (watchPayloads, walkGitSegments, unreadForcedDiscard,
  * hasUnreadResetSegment) visit across the whole hook call, plus a wall clock
  * from the first visit, minus the time spent waiting on git (#1952 point 1,
- * see execFileSync below). The harness kills a hook after 5 s (hooks.json) and a
- * killed hook lets the command through, so past the budget the line is
+ * see execFileSync below). The harness kills a hook at its manifest limit (10 s
+ * in Claude Code and Cursor, 5 s in Pi) without a readable reason, and where no
+ * option blocks on that the command goes through, so past the budget the line is
  * judged unreadable instead (HookReadBudgetError → main) and DENIED, whatever
  * it names: the rules after the readers never ran, so allowing would skip
  * every other block rule (review round 3: `watch -Z`×50 before
@@ -1764,8 +1800,8 @@ const hookRead = { work: 0, startedAt: 0, waitedMs: 0, deadlineHit: false };
 
 /**
  * The whole hook's deadline, measured from process start (#1952 review W3):
- * the harness kills the hook after 5 s (hooks.json) and a killed hook lets
- * the command through. Git waits are off the read budget's clock, so this is
+ * the harness kills the hook at its manifest limit (Pi's 5 s is the shortest),
+ * and not every harness blocks then. Git waits are off the read budget's clock, so this is
  * what bounds them: every git call gets at most the time left, and once it
  * is gone a git call fails as a timeout (each rule's own "not measurable"
  * outcome: worktree-remove and path-reset deny, hooks-path allows), and a
@@ -2195,7 +2231,7 @@ const UNREADABLE_PATHSPEC = /[$`{]|^~/;
 
 /**
  * Total ms for every git call the path-reset rule makes on one command line
- * (#1834 M4): the hook runs under a 5 s harness timeout with `--fail-closed`,
+ * (#1834 M4): the hook runs under a harness timeout of 5 s (Pi) or more with `--fail-closed`,
  * so three 3 s measurements against a slow repo would end in a kill instead of
  * a "not measurable" deny. Each call gets `min(3000, what is left)`; a spent
  * budget runs no further git.
@@ -2337,6 +2373,67 @@ function mergeConflictKind(reset, dir, budget) {
 }
 
 /**
+ * The walks of this hook call, kept so that the #2414 rules (flatGitCalls) read
+ * what findPathResets already read without charging the read budget again.
+ *
+ * @type {Map<string, { calls: Array<object>, payloads: string[] }>}
+ */
+const expandedWalks = new Map();
+const walkKey = (command, cwd) => `${cwd ?? ''}\0${command}`;
+
+/**
+ * walkGitSegments after brace expansion, plus one more reading per call that
+ * defines its own alias (`git -c alias.co=checkout co -- a`, #1957).
+ *
+ * @param {string} command
+ * @param {string|null} cwd
+ * @returns {{ calls: Array<{ segment: Array<object>, index: number, dir: string|null }>, payloads: string[] }}
+ */
+function walkExpandedCalls(command, cwd) {
+  const { calls, payloads } = walkGitSegments(command, cwd, { braces: true });
+  const aliasCalls = calls.flatMap((call) => {
+    const resolved = blocker.gitInlineAliasWords(call.segment.slice(call.index + 1), call.segment.slice(0, call.index));
+    return resolved === null ? [] : [{ ...call, segment: [...call.segment.slice(0, call.index + 1), ...resolved] }];
+  });
+  const walk = { calls: [...calls, ...aliasCalls], payloads };
+  expandedWalks.set(walkKey(command, cwd), walk);
+  return walk;
+}
+
+/** `git checkout` options after which its operands name a branch, never a path. */
+const CHECKOUT_BRANCH_OPTION = /^(?:-[^-]*[bBtdl]|--(?:orphan|track|detach)(?:=|$))/;
+
+/**
+ * `git checkout [<ref>] <path…>` with the `--` written out (#2414), so the
+ * readers of the `--` form judge it unchanged; null when the call names no path
+ * or the guard cannot tell. As in git, the first operand is a ref when it
+ * resolves to one, otherwise every operand is a path.
+ *
+ * NAMED CEILING (BV-004): an unknown directory (a payload, `cd "$X"`) or an
+ * operand the shell still expands is not judged — the word may as well be a
+ * branch, and `cd "$X" && git checkout main` must pass. REVISIT TRIGGER: a
+ * measured discard through either form.
+ *
+ * @param {Array<{ text: string }>} words - argv after `checkout`
+ * @param {string|null} dir
+ * @param {{ deadline: number }} budget
+ * @returns {Array<{ text: string }>|null}
+ */
+function withPathSeparator(words, dir, budget) {
+  if (dir === null || words.some((t) => t.text === '--' || CHECKOUT_BRANCH_OPTION.test(t.text))) return null;
+  const isOption = (t) => t !== undefined && t.text.startsWith('-') && t.text !== '-';
+  // The word behind `--conflict` or `-U` is its value, neither ref nor path.
+  const operands = words.flatMap((t, i) => (isOption(t) || (isOption(words[i - 1]) && blocker.takesNextWord(words[i - 1].text)) ? [] : [i]));
+  if (operands.length === 0 || operands.some((i) => UNREADABLE_PATHSPEC.test(words[i].text))) return null;
+  const left = budgetLeft(budget);
+  if (left <= 0) return null;
+  const first = words[operands[0]].text;
+  const isRef = first === '-' || gitRead(dir, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${first}^{tree}`], left) !== null;
+  const at = operands[isRef ? 1 : 0];
+  return at === undefined ? null : [...words.slice(0, at), { text: '--' }, ...words.slice(at)];
+}
+
+/**
  * Every path reset in the command (#1834): `git [globals] checkout [opts]
  * [<ref>] -- <path…>` and `git [globals] restore [opts] [<path…>]`, each with
  * the directory git runs in (null when unknowable, as for #1789: an unreadable
@@ -2354,14 +2451,8 @@ function mergeConflictKind(reset, dir, budget) {
  */
 function findPathResets(command, cwd, budget, depth = 0) {
   const resets = [];
-  const { calls, payloads } = walkGitSegments(command, cwd, { braces: true });
-  // #1957: a call that defines its own alias (`git -c alias.co=checkout co --
-  // a`) is also read with the alias resolved — an additional reading.
-  const aliasCalls = calls.flatMap((call) => {
-    const resolved = blocker.gitInlineAliasWords(call.segment.slice(call.index + 1), call.segment.slice(0, call.index));
-    return resolved === null ? [] : [{ ...call, segment: [...call.segment.slice(0, call.index + 1), ...resolved] }];
-  });
-  for (const { segment, index, dir } of [...calls, ...aliasCalls]) {
+  const { calls, payloads } = walkExpandedCalls(command, cwd);
+  for (const { segment, index, dir } of calls) {
     const { dir: gitDir, subAt } = gitGlobals(segment, index, dir);
     const sub = segment[subAt]?.text;
     // #1944 point 5: a brace word past the expansion cap in the subcommand
@@ -2395,9 +2486,8 @@ function findPathResets(command, cwd, budget, depth = 0) {
     // and 0 `| su` — text matches, not measured discards. REVISIT TRIGGER for
     // all four: a reported or replayed discard through the form.
     // The blocker's pure argv reader (#1917 point 2), shared with the wave
-    // manifests. NAMED CEILING (BV-004): `git checkout <path>` without `--`
-    // is not judged, as before #1834; REVISIT TRIGGER: a replay hit of that
-    // form on a dirty path. `git checkout [<ref>] --pathspec-from-file=<f>`
+    // manifests. `git checkout [<ref>] <path>` without `--` is read
+    // through withPathSeparator (#2414). `git checkout [<ref>] --pathspec-from-file=<f>`
     // is read with or without `--` (#1937) and, its list file unread, denied
     // as not measurable (measurePathReset) unless the ref is foreign — that
     // warns like `git checkout origin/main -- a`. NAMED CEILING (BV-004): its `worktree` field
@@ -2408,7 +2498,15 @@ function findPathResets(command, cwd, budget, depth = 0) {
     // replay of `git restore --staged` denied on a dirty worktree path. It is
     // kept as `touchesWorktree` only to tell which restore resets the
     // manifest rule itself matches (pathResetVerdict, review cycle 2).
-    const read = blocker.readPathReset(sub, words);
+    let read = blocker.readPathReset(sub, words);
+    let noSeparator = false;
+    if (read === null && forced === null && sub === 'checkout') {
+      const spelled = withPathSeparator(words, gitDir, budget);
+      if (spelled !== null) {
+        read = blocker.readPathReset(sub, spelled);
+        noSeparator = true;
+      }
+    }
     if (read === null) {
       if (forced !== null) resets.push({ ...forced, kind: 'same-ref', dir: gitDir, touchesWorktree: true, refUnreadable: false, refSpent: false });
       continue;
@@ -2428,7 +2526,7 @@ function findPathResets(command, cwd, budget, depth = 0) {
       : conflict === 'spent' || conflict === 'unknown' ? conflict
         : headRefKind(reset.ref, gitDir, budget);
     const kind = refKind === 'foreign' ? 'foreign-ref' : 'same-ref';
-    resets.push({ ...reset, kind, dir: gitDir, touchesWorktree, refUnreadable: refKind === 'unknown' || refKind === 'spent', refSpent: refKind === 'spent' });
+    resets.push({ ...reset, kind, dir: gitDir, touchesWorktree, noSeparator, refUnreadable: refKind === 'unknown' || refKind === 'spent', refSpent: refKind === 'spent' });
   }
   for (const payload of payloads) {
     if (depth >= MAX_PAYLOAD_DEPTH) {
@@ -2451,7 +2549,7 @@ function findPathResets(command, cwd, budget, depth = 0) {
  * Measure, read-only, whether a same-ref path reset would discard work
  * (#1834): `git status --porcelain=v1 -z -- <paths>` in the call's directory.
  * Untracked files are left out — resetting tracked content never touches
- * them. Fail-closed like #1789: an unknown directory, a pathspec the shell may
+ * them; `reset.untracked` replaces that for `git stash -u`/`-a` (#2414). Fail-closed like #1789: an unknown directory, a pathspec the shell may
  * still expand, `--pathspec-from-file`, or a failing/timed-out status is "not
  * measurable", and so is a reset reached after the line's time budget is
  * spent (#1834 M4).
@@ -2474,7 +2572,7 @@ function measurePathReset(reset, budget) {
   const pathspec = reset.whole ? [] : ['--', ...reset.paths.map((t) => t.text)];
   let out;
   try {
-    out = execFileSync(hookProgram('git', reset.dir), ['-C', reset.dir, 'status', '--porcelain=v1', '-z', '--untracked-files=no', ...pathspec], {
+    out = execFileSync(hookProgram('git', reset.dir), ['-C', reset.dir, 'status', '--porcelain=v1', '-z', ...(reset.untracked ?? ['--untracked-files=no']), ...pathspec], {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: left, maxBuffer: GIT_MAX_BUFFER,
     });
   } catch (err) {
@@ -2794,6 +2892,9 @@ function pathResetVerdict(command, cwd, pattern) {
       continue;
     }
     const verdict = measurePathReset(reset, budget);
+    // #2414: without `--` and a ref the word may be a branch git creates from a
+    // remote, so only a measured uncommitted change counts.
+    if (reset.noSeparator && reset.ref === null && !('dirty' in verdict)) continue;
     if ('dirty' in verdict) {
       const more = verdict.dirty.length > 3 ? ` (+${verdict.dirty.length - 3} more)` : '';
       deny ??= `${shown} — uncommitted changes in ${verdict.dirty.slice(0, 3).join(', ')}${more}`;
@@ -2814,7 +2915,7 @@ function pathResetVerdict(command, cwd, pattern) {
   const restoreMatched = !patternMatched && blocker.commandMatchesBlocked(command, pattern, UNREAD_SEGMENT_MATCH);
   const restoreExplained = resets.some((r) => r.verb === 'restore' && r.ref === null && r.touchesWorktree === true);
   if (deny === null && unmeasurable === null && (
-    (patternMatched && (!resets.some((r) => r.kind === 'same-ref' && r.verb === 'checkout') || hasUnreadResetSegment(command, pattern)))
+    (patternMatched && (!resets.some((r) => r.kind === 'same-ref' && r.verb === 'checkout' && !r.noSeparator) || hasUnreadResetSegment(command, pattern)))
     || (restoreMatched && (!restoreExplained || hasUnreadResetSegment(command, pattern))))) {
     unmeasurable = envAliasUnfollowed(command) ? ENV_ALIAS_REASON
       : `${patternMatched ? 'git checkout -- <path>' : 'git restore <path>'} — form not readable, path not measurable`;
@@ -2838,6 +2939,213 @@ function pathResetVerdict(command, cwd, pattern) {
   }
   return { deny: deny ?? unmeasurable, notices, unreadCommand };
 }
+
+// ---------------------------------------------------------------------------
+// #2414 — whole-tree stash, whole-tree staging, skipped git hooks
+// ---------------------------------------------------------------------------
+
+/**
+ * Per subcommand, the options whose value may be the NEXT word (`short`,
+ * `long`) and the short ones with an attached value only (`attached`): a
+ * message that reads `-n` or `--no-verify` is no flag.
+ */
+const VALUE_OPTIONS = {
+  stash: { short: 'm', attached: '', long: ['--message', '--pathspec-from-file'] },
+  add: { short: '', attached: '', long: ['--chmod', '--pathspec-from-file'] },
+  commit: {
+    short: 'mFCct',
+    attached: 'uS',
+    long: ['--message', '--file', '--reuse-message', '--reedit-message', '--template', '--author', '--date', '--fixup', '--squash', '--cleanup', '--trailer', '--pathspec-from-file'],
+  },
+  push: { short: 'o', attached: '', long: ['--push-option', '--receive-pack', '--exec', '--repo'] },
+};
+
+/** `git stash` subcommands that take nothing out of the working tree. */
+const STASH_FREE = new Set(['list', 'show', 'pop', 'apply', 'branch']);
+/** A pathspec naming the whole directory or tree, and one that only excludes. */
+const WHOLE_PATHSPEC = /^(?:\.\/?|\*|:|:\/[.*]?)$/;
+const EXCLUDE_PATHSPEC = /^:(?:[!^]|\(exclude\))/;
+
+/**
+ * Split the words after a VALUE_OPTIONS subcommand into options and operands.
+ *
+ * @param {'stash'|'add'|'commit'|'push'} sub
+ * @param {Array<{ text: string }>} words
+ * @returns {{ has: (letter: string|null, name: string, min?: number) => boolean, operands: Array<{ text: string }> }}
+ *   `has`: the short letter or the long name was given; `min` is the length
+ *   from which git accepts a prefix of the name as unique
+ */
+function readGitOptions(sub, words) {
+  const { short, attached, long } = VALUE_OPTIONS[sub];
+  const letters = new Set();
+  const longs = [];
+  const operands = [];
+  for (let i = 0; i < words.length; i++) {
+    const { text } = words[i];
+    if (text === '--') { operands.push(...words.slice(i + 1)); break; }
+    if (!text.startsWith('-') || text === '-') { operands.push(words[i]); continue; }
+    if (text.startsWith('--')) {
+      longs.push(text.split('=')[0]);
+      if (!text.includes('=') && text.length > 3 && long.some((name) => name.startsWith(text))) i++;
+      continue;
+    }
+    for (let k = 1; k < text.length; k++) {
+      if (short.includes(text[k])) { if (k === text.length - 1) i++; break; }
+      letters.add(text[k]);
+      if (attached.includes(text[k])) break;
+    }
+  }
+  const has = (letter, name, min = name.length) => letters.has(letter) || longs.some((l) => l.length >= min && name.startsWith(l));
+  return { has, operands };
+}
+
+/** Whether the pathspecs leave the call on the whole directory or tree. */
+function namesWholeTree(paths) {
+  const included = paths.filter((t) => !EXCLUDE_PATHSPEC.test(t.text));
+  return included.length === 0 || included.some((t) => WHOLE_PATHSPEC.test(t.text));
+}
+
+/**
+ * Every git call of the line, shell payloads included, with its subcommand, the
+ * words after it and its directory (null when unknown, as for a path reset).
+ *
+ * NAMED CEILING (BV-004): a call only a runner builds (`xargs git stash`, `find
+ * … -exec git commit -n`), an alias from a config file and a payload nested past
+ * MAX_PAYLOAD_DEPTH are not read. REVISIT TRIGGER: one of them in an incident.
+ *
+ * @param {string} command
+ * @param {string|null} cwd
+ * @param {number} [depth]
+ * @returns {Array<{ sub: string|undefined, words: Array<{ text: string }>, dir: string|null, hooksPathOverridden: boolean, globals: Array<{ text: string }>, builtByPayload: boolean }>}
+ */
+function flatGitCalls(command, cwd, depth = 0) {
+  const { calls, payloads } = expandedWalks.get(walkKey(command, cwd)) ?? walkExpandedCalls(command, cwd);
+  const out = calls.map(({ segment, index, dir }) => {
+    const { dir: gitDir, subAt, hooksPathOverridden } = gitGlobals(segment, index, dir);
+    return { sub: segment[subAt]?.text, words: argvWords(segment, subAt + 1), dir: gitDir, hooksPathOverridden, globals: segment.slice(index + 1, subAt), builtByPayload: depth > 0 };
+  });
+  if (depth < MAX_PAYLOAD_DEPTH) for (const payload of payloads) out.push(...flatGitCalls(payload, null, depth + 1));
+  return out;
+}
+
+/** Whether every `git stash` call read on the line leaves the tree's uncommitted changes in place. */
+function onlyFreeStashCalls(command, cwd) {
+  const stashes = flatGitCalls(command, cwd).filter((c) => c.sub === 'stash');
+  return stashes.length > 0 && stashes.every((c) => STASH_FREE.has(c.words[0]?.text));
+}
+
+/**
+ * Rule `git-stash-whole-tree`: a `git stash [push|save]` that names no path
+ * takes every uncommitted change of the tree, measured like a path reset
+ * (measurePathReset). Which session made a change is not measurable from git,
+ * so any uncommitted change is a hit; a clean tree is none.
+ *
+ * @param {string} command
+ * @param {string} cwd
+ * @returns {{ label: string, dir: string|null, unmeasurable?: true }|null}
+ */
+function wholeTreeStash(command, cwd) {
+  const budget = { deadline: performance.now() + PATH_RESET_BUDGET_MS };
+  let unmeasurable = null;
+  for (const call of flatGitCalls(command, cwd)) {
+    if (call.sub !== 'stash') continue;
+    const first = call.words[0]?.text;
+    const named = first !== undefined && !first.startsWith('-');
+    if (named && first !== 'push' && first !== 'save') continue;
+    const { has, operands } = readGitOptions('stash', named ? call.words.slice(1) : call.words);
+    if (has('h', '--help')) continue;
+    // The operands of `save` are the message, never a path.
+    const paths = first === 'save' ? [] : operands;
+    if (has(null, '--pathspec-from-file', 5) || !namesWholeTree(paths)) continue;
+    const untracked = has('a', '--all', 4) ? ['--untracked-files=normal', '--ignored=traditional']
+      : has('u', '--include-untracked', 4) ? ['--untracked-files=normal'] : undefined;
+    const verdict = measurePathReset({ dir: call.dir, builtByPayload: call.builtByPayload, paths, whole: paths.length === 0, untracked }, budget);
+    if ('dirty' in verdict) {
+      const more = verdict.dirty.length > 3 ? ` (+${verdict.dirty.length - 3} more)` : '';
+      return { label: `git stash without a path — takes every uncommitted change: ${verdict.dirty.slice(0, 3).join(', ')}${more}`, dir: call.dir };
+    }
+    if ('unmeasurable' in verdict) {
+      unmeasurable ??= { label: `git stash without a path — tree not measurable (${verdict.unmeasurable})`, dir: call.dir, unmeasurable: true };
+    }
+  }
+  return unmeasurable;
+}
+
+/**
+ * Rule `git-add-all`: `git add -A|--all|.|:/` and `git commit -a` stage
+ * whatever the tree holds. `git add -A <path>` names its files and is no hit.
+ *
+ * @param {string} command
+ * @param {string} cwd
+ * @returns {{ label: string, dir: string|null }|null}
+ */
+function wholeTreeStaging(command, cwd) {
+  for (const { sub, words, dir } of flatGitCalls(command, cwd)) {
+    if (sub !== 'add' && sub !== 'commit') continue;
+    const { has, operands } = readGitOptions(sub, words);
+    if (has(sub === 'add' ? 'n' : null, '--dry-run', 4)) continue;
+    if (sub === 'commit') {
+      if (has('a', '--all', 4)) return { label: 'git commit -a', dir };
+      continue;
+    }
+    if (has(null, '--pathspec-from-file', 5)) continue;
+    if (operands.length === 0 ? has('A', '--all', 4) : namesWholeTree(operands)) return { label: `git add ${operands[0]?.text ?? '-A'}`, dir };
+  }
+  return null;
+}
+
+/**
+ * Whether the hooks directory a call sets for itself (`-c core.hooksPath=<path>`,
+ * the last one wins) runs hooks: `missing` when the value is empty or names no
+ * directory (`/dev/null`), `unknown` when the guard cannot read it (an
+ * expansion, `--config-env`, a relative path in an unknown directory). Git takes
+ * a relative value from the top of the worktree, not from the call's directory.
+ *
+ * NAMED CEILING (BV-004): an existing directory without hooks counts as
+ * `present`. REVISIT TRIGGER: a commit or push that skipped its hooks that way.
+ *
+ * @param {Array<{ text: string }>} globals - git's words before the subcommand
+ * @param {string|null} dir
+ * @returns {'present'|'missing'|'unknown'}
+ */
+function hooksPathState(globals, dir) {
+  const at = globals.findLastIndex((t) => /^(?:--config-env=)?core\.hookspath=/i.test(t.text));
+  if (at === -1 || globals[at - 1]?.text !== '-c') return 'unknown';
+  const text = globals[at].text.slice('core.hooksPath='.length);
+  if (text === '') return 'missing';
+  const base = path.isAbsolute(text) || text.startsWith('~') ? path.sep : dir && (gitRead(dir, ['rev-parse', '--show-toplevel']) ?? dir);
+  const target = literalDir(base, { text });
+  if (target === null) return 'unknown';
+  return fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() ? 'present' : 'missing';
+}
+
+/**
+ * Rule `git-no-verify`: a `git commit` or `git push` told to skip the repo's
+ * hooks. `git push -n` is `--dry-run` and no hit; a hooks directory the guard
+ * cannot read only warns (`warnOnly`).
+ *
+ * @param {string} command
+ * @param {string} cwd
+ * @returns {{ label: string, dir: string|null, warnOnly?: true }|null}
+ */
+function skippedHooks(command, cwd) {
+  let unread = null;
+  for (const { sub, words, dir, hooksPathOverridden, globals } of flatGitCalls(command, cwd)) {
+    if (sub !== 'commit' && sub !== 'push') continue;
+    const state = hooksPathOverridden ? hooksPathState(globals, dir) : 'present';
+    if (state === 'missing') return { label: `git -c core.hooksPath=<no hooks directory> ${sub}`, dir };
+    if (state === 'unknown') unread ??= { label: `git ${sub} with a core.hooksPath the guard cannot read`, dir, warnOnly: true };
+    if (readGitOptions(sub, words).has(sub === 'commit' ? 'n' : null, '--no-verify', 9)) return { label: `git ${sub} --no-verify`, dir };
+  }
+  return unread;
+}
+
+/** #2414 — the reader of each typed rule; each returns the first hit or null. */
+const GIT_CALL_RULES = {
+  'stash-whole-tree': wholeTreeStash,
+  'add-whole-tree': wholeTreeStaging,
+  'hooks-skipped': skippedHooks,
+};
 
 /**
  * The silent hookless case of #1732: a LINKED worktree whose relative
@@ -3635,6 +3943,29 @@ async function main() {
         continue; // unreachable (blockCommand never returns) — kept for clarity
       }
 
+      // #2414 — whole-tree stash (measured), whole-tree staging, skipped hooks:
+      // decided per git call by its argv; the rule's `pattern` is a label.
+      if (Object.hasOwn(GIT_CALL_RULES, rule.type ?? '')) {
+        const hit = GIT_CALL_RULES[rule.type](command, shellCwd);
+        if (hit === null) continue;
+        const meta = {
+          targetClass: classifyTarget(hit.dir ?? shellCwd, { projectDir }),
+          ruleClass: rule.class,
+          ...(hit.unmeasurable ? { caseId: `${id}/unmeasurable` } : {}),
+        };
+        if (severity !== 'block' || hit.warnOnly) {
+          // #1974 R1: on the unexpanded re-read only a block names the deny.
+          if (unexpanded) continue;
+          const msg = `pre-bash-destructive-guard: ${hit.label} (rule: ${id}) — ${rationale}`;
+          notices.push(msg);
+          if (!softened) process.stderr.write(`⚠ ${msg}\n`);
+          emitSoftened(id, meta);
+          continue;
+        }
+        await blockCommand(hit.label, id, rationale, lineCommand, sessionId, meta);
+        continue; // unreachable (blockCommand never returns) — kept for clarity
+      }
+
       // The rm-rf-destructive rule also fires for recursive+force rm flag variants
       // the literal "rm -rf" pattern misses (`rm -r -f`, `rm -fr`) — #641 gap closure.
       // #1944 point 1: each literal-variable reading is matched too (union).
@@ -3646,8 +3977,10 @@ async function main() {
       if (severity === 'warn') {
         // #1974 R1: on the unexpanded re-read only a block names the deny.
         if (unexpanded) continue;
-        // Special: git-stash-any — only warn when stash is non-empty
+        // Special: git-stash-any — only warn when stash is non-empty, and never
+        // on list/show/pop/apply/branch (#2414)
         if (id === 'git-stash-any') {
+          if (onlyFreeStashCalls(command, shellCwd)) continue;
           const nonEmpty = await isGitStashNonEmpty(projectDir);
           if (!nonEmpty) {
             // Empty stash — silent allow
@@ -3668,7 +4001,7 @@ async function main() {
             ...(sessionId ? { session_id: sessionId } : {}),
             rule: id,
             ...measurementFields(id),
-            command_hash: hashCommand(command),
+            command_hash: hashCommand(lineCommand),
           });
         } catch {
           // Best-effort — telemetry must never block or alter the guard decision.
@@ -3680,6 +4013,7 @@ async function main() {
       if (severity === 'block') {
         // #2090 — what the denied command aimed at, for the block event only.
         let blockMeta = {};
+        let way = '';
         // Special: rm-rf-destructive — path exception
         if (id === 'rm-rf-destructive') {
           const ruleAllowlist = Array.isArray(rule['path-allowlist']) ? rule['path-allowlist'] : [];
@@ -3726,9 +4060,10 @@ async function main() {
           if (/\bmktemp\b/.test(command) && targets.some((t) => BARE_VARIABLE_RE.test(t.text))) {
             await blockCommand(pattern, id, `${rationale} ${MKTEMP_CLEANUP_HINT}`, lineCommand, sessionId, { caseId: `${id}/mktemp-variable`, targetClass: 'unknown' });
           }
+          way = deleteWay(targets.find((t) => !allowed(t)), cwd);
         }
         // #1957 fix cycle 3: name the env-defined alias the guard cannot follow.
-        const why = pattern.startsWith('git ') && envAliasUnfollowed(command) ? `${ENV_ALIAS_REASON}. ${rationale}` : rationale;
+        const why = pattern.startsWith('git ') && envAliasUnfollowed(command) ? `${ENV_ALIAS_REASON}. ${rationale}` : `${rationale} ${way}`.trim();
         // #2090 — git-reset-hard: a clean tree loses nothing the reflog does
         // not keep. Measured only here, after the rule matched as `block`.
         let ruleClass = rule.class;
@@ -3746,16 +4081,18 @@ async function main() {
       // Unknown severity → skip (conservative allow for unknown future severities)
     }
   };
+  // #2412: once, for the whole line only; payloads of a second shell keep their braces.
+  const readable = blocker.neutralizeQuotedJq(command);
   try {
-    await evaluateRules(command);
+    await evaluateRules(readable);
   } catch (e) {
     if (!(e instanceof BraceBudgetError)) throw e;
     // A named rule that matches the line read WITHOUT brace expansion blocks
     // under its own name (blockCommand never returns). Anything else — no
     // match, a warn-only match, or a read that throws — ends in the budget
     // deny: a line past the brace budget is never allowed.
-    const reading = withoutBraceExpansion(command);
-    if (reading !== command) {
+    const reading = withoutBraceExpansion(readable);
+    if (reading !== readable) {
       try {
         await evaluateRules(reading, { unexpanded: true });
       } catch {

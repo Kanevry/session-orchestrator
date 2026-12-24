@@ -578,13 +578,12 @@ See shared partial for full shell command. Issue #189.
 ---
 
 <!-- @include _shared-template.md#vault-registration -->
-## Step D6.6: Vault-Registration Prompt (Product Repos) (#190)
+## Step D6.6: Vault-Registration Hint (Product Repos) (#190)
 
 Canonical implementation in [`_shared-template.md#vault-registration`](_shared-template.md).
 
-Mirrors standard-template Step 5.5. If standard already ran it and the user accepted,
-`hasVaultConfig` returns true and this step is a no-op. See shared partial for full detection
-script, prompt text, YAML block, and examples. Issue #190.
+Mirrors standard-template Step 5.5: a hint in the summary, no question. See shared partial for full detection
+script, hint text, YAML block, and examples. Issue #190.
 
 ---
 

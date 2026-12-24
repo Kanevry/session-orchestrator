@@ -27,7 +27,7 @@
  * @module scripts/runtime-readiness
  */
 
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -90,6 +90,9 @@ Target (pick one; default: the install this script belongs to):
                 also reports codex --version against the 0.160.0 minimum
                 (advisory: warns, never changes the exit code)
   --claude      Check the install Claude Code uses (claude plugin list --json)
+
+Every report also names the running Node.js version against the minimum in the
+install's package.json (advisory: warns, never changes the exit code).
 
 Options:
   --repair      When not ready, install the runtime deps in the target
@@ -370,6 +373,27 @@ export function repairAndRecheck(before, { spawn = spawnNativeSync } = {}) {
 }
 
 /**
+ * Compare a Node.js version with the install's `engines.node` lower bound.
+ * Advisory like the Codex version: hooks may run on another Node than this one.
+ * @param {string} root
+ * @param {string} [version] the running Node, without `v`
+ * @returns {{ version: string, required: string|null, status: 'ok'|'warn'|'unmeasurable' }}
+ */
+export function checkNodeVersion(root, version = process.versions.node) {
+  let required = null;
+  try {
+    const engines = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))?.engines?.node;
+    if (typeof engines === 'string') required = engines.trim();
+  } catch { /* unreadable package.json: reported as unmeasurable */ }
+  // Ceiling: reads only the `>=X.Y.Z` form this package declares; any other range is unmeasurable.
+  const min = /^>=(\d+)\.(\d+)\.(\d+)$/.exec(required ?? '')?.slice(1).map(Number);
+  const have = /^(\d+)\.(\d+)\.(\d+)/.exec(version)?.slice(1).map(Number);
+  if (!min || !have) return { version, required, status: 'unmeasurable' };
+  const diff = have.map((n, i) => n - min[i]).find((d) => d !== 0) ?? 0;
+  return { version, required, status: diff < 0 ? 'warn' : 'ok' };
+}
+
+/**
  * Human-readable rendering of a report.
  * @param {ReturnType<typeof buildReport> & { repaired?: object }} report
  * @param {{ repairRequested?: boolean }} [opts]
@@ -389,6 +413,12 @@ export function formatHuman(report, { repairRequested = false } = {}) {
   if (report.repaired) {
     lines.push(`repair: ran ${report.repaired.argv.join(' ')} (exit ${report.repaired.rc}); `
       + `before: ${report.repaired.before.missing.length} missing`);
+  }
+  if (report.node) {
+    const { version, required, status } = report.node;
+    lines.push(status === 'warn'
+      ? `⚠ node: ${version} runs this check, but the plugin needs ${required}`
+      : `node: ${version}${status === 'ok' ? ` (needs ${required})` : ' (required version not readable)'}`);
   }
   if (report.codex) {
     // Advisory only (#1919): never changes `ready` or the exit code.
@@ -444,8 +474,10 @@ export function main(argv, { spawn = spawnNativeSync, env = process.env, stdout 
     // not "not ready", and no reason to run npm.
     const unmeasured = (r) => r.ownerConfig.reason === 'probe-failed' && r.missing.length === 0;
     if (values.repair && !report.ready && !unmeasured(report)) report = repairAndRecheck(report, { spawn });
-    // #1919: additive `codex` key, --codex only, after the re-check (which
-    // replaces the report). Advisory: the exit code below ignores it.
+    // Additive `node` key (#2194) and, --codex only, `codex` key (#1919), after
+    // the re-check (which replaces the report). Advisory: the exit code below
+    // ignores both.
+    report = { ...report, node: checkNodeVersion(root) };
     if (values.codex) {
       report = { ...report, codex: checkCodexVersion({ spawn }) };
     }

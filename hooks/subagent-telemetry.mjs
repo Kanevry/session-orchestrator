@@ -155,7 +155,7 @@ function jsonlPath() {
  * a usage-free and an unreadable transcript — then read large transcripts
  * streamed instead of skipping them.
  */
-const MAX_TRANSCRIPT_BYTES = 50 * 1024 * 1024; // ~50 MB
+export const MAX_TRANSCRIPT_BYTES = 50 * 1024 * 1024; // ~50 MB
 
 /**
  * Tail window scanned backwards to join a stop event to its own start record (#917).
@@ -463,6 +463,10 @@ function readStdinJson() {
  * ITS OWN turns carried the split, even if another tier's turns did.
  *
  * @param {string|undefined|null} transcriptPath — absolute path from stdin
+ * @param {{ accept?: (row: object) => boolean, onInvalidLine?: () => void }} [opts]
+ *   Only for the main session's transcript (#2436, `coordinatorCost()` in
+ *   scripts/lib/session-token-rollup.mjs): `accept` picks usage rows BEFORE the
+ *   dedup. This hook passes neither, so every usage row of a subagent counts.
  * @returns {{ tokenInputUncached: number|null, tokenCacheRead: number|null,
  *   tokenCacheCreation: number|null, tokenCacheCreation1h: number|null,
  *   tokenOutput: number|null, model: string|null,
@@ -471,7 +475,7 @@ function readStdinJson() {
  *     token_cache_read: number, token_cache_creation: number,
  *     token_cache_creation_1h?: number, token_output: number }>|null }}
  */
-function extractTranscriptUsage(transcriptPath) {
+export function extractTranscriptUsage(transcriptPath, { accept, onInvalidLine } = {}) {
   const nullResult = {
     tokenInputUncached: null,
     tokenCacheRead: null,
@@ -521,11 +525,13 @@ function extractTranscriptUsage(transcriptPath) {
       try {
         obj = JSON.parse(trimmed);
       } catch {
+        onInvalidLine?.();
         continue; // skip a single malformed line, keep parsing the rest
       }
       if (!obj || obj.type !== 'assistant') continue;
       const usage = obj.message?.usage;
       if (!usage || typeof usage !== 'object') continue;
+      if (accept && !accept(obj)) continue;
 
       // Dedup by requestId — keep the LAST usage block per id (#950). The
       // repeats are cumulative streaming snapshots, so overwriting is what

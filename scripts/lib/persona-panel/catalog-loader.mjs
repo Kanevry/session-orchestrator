@@ -281,7 +281,7 @@ export function validatePersonaSpec(rawSpec, sourcePath) {
       pushError(
         'model',
         'enum',
-        `model must be one of ${[...ALLOWED_MODEL_ALIASES].join('|')} or a full model ID like "claude-opus-5-5" (got ${JSON.stringify(m)})`,
+        `model must be one of ${[...ALLOWED_MODEL_ALIASES].join('|')} or a full model ID like "claude-opus-5-6" (got ${JSON.stringify(m)})`,
       );
     }
   }
@@ -617,7 +617,7 @@ function resolvePersonasRoot(opts) {
  *   (d) Two personas share `name` → throw DuplicateNameError
  *
  * @param {{personasDir?: string, projectRoot?: string}} [opts]
- * @returns {Promise<Map<string, {persona: object, frontmatter: object, body: string, sourcePath: string}>>}
+ * @returns {Promise<Map<string, {persona: object, frontmatter: object, body: string, sourcePath: string, sourceWarning?: string}>>}
  */
 export async function loadCatalog(opts = {}) {
   return readCatalog(opts, false);
@@ -686,7 +686,17 @@ async function readCatalog(opts, checkBeforeFallback) {
       const existing = map.get(name);
       throw new DuplicateNameError(name, existing.sourcePath, result.sourcePath);
     }
+    // Check citation coverage only. The panel verifies the resolved files.
+    const { tier, context_files, evaluation_criteria } = result.persona;
+    const withoutSource = tier === 'domain-expert' && evaluation_criteria.some(
+      (criterion) => !context_files.some(
+        (file) => file.kind === 'project'
+          // `docs/slo.md:12` and `docs/slo.md#limit` cite docs/slo.md too.
+          && [...criterion.matchAll(/`([^`]+)`/g)].some(([, cited]) => cited.replace(/[:#].*$/, '') === file.path),
+      ),
+    );
     map.set(name, {
+      ...(withoutSource && { sourceWarning: 'without source' }),
       persona: result.persona,
       frontmatter: result.frontmatter,
       body: result.body,
@@ -724,6 +734,8 @@ export async function loadPanelCatalog(opts = {}) {
     projectRoot: realpathSync(new URL('../../../', import.meta.url)),
     personasDir: 'skills/persona-panel/presets',
   });
+  // A bundled preset can never cite a file of this project: the panel says so once.
+  for (const entry of catalog.values()) delete entry.sourceWarning;
   return { catalog, source: 'plugin-presets' };
 }
 

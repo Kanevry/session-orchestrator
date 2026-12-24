@@ -369,11 +369,17 @@ function waveForRecord(root, attribution, payload) {
   const waveNum = Number(scope.wave);
   if (!Number.isInteger(waveNum) || waveNum <= 0) return {};
 
-  const nativeIds = readProcessLocalSessionIds();
+  let nativeIds = readProcessLocalSessionIds();
   // A reused semantic label is weaker than a raw binding. The scope guard
   // intentionally accepts any matching key. Telemetry must not borrow a
   // peer's wave when a raw id is present, even under the legacy spelling.
   const hasRaw = scope.session_id !== undefined || scope.session !== undefined;
+  // Cursor and Pi have no native env id (#2535): the id the record itself
+  // carries is the only one, and it must still equal the manifest's raw binding.
+  const platform = (process.env.SO_PLATFORM || '').trim();
+  if (hasRaw && nativeIds.length === 0 && (platform === 'cursor' || platform === 'pi')) {
+    nativeIds = [payload.session_id].filter((id) => typeof id === 'string' && id !== '');
+  }
   if (hasRaw && !nativeIds.includes(manifestSessionBinding(scope).session_id)) return {};
   // For a label-only manifest, compare only a lock-confirmed label. A label
   // spelled like our raw id is not evidence that the manifest is ours.

@@ -8,6 +8,7 @@
  */
 import { statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -48,7 +49,8 @@ const HELP = [
   'Exit codes:',
   '  0  status ok, findings or skipped',
   '  1  status degraded (the mode could not do its job)',
-  '  2  usage error (unknown mode or flag, bad --ref, mode not available in this build)',
+  '  2  usage error (unknown mode or flag, bad --ref, mode not available in this build,',
+  '     a dependency of the mode missing)',
   '     or the mode crashed / returned a malformed result',
   '',
   'Example:',
@@ -147,7 +149,13 @@ export async function main(argv = process.argv.slice(2)) {
     result = await mod.run({ repoRoot: opts.repoRoot, ref: opts.ref, env: process.env, now: new Date() });
   } catch (err) {
     if (mod === undefined && err instanceof Error && 'code' in err && err.code === 'ERR_MODULE_NOT_FOUND') {
-      process.stderr.write(`${PREFIX} mode ${opts.mode} not available in this build\n`);
+      // Only this CLI's own loader asks for the mode file (or its bundled
+      // chunk). Any other importer means the mode exists and lost a dependency.
+      const specifier = /^Cannot find (?:package|module) '([^']+)'/.exec(err.message)?.[1];
+      const ownLoader = err.message.endsWith(` imported from ${fileURLToPath(import.meta.url)}`);
+      process.stderr.write(ownLoader || !specifier
+        ? `${PREFIX} mode ${opts.mode} not available in this build\n`
+        : `${PREFIX} mode ${opts.mode} failed: missing dependency '${specifier}', the installation is incomplete\n`);
       return EXIT_USAGE;
     }
     process.stderr.write(`${PREFIX} mode ${opts.mode} failed: ${err instanceof Error ? `${err.name}: ${err.message.split('\n')[0]}` : String(err)}\n`);

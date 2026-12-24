@@ -15,7 +15,7 @@
  *   --fleet-dir/--since  newest of uebergabe-<name>.md, uebergabe-<name>-*.md,
  *                    <name>-zug-*.md in <dir> modified at or after <iso> or
  *                    epoch ms (the session's start, e.g. `startedAt` of its
- *                    ~/.claude/sessions entry): session names repeat across days, so an
+ *                    sessions entry under the active Claude config directory): session names repeat across days, so an
  *                    older file of the same name is a predecessor's (#1639 F1)
  *   --name           the session name; queue titles read `<name>: <point>`
  *                    (required with --fleet-dir and with --apply)

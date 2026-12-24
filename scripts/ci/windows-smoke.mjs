@@ -175,6 +175,41 @@ if (!isMainModule(import.meta.url)) {
       fs.mkdirSync(dir, { recursive: true });
     }
     const node = `"${process.execPath}"`;
+    await probe('Codex Windows workflow banner', () => {
+      const { hooks } = JSON.parse(fs.readFileSync(path.join(repo, 'hooks/hooks-codex.json'), 'utf8'));
+      const banner = hooks.SessionStart.flatMap((group) => group.hooks)
+        .find((hook) => hook.command?.includes('Session Orchestrator'));
+      const r = spawnSync('cmd.exe', ['/d', '/s', '/c', `"${banner.commandWindows}"`], {
+        cwd: work, env, encoding: 'utf8', timeout: 5000, windowsVerbatimArguments: true,
+      });
+      const workflows = ['session', 'go', 'close'];
+      record('Codex Windows workflow banner', r.status === 0 && workflows.every((skill) =>
+        r.stdout.includes(`$session-orchestrator:${skill}`)
+        && fs.existsSync(path.join(repo, '.codex-plugin/skills', skill, 'SKILL.md'))),
+      { exit: r.status, output: r.stdout, error: r.error?.message ?? r.stderr });
+    });
+    await probe('native Windows MCP handshake', () => {
+      const messages = [
+        { jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+          protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'codex-mcp-client', version: '1' },
+        } },
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+        { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+      ];
+      const r = spawnSync(process.execPath, [path.join(repo, 'scripts/mcp-server.mjs')], {
+        cwd: work, env, encoding: 'utf8', timeout: 5000,
+        input: messages.map((message) => JSON.stringify(message)).join('\n') + '\n',
+      });
+      const replies = (r.stdout ?? '').trim().split(/\r?\n/).map(parseJson);
+      const [init, list] = replies;
+      const names = list?.result?.tools?.map((tool) => tool.name) ?? [];
+      record('native Windows MCP handshake', r.status === 0
+        && replies.length === 2 && init?.id === 1 && list?.id === 2
+        && init.result?.protocolVersion === '2024-11-05'
+        && init.result?.serverInfo?.name === 'session-orchestrator'
+        && names.includes('session_config') && names.includes('session_metrics'),
+      { exit: r.status, tools: names, error: r.error?.message ?? r.stderr });
+    });
     await probe('gate capture', async () => {
       const r = await runCheck(`${node} -e "console.log('out-äöü-€'); console.error('err-line')"`, { repoRoot: work, cwd: work, env });
       record('gate capture', r.status === 'pass' && r.fullOutput.includes('out-äöü-€') && r.fullOutput.includes('err-line'), r.fullOutput);

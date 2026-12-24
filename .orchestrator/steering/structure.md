@@ -14,7 +14,7 @@
 | `commands/` | Two command files (`/session`, `/templates-ack`). The other 34 slash commands are skills with explicit `user-invocable: true` — one definition per name (a command + same-named skill lists twice in the `/` picker); measured 2026-12-17 in the working tree on HEAD `811c0464` (census below) |
 | `agents/` | 14 sub-agent definitions (YAML frontmatter + Markdown body, + `schemas/` subdirectory). The authoring spec is NOT here — it lives in `docs/agent-authoring.md`, because Claude Code registers every `agents/*.md` as a dispatchable agent by directory convention |
 | `hooks/` | Hook event matchers + handlers (19 matcher entries / 31 plugin-wired handler files [33 on-disk; the extra two are Husky-wired or wired only in the Codex manifest — see Inventory below], 10 distinct events; measured 2026-11-20 @ f8a432df) |
-| `.orchestrator/policy/` | Runtime policy: `blocked-commands.json` (18 rules — 14 `severity: block`, 4 `severity: warn`); measured 2026-10-27 @ c47d0fd7 (census below) |
+| `.orchestrator/policy/` | Runtime policy: `blocked-commands.json` (21 rules — 16 `severity: block`, 5 `severity: warn`); measured 2026-12-22, #2414 (census below) |
 | `.orchestrator/steering/` | This directory — persistent stable context docs |
 | `.orchestrator/metrics/` | Runtime JSONL telemetry: sessions, learnings, autopilot, events, subagents |
 | `.claude/rules/` | 32 always-on rule files loaded by Claude Code; measured 2026-11-20 @ f8a432df |
@@ -45,7 +45,7 @@
 - **Validators:** 48 `scripts/lib/validate/check-*.mjs` modules — measured 2026-11-20 @ f8a432df (`ls scripts/lib/validate/check-*.mjs | wc -l`); 45 are referenced by `scripts/validate-plugin.mjs`, the other three (`check-test-cousins`, `check-test-fixture-shapes`, `check-test-value-bans`) by `.gitlab-ci.yml` / `.husky/pre-commit`.
 - **ADRs:** 22 — measured 2026-11-20 @ f8a432df (`ls docs/adr/*.md | wc -l`): 18 numbered `00NN-*.md` plus 4 dated `2026-05-10-*.md` records.
 - **Tests:** 900+ test files — a floor, because the exact count moves with every new test file; measured 2026-11-20 @ f8a432df: `find tests -name '*.test.mjs' | wc -l` → 900. The runtime test-case total is only knowable from a `npm test` run; the static floor is 18,754 `it()`/`test()` definitions (`rg -c --no-filename -e '^\s*(it|test)(\.\w+)?\(' tests --glob '*.test.mjs'`, summed) and the real number is higher because of parameterised blocks.
-- **Destructive-command policy:** 18 rules, 14 blocking and 4 warning — measured 2026-11-20 @ f8a432df (`node -e` count of `.rules[].severity` in `.orchestrator/policy/blocked-commands.json`). The total includes both blocking and warning rules.
+- **Destructive-command policy:** 21 rules, 16 blocking and 5 warning — measured 2026-12-22, #2414 (`node -e` count of `.rules[].severity` in `.orchestrator/policy/blocked-commands.json`). The total includes both blocking and warning rules.
 
 ## Key Skills (frequently referenced)
 

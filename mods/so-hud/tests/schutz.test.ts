@@ -577,6 +577,24 @@ test('outwardHeadless deny still asks where a surface is attached', headlessDeny
   expect(w.receipts[0]).toMatchObject({ ergebnis: 'ausgefuehrt' })
 })
 
+// Catches (GH#102): the English dialog offering English labels while the gate still compares the German ones, so no
+// answer ever confirms (or the collision's second option writes instead of suggesting a worktree).
+const english = { options: { soRoot: '/so', strictness: 'ausgewogen', language: 'en' } }
+test('language en: the two English confirmations run the push exactly once', english, async ($, on) => {
+  const w = world(on, { answer: (_q, labels) => labels.find(l => l === 'Continue to confirmation' || l === 'Run exactly once now') ?? null })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.tool.call(bash('git push origin main'))
+  expect(w.runs).toEqual(['Bash'])
+  expect(w.asks[0]).toContain('Outgoing commits to origin/main: 1')
+  expect(w.asks[1]).toContain('exactly once now?')
+})
+test('language en: "Suggest a worktree" writes nothing and names the command', english, async ($, on) => {
+  const w = world(on, { peers: [peer('peer-b', ['src/'])], answer: () => 'Suggest a worktree' })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  expect(JSON.stringify(await $.tool.call(edit))).toContain('git -C /repo worktree add')
+  expect(w.runs).toEqual([])
+})
+
 // ---- Collisions (F8) -----------------------------------------------------------------
 const collide = [peer('peer-b', ['src/'])]
 // Catches: the collision guard ignoring the profile dial.

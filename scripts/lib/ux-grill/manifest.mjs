@@ -19,7 +19,7 @@
  *   parseManifest(), isLoopbackUrl(), assertLoopbackBaseUrl(), readEnvFile(),
  *   assertGuardedEnvsLoopback(), resolvePersonaCredentials(), manifestHash(),
  *   loadManifest(), loadEnvForBootstrap(), buildBootstrapManifest(), writeBootstrapManifest(),
- *   UX_GRILL_ARTEFACT_IGNORE
+ *   UX_GRILL_ARTEFACT_IGNORE, displayName()
  */
 
 import {
@@ -107,6 +107,29 @@ export class ManifestError extends Error {
     /** @type {string} */
     this.code = code;
   }
+}
+
+/** ANSI CSI / OSC sequences (7-bit ESC and 8-bit CSI forms), removed whole. */
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
+const ANSI_SEQUENCE = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g;
+/** C0 (tab, LF and CR included), DEL, C1 and the bidi format characters — every control character but space. */
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * Manifest text made safe for a MESSAGE — error text, skip labels, a `subject`
+ * (#2331): journey names, route paths, viewport names, a RegExp error that quotes
+ * a manifest pattern and file basenames (#2335). A value carrying `\n[ok] …`, an
+ * ANSI sequence or a bidi override would otherwise forge a line, recolour the
+ * operator's terminal or reorder the text when the run summary or an error is printed.
+ *
+ * Display only: locators (and with them the fingerprints), `scope.name` and
+ * `scope.viewport` keep the raw value, because `compare.mjs` matches a skip
+ * scope against the locator and a changed spelling there would turn a skipped
+ * check into `fixed`.
+ */
+export function displayName(value) {
+  return String(value ?? '').replace(ANSI_SEQUENCE, '').replace(CONTROL_CHARS, ' ');
 }
 
 /**
@@ -247,9 +270,12 @@ export function readEnvFile(absPath, { private: requirePrivate = false, getuid =
     raw = readPrivateFile(absPath, getuid);
   } else {
     try {
-      raw = readFileSync(absPath, 'utf8');
+      raw = readRegularFile(absPath);
     } catch {
-      throw new ManifestError('env-file-missing', `env-file ${path.basename(absPath)} not found`);
+      raw = null;
+    }
+    if (raw === null) {
+      throw new ManifestError('env-file-missing', `env-file ${displayName(path.basename(absPath))} not found or not a regular file`);
     }
   }
 
@@ -265,6 +291,26 @@ export function readEnvFile(absPath, { private: requirePrivate = false, getuid =
     map.set(key, stripQuotes(withoutExport.slice(eq + 1).trim()));
   }
   return map;
+}
+
+/**
+ * Read a file through ONE descriptor: open, `fstat`, read. `O_NONBLOCK` keeps a
+ * FIFO from blocking the open until a writer appears; `fstat` then refuses it (#2335).
+ *
+ * @param {string} absPath
+ * @param {{flags?: number, accept?: (stat: import('node:fs').Stats) => boolean}} [opts] - extra
+ *   open flags, and a check on the opened file beyond "is a regular file"
+ * @returns {string|null} the text, or `null` when the opened file is refused
+ * @throws the raw `fs` error — callers map it, because it carries the absolute path
+ */
+function readRegularFile(absPath, { flags = 0, accept = () => true } = {}) {
+  const fd = openSync(absPath, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | flags);
+  try {
+    const stat = fstatSync(fd);
+    return stat.isFile() && accept(stat) ? readFileSync(fd, 'utf8') : null;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Message for every private-file refusal: names the rule, never the path or a value. */
@@ -294,23 +340,18 @@ function readPrivateFile(absPath, getuid) {
   if (typeof getuid !== 'function') {
     throw new ManifestError('env-file-unsafe', 'env-file outside the repo needs a POSIX owner check, unavailable on this platform');
   }
-  let fd;
+  let text;
   try {
-    // O_NONBLOCK: a FIFO would otherwise block the open before fstat can refuse it.
-    fd = openSync(absPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+    text = readRegularFile(absPath, {
+      flags: fsConstants.O_NOFOLLOW ?? 0,
+      accept: (stat) => stat.uid === getuid() && (stat.mode & 0o777) === 0o600,
+    });
   } catch (err) {
-    if (err?.code === 'ENOENT') throw new ManifestError('env-file-missing', `env-file ${path.basename(absPath)} not found`);
+    if (err?.code === 'ENOENT') throw new ManifestError('env-file-missing', `env-file ${displayName(path.basename(absPath))} not found`);
     throw new ManifestError('env-file-unsafe', ENV_FILE_UNSAFE);
   }
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.uid !== getuid() || (stat.mode & 0o777) !== 0o600) {
-      throw new ManifestError('env-file-unsafe', ENV_FILE_UNSAFE);
-    }
-    return readFileSync(fd, 'utf8');
-  } finally {
-    closeSync(fd);
-  }
+  if (text === null) throw new ManifestError('env-file-unsafe', ENV_FILE_UNSAFE);
+  return text;
 }
 
 /**
@@ -452,9 +493,12 @@ export function loadManifest({ repoRoot, manifestPath = DEFAULT_MANIFEST_PATH, g
   const absolute = path.resolve(repoRoot, manifestPath);
   let text;
   try {
-    text = readFileSync(absolute, 'utf8');
+    text = readRegularFile(absolute);
   } catch {
-    throw new ManifestError('manifest-missing', `manifest ${path.basename(absolute)} not found`);
+    text = null;
+  }
+  if (text === null) {
+    throw new ManifestError('manifest-missing', `manifest ${displayName(path.basename(absolute))} not found or not a regular file`);
   }
 
   const { frontmatter, body } = parseManifest(text);
@@ -512,23 +556,25 @@ export function loadEnvForBootstrap({ repoRoot, envFile, getuid = process.getuid
  * traversal.
  *
  * "Inside" is decided twice and both must hold (#2327): lexically, and on the
- * `realpath` of file and repo root whenever the file resolves (a missing file
- * or dangling link keeps the lexical verdict). A path that is inside by name but whose
- * file or a directory on the way is a symlink out of the repo counts as
+ * `realpath` of file and repo root. A path inside by name that does not resolve
+ * (missing file, dangling link) is `env-file-missing` here and never read: a file
+ * created after this check, in a directory or at a link target outside the repo,
+ * would otherwise be read without the private check (#2335). A path that is
+ * inside by name but whose file or a directory on the way is a symlink out of the repo counts as
  * outside, so the private-file rule applies to it. A last-component symlink
  * is then refused by that rule's `O_NOFOLLOW`, exactly like a directly named
  * outside symlink — one rule for both spellings, no second read path. Only
  * tightening: a lexically outside path never becomes in-repo.
  *
  * BV-004 ceiling: `realpath` and the read are two calls, so a link swapped in
- * between on an in-repo path is read without the private check. That needs
- * write access to the work tree, which already owns the in-repo env-file.
+ * between on an EXISTING in-repo path is read without the private check. That
+ * needs write access to the work tree, which already owns the in-repo env-file.
  * Revisit-Trigger: the in-repo env-file gets its own private-file rule.
  *
  * @param {string} repoRoot
  * @param {string} envFile - the manifest value
  * @returns {{absPath: string, inRepo: boolean}}
- * @throws {ManifestError} `env-file-outside-repo`
+ * @throws {ManifestError} `env-file-outside-repo` or `env-file-missing`
  */
 function resolveEnvFile(repoRoot, envFile) {
   const root = path.resolve(repoRoot);
@@ -537,12 +583,10 @@ function resolveEnvFile(repoRoot, envFile) {
     ? resolveInsideRepo(root, envFile)
     : path.resolve(home ?? envFile);
   const realFile = realOrNull(absPath);
-  // An unresolvable file (missing, dangling link) keeps the lexical verdict:
-  // comparing its UNresolved path with the resolved root would make the answer
-  // depend on how the root is spelled (macOS `/var` → `/private/var`). Nothing
-  // exists to read, so the read reports `env-file-missing` either way.
-  const inRepo = isInside(root, absPath)
-    && (realFile === null || isInside(realOrNull(root) ?? root, realFile));
+  if (realFile === null && isInside(root, absPath)) {
+    throw new ManifestError('env-file-missing', `env-file ${displayName(path.basename(absPath))} not found`);
+  }
+  const inRepo = isInside(root, absPath) && isInside(realOrNull(root) ?? root, realFile);
   return { absPath, inRepo };
 }
 
@@ -764,7 +808,7 @@ export function writeBootstrapManifest({ repoRoot, manifestPath = DEFAULT_MANIFE
   }
   const absolute = path.resolve(repoRoot, manifestPath);
   if (existsSync(absolute)) {
-    throw new ManifestError('manifest-exists', `manifest ${path.basename(absolute)} already exists — refusing to overwrite`);
+    throw new ManifestError('manifest-exists', `manifest ${displayName(path.basename(absolute))} already exists — refusing to overwrite`);
   }
   mkdirSync(path.dirname(absolute), { recursive: true });
   writeFileSync(absolute, text, 'utf8');

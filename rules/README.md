@@ -22,12 +22,13 @@ what vendors where is [`_index.md`](./_index.md).
 
 ## Structure
 
-- **[`always-on/`](./always-on/)** — vendored to *every* consumer repo, whatever its stack (parallel-session discipline, commit discipline, the quality-gate triad).
+- **[`always-on/`](./always-on/)** — vendored by default. `docs-vault` and `pkm-vault` exclude `npm-quality-gates.md`, `test-value.md` and `build-value.md`.
 - **[`opt-in-stack/`](./opt-in-stack/)** — vendored only when the consumer's resolved archetype matches (backend, frontend, Swift, web-security, …).
 - **[`opt-in-domain/`](./opt-in-domain/)** — vendored on archetype match for a specific domain concern (e.g. prompt-caching).
 
-The optional `[archetypes: …]` tag on an `_index.md` entry is the allowlist that
-decides which repos receive an opt-in file; an untagged entry is universal.
+An untagged entry is universal. Use `[archetypes: …]` to include only listed
+archetypes or `[not-archetypes: …]` to exclude them. Sync removes plugin copies
+of excluded rules and preserves local overrides.
 
 ## Authoring
 

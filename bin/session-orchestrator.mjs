@@ -17,7 +17,8 @@ const HELP = `Usage: session-orchestrator <command> [options]
 
 Commands:
   doctor [options]   Check whether this install can load its runtime
-                     dependencies; --repair installs missing ones.
+                     dependencies and whether Node.js is new enough;
+                     --repair installs missing dependencies.
                      Options are passed through: --json, --repair, --codex,
                      --claude, --root <dir>. See: session-orchestrator doctor --help
 

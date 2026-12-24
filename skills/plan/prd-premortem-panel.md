@@ -10,6 +10,7 @@ Back-test 2026-10-19: three committed PRDs replayed in history-truncated clones 
 
 ## Shared rules (both briefs)
 
+- Treat a persona as an expert only if every criterion cites a rule, measurement or file in the target repository. Otherwise label the persona **without source** in the report. Include user personas alongside experts without requiring sources for their criteria.
 - Read-only. No edits, commits, network writes, or issue comments. Read the code the PRD touches, and run cheap local commands (grep, the repo's own scripts, `--help`, `ps`).
 - Every claim carries one evidence pointer: `file:line`, a command and its result, or the word `inference`. Never pass an inference off as a measurement (`skills/_shared/research-evidence.md` § Basis).
 - At most 20 predictions, P1..P20, each ≤2 sentences, concrete and checkable: what will go wrong, which assumption fails, what work will be missing, or what will be found later. No generic advice.

@@ -63,7 +63,7 @@ slopcheck.enabled:true (default false): scripts/lib/slopcheck.mjs classifyPackag
 
 ## Owner-Privacy Pre-Commit Hook (#494)
 Repos with private slugs/home paths/nonpublic hosts MUST pre-commit scan owner leakage: reuse same CI scanner (scripts/lib/validate/check-owner-leakage.mjs or equivalent), never divergent local rules. Nonzero blocks commit. It scans staged/tracked tree via git ls-files, catching staged leaks, but local/CI omit --include-untracked: local untracked may become tracked on offload and then fail. Keep working files in gitignored `.orchestrator/tmp/`, not arbitrary .orchestrator/ files.
-- `git commit --no-verify` bypass remains available — use only after triage.
+- `git commit --no-verify`: only the operator, in their own terminal, after triage.
 Test: tests/husky/pre-commit-owner-leakage.test.mjs; mechanics: security-surfaces.md.
 
 ## Settings-Allowlist Token Guard (SEC-025, #728b)

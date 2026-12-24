@@ -2834,7 +2834,8 @@ export function buildReleaseProof({ target, artifact, commit, receiptAt }) {
  * so {@link readReleaseProof} still validates it) plus `route`, the per-file
  * content digest the registry tarball must reproduce, and `handedOff`.
  * `receiptAt` stays null until the trusted receipt is confirmed; `handedOff.commit`
- * (the commit the workflow builds) is filled in right after the push.
+ * (the commit the workflow builds) is filled in right after the push, or by
+ * `--resume-tail` when the push aborted (#2554).
  *
  * @param {{target: string, artifact: {digest: string, integrity: string}, commit: string|null,
  *   content: {digest: string, count: number}, at: string}} input
@@ -3975,7 +3976,11 @@ export function evaluateInstallCheck(workflowRun, jobs) {
   if (typeof job.conclusion !== 'string' || !job.conclusion.trim()) {
     return { state: 'not-measured', reason: 'completed install job has no conclusion' };
   }
-  return { state: job.conclusion === 'success' ? 'passed' : 'failed', conclusion: job.conclusion };
+  if (job.conclusion === 'success') return { state: 'passed', conclusion: job.conclusion };
+  // Only a job that ran and lost is evidence against the package. Cancelled,
+  // skipped and every other conclusion never finished an install (#2212).
+  if (job.conclusion === 'failure' || job.conclusion === 'timed_out') return { state: 'failed', conclusion: job.conclusion };
+  return { state: 'not-measured', conclusion: job.conclusion, reason: `job "${INSTALL_CHECK_JOB}" ended ${job.conclusion}; the install was not checked` };
 }
 
 async function waitForInstallCheck(repoRoot, target, spec, {
@@ -4025,7 +4030,8 @@ async function waitForInstallCheck(repoRoot, target, spec, {
         url = `${repositoryUrl}/actions/runs/${newest.databaseId}`;
         const view = gh(['run', 'view', String(newest.databaseId), '--repo', repo, '--json', 'jobs']);
         const verdict = evaluateInstallCheck(newest, view?.jobs);
-        if (verdict.state === 'passed' || verdict.state === 'failed') return { ...verdict, url };
+        // A conclusion is final for this attempt: waiting longer only helps after a manual rerun.
+        if (verdict.conclusion !== undefined) return { ...verdict, url };
         reason = verdict.reason;
       } else {
         reason = runs.length
@@ -4638,7 +4644,7 @@ function remoteTagCommit(lsRemoteOutput, tag) {
  *   ensureGithubReleaseImpl?: Function, verifyLiveSiteImpl?: Function, reconcileReleaseImpl?: Function, readImpl?: Function,
  *   reconcileTrustedReleaseImpl?: Function, fetchEvidenceImpl?: Function, writeImpl?: Function, nowImpl?: () => number,
  *   sleepImpl?: (ms: number) => Promise<void>, installWaitMs?: number, resolveRepoSpec?: Function,
- *   readMirrorSettingImpl?: (repoRoot: string) => object, gitRunnerImpl?: Function,
+ *   readMirrorSettingImpl?: (repoRoot: string) => object, gitRunnerImpl?: Function, computeSnapshotTreeImpl?: typeof computeSnapshotTree,
  *   advanceLoadWorktreeImpl?: Function, warn?: (line: string) => void}} [deps]
  *   `runImpl` runs local git (sync); `tailRunImpl` runs every network child (push, fetch, ls-remote);
  *   `gitRunnerImpl` is the github-export runner of the push-URL and plain-push guards. Under a
@@ -4705,16 +4711,46 @@ export async function resumeReleaseTail(repoRoot, target, deps = {}) {
   // stops the GitHub release and the site check (step 6).
   const trusted = read.proof.route === 'trusted-publishing';
   let trustedPending = false;
-  const handedCommit = read.proof.handedOff?.commit;
+  let handedCommit = read.proof.handedOff?.commit;
   if (trusted) {
-    if (typeof handedCommit !== 'string' || !FULL_SHA_RE.test(handedCommit)) {
-      return refuse('proof', `${relativePath(repoRoot, read.path)} is a trusted-publishing proof without handedOff.commit — the commit the workflow builds is unknown; finish by hand (skills/release/SKILL.md § Tail interrupted)`, commit);
-    }
     if (setting.mirror === 'none') return refuse('mirror', "trusted-publishing proof under 'mirror: none' — the workflow lives on the GitHub mirror", commit);
+    // A hand-off that aborted while tagging or pushing leaves the commit null
+    // (#2554). It is not a guess: a plain mirror builds the release commit, and
+    // a curated one the snapshot on github main, accepted below only when its
+    // Source-Commit names the release commit and its tree is that commit's
+    // export. Any other value stays refused.
+    const unrecorded = handedCommit === null || handedCommit === undefined;
+    if (unrecorded && setting.mirror !== 'curated') {
+      // Same guard as before the push below, but ahead of the record: a checkout
+      // whose config predates `mirror: curated` must not pin the wrong commit.
+      const verdict = plainPushGuard({ git: gitRunner, explicitGithub: setting.mirror === 'github' });
+      if (!verdict.ok) return refuse('github-tag', `plain push to github refused — ${verdict.reason}; nothing tagged or pushed`, commit);
+      handedCommit = commit;
+    }
+    if (unrecorded && setting.mirror === 'curated') {
+      const fetched = await network(['fetch', '--quiet', '--no-tags', 'github', '+refs/heads/main:refs/remotes/github/main']);
+      if (!fetched.ok) {
+        steps.push({ phase: 'proof', state: 'failed', detail: `handedOff.commit is not recorded and github main could not be read — ${fetched.detail}; nothing tagged or pushed` });
+        return { target, status: 'incomplete', commit, steps };
+      }
+      const main = git(['rev-parse', '--verify', '--quiet', 'refs/remotes/github/main^{commit}']);
+      handedCommit = main.status === 0 ? main.stdout.trim() : '';
+    }
+    if (typeof handedCommit !== 'string' || !FULL_SHA_RE.test(handedCommit)) {
+      return refuse('proof', `${relativePath(repoRoot, read.path)} is a trusted-publishing proof without a usable handedOff.commit — the commit the workflow builds is unknown; finish by hand (skills/release/SKILL.md § Tail interrupted)`, commit);
+    }
+    if (unrecorded) {
+      proof = { ...proof, handedOff: { ...proof.handedOff, commit: handedCommit } };
+      read.proof = proof;
+    }
     // The GitHub tag goes on handedCommit, so it must be anchored to the release
     // commit (curated: its Source-Commit trailer) BEFORE anything is pushed.
     const anchor = trustedAnchorProblem(read.proof, setting.mirror, git);
-    if (anchor) return refuse(setting.mirror === 'curated' ? 'github-tag' : 'proof', `${anchor} — nothing tagged or pushed`, commit);
+    if (anchor) {
+      const from = unrecorded ? 'the proof records no commit and github main does not fit: ' : '';
+      const next = unrecorded ? '; finish by hand (skills/release/SKILL.md § Tail interrupted)' : '';
+      return refuse(setting.mirror === 'curated' ? 'github-tag' : 'proof', `${from}${anchor} — nothing tagged or pushed${next}`, commit);
+    }
     // A pending receipt still gets tags, so the tagged commits must BE version
     // `target`: a stale or hand-edited proof must not put v<target> on old code.
     for (const [label, sha] of setting.mirror === 'curated' ? [['release commit', commit], ['handedOff.commit', handedCommit]] : [['release commit', commit]]) {
@@ -4722,6 +4758,24 @@ export async function resumeReleaseTail(repoRoot, target, deps = {}) {
       if (version !== target) {
         return refuse('proof', `${label} ${sha.slice(0, 12)} has package.json version ${version === null ? 'unreadable' : JSON.stringify(version)}, not ${target} — nothing tagged or pushed`, commit);
       }
+    }
+    if (unrecorded && setting.mirror === 'curated') {
+      // The trailer is public text anyone who can push to GitHub can copy, and
+      // this tag push starts the npm publish. --publish itself accepts github
+      // main only with the export tree of the release commit; so does this.
+      // Ceiling: export code changed since the release refuses (finish by hand).
+      const expected = (deps.computeSnapshotTreeImpl ?? computeSnapshotTree)({ repoRoot, source: commit });
+      const actual = git(['rev-parse', '--verify', '--quiet', `${handedCommit}^{tree}`]);
+      const actualTree = actual.status === 0 ? actual.stdout.trim() : '';
+      if (!expected.ok || !actualTree || expected.snapshotTree !== actualTree) {
+        return refuse('github-tag', `github main ${handedCommit.slice(0, 12)} does not carry the export tree of ${commit.slice(0, 12)} (${expected.ok ? `expected ${expected.snapshotTree.slice(0, 12)}, found ${actualTree.slice(0, 12) || 'unreadable'}` : `export tree not computable: ${expected.reason ?? 'unknown'}`}) — nothing tagged or pushed; inspect github main`, commit);
+      }
+    }
+    if (unrecorded) {
+      // Recorded before the first push: --reconcile binds the receipt to it.
+      const written = writeProof(proof);
+      if (!written.ok) return refuse('proof', `${written.detail} — nothing tagged or pushed`, commit);
+      steps.push({ phase: 'handed-off', state: 'done', detail: `recorded ${handedCommit.slice(0, 12)} as the commit the workflow builds` });
     }
     const receipt = await (deps.reconcileTrustedReleaseImpl ?? reconcileTrustedReceipt)(repoRoot, target, {
       readImpl: deps.readImpl,

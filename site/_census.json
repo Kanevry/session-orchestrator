@@ -1,20 +1,20 @@
 {
   "$schema": "site-numbers/1 census snapshot",
   "metrics": {
-    "version": "5.28.0",
+    "version": "5.29.0",
     "skills": "57",
     "commands": "36",
     "agents": "14",
     "hooks": "34",
-    "tests": "975",
+    "tests": "978",
     "sessions": "346",
     "learnings": "47",
     "rules": "32",
     "rules-generated": "9",
-    "blocked-commands": "18",
-    "npm-downloads-30d": "2889",
+    "blocked-commands": "21",
+    "npm-downloads-30d": "3222",
     "github-stars": "54",
-    "counted-at": "2026-12-22",
-    "counted-sha": "dc28bb654"
+    "counted-at": "2026-12-23",
+    "counted-sha": "613b836b1"
   }
 }

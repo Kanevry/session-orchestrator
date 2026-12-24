@@ -7,13 +7,15 @@
  * been reviewed yet, never merely because it differs from this plugin's own npm
  * commands (#2322: that comparison fired on 7 of 8 fleet repos — HR-101).
  *
- * Three findings, one line each:
+ * Four findings, one line each:
  *   (a) uncommitted — the working-copy value differs from `HEAD:<config file>`;
  *   (b) recent      — a change to a `*-command` line reached the first-parent
  *                     history within {@link RECENT_CHANGE_DAYS};
  *   (c) foreign PM  — the first package manager called in the command differs
  *                     from the repo's canonical one (`package.json`
- *                     `packageManager`, else the lockfile).
+ *                     `packageManager`, else the lockfile);
+ *   (d) ignored     — an indented top-level `*-command` line the parser skips,
+ *                     so the gate runs another command (#2534).
  *
  * THREE return states (#1031 follow-up), the `ci-status-banner.mjs` contract:
  *   - `null`                       — read and measured, nothing to report
@@ -39,7 +41,12 @@ import { isAbsolute, join, posix, relative, sep } from 'node:path';
 
 import { resolveCliConfigPath } from './common.mjs';
 import { _coerceString } from './config/coercers.mjs';
-import { _extractConfigSection, _parseKV, GATE_COMMAND_KEYS as COMMAND_KEYS } from './config/section-extractor.mjs';
+import {
+  _extractConfigSection,
+  _parseKV,
+  collectIgnoredGateLines,
+  GATE_COMMAND_KEYS as COMMAND_KEYS,
+} from './config/section-extractor.mjs';
 import { execFileSync } from './native-command.mjs';
 import { detectPlatform, resolveConfigFile } from './platform.mjs';
 import { loadCommandsFromSessionConfigDetailed } from './quality-gate.mjs';
@@ -286,8 +293,11 @@ export async function checkQgCommandDrift(opts = {}) {
   }
 
   let working;
+  let ignored;
   try {
-    working = readCommands(readFileSync(configPath, 'utf8'));
+    const text = readFileSync(configPath, 'utf8');
+    working = readCommands(text);
+    ignored = collectIgnoredGateLines(text);
   } catch {
     return degradedBanner('config-unreadable');
   }
@@ -313,6 +323,11 @@ export async function checkQgCommandDrift(opts = {}) {
 
   const lines = [];
   const unchecked = [];
+
+  // (d) Skipped by the parser, so (a)-(c) never see these values.
+  for (const { line, key } of ignored) {
+    lines.push(`  ${key}: line ${line} is indented and therefore ignored; start it in column zero`);
+  }
 
   // (a) Working copy vs HEAD. `show` exiting non-zero while `log` works means
   // the file is not in HEAD — every value in it is unreviewed. A `show`

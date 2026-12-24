@@ -250,7 +250,7 @@ export function validateEventRecord(record) {
   }
 
   if (
-    ['orchestrator.quality_gate.passed', 'orchestrator.quality_gate.failed'].includes(record.event) &&
+    ['orchestrator.quality_gate.passed', 'orchestrator.quality_gate.failed', 'orchestrator.quality_gate.skipped'].includes(record.event) &&
     Object.hasOwn(record, 'wave_number') &&
     (!Number.isSafeInteger(record.wave_number) || record.wave_number <= 0)
   ) {
@@ -259,7 +259,7 @@ export function validateEventRecord(record) {
 
   // #2197: run time and gate host. Both optional — records written before them stay
   // valid, and a missing duration means "not measured", never 0.
-  if (['orchestrator.quality_gate.passed', 'orchestrator.quality_gate.failed'].includes(record.event)) {
+  if (['orchestrator.quality_gate.passed', 'orchestrator.quality_gate.failed', 'orchestrator.quality_gate.skipped'].includes(record.event)) {
     if (Object.hasOwn(record, 'duration_ms') &&
       (!Number.isSafeInteger(record.duration_ms) || record.duration_ms < 0)) {
       errors.push('quality_gate duration_ms must be a non-negative safe integer when present');

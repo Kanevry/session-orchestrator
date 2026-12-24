@@ -102,6 +102,7 @@ import { readProcessLocalSessionIds } from './lib/session-identity/own-session.m
 import { resolveOwnLockRootFor } from './lib/own-lock-root.mjs';
 import { admitRerunSkipped, gateKillFields } from './lib/quality-gate.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { resolveStage0Skips, runSetupPrecheck } from './lib/setup-precheck.mjs';
 import { spawn } from './lib/native-command.mjs';
 import {
   contentTree,
@@ -222,11 +223,19 @@ function extractCommand(policy, policyKey, configKey, configJson, defaultCmd) {
  */
 export function resolveDefinitionInputs({ repoRoot, configJson = null, variant = 'full-gate', node = process.version }) {
   const policy = loadQualityGatesPolicy(repoRoot);
-  return {
-    variant,
+  const configured = {
     typecheck: extractCommand(policy, 'typecheck', 'typecheck-command', configJson, DEFAULT_TYPECHECK_CMD),
     test: extractCommand(policy, 'test', 'test-command', configJson, DEFAULT_TEST_CMD),
     lint: extractCommand(policy, 'lint', 'lint-command', configJson, DEFAULT_LINT_CMD),
+  };
+  // A policy file's `skip` is the owner's; only the Session Config can carry stage 0's.
+  const measured = resolveStage0Skips({ repoRoot, commands: configured });
+  const pick = (key) => (resolveCommand(policy, key, '') ? configured[key] : measured[key]);
+  return {
+    variant,
+    typecheck: pick('typecheck'),
+    test: pick('test'),
+    lint: pick('lint'),
     node,
     plugin: pluginVersion(),
   };
@@ -402,6 +411,53 @@ function checkFailedFromGateStdout(stdout) {
   if (parsed?.stubbed?.typecheck || parsed?.stubbed?.test) return null;
   if (!statuses.every((st) => st === 'pass' || st === 'skip')) return null;
   return statuses.includes('pass') ? false : null;
+}
+
+/**
+ * Name every skipped check and why (#2230). A run in which NO check ran gets
+ * `verdict: 'skipped'`: nothing was verified, so it never counts as passed.
+ * An envelope without a skip is returned byte for byte.
+ *
+ * @param {string} stdout   the gate envelope about to be published
+ * @param {{typecheck: string, test: string, lint: string}} commands  as resolved
+ * @param {string} repoRoot
+ * @param {Record<string, unknown>|null} configJson  to name a replaced stage-0 `skip`
+ * @returns {{ stdout: string, nothingRan: boolean, notes: string[] }}
+ */
+function annotateSkippedChecks(stdout, commands, repoRoot, configJson) {
+  const replaced = ['typecheck', 'test', 'lint']
+    .filter((name) => configJson?.[`${name}-command`] === 'skip' && commands[name] !== 'skip');
+  // A command from the policy file replaced nothing that stage 0 wrote.
+  const policy = replaced.length > 0 ? loadQualityGatesPolicy(repoRoot) : null;
+  const notes = replaced
+    .filter((name) => !resolveCommand(policy, name, ''))
+    .map((name) => `${name}: stage 0 wrote "skip", a script exists now, ran "${commands[name]}"`);
+  const unchanged = { stdout, nothingRan: false, notes };
+  let envelope;
+  try {
+    envelope = JSON.parse(stdout);
+  } catch {
+    return unchanged;
+  }
+  const names = ['typecheck', 'test', 'lint'].filter((name) => envelope?.[name]?.status);
+  const skipped = names.filter((name) => envelope[name].status === 'skip');
+  if (skipped.length === 0 && notes.length === 0) return unchanged;
+  const measured = new Map(runSetupPrecheck({ repoRoot }).items.map((i) => [i.key, i]));
+  envelope.skipped_checks = Object.fromEntries(
+    skipped.map((name) => {
+      if (commands[name] !== 'skip') return [name, 'not run for this file selection'];
+      const item = measured.get(name);
+      // The owner's own `skip` is named here only, not warned about on every run.
+      const why = item?.status === 'detected'
+        ? `: a "${name}" script exists, config says skip`
+        : item ? `: ${item.reason}` : '';
+      return [name, `no check (${name}-command is "skip")${why}`];
+    }),
+  );
+  const nothingRan = names.length > 0 && skipped.length === names.length;
+  if (nothingRan) envelope.verdict = 'skipped';
+  if (notes.length > 0) envelope.notes = notes;
+  return { stdout: `${JSON.stringify(envelope)}\n`, nothingRan, notes };
 }
 
 /**
@@ -877,7 +933,10 @@ async function main() {
   const outcome = publishGateOutcome({ result, variant, timeoutMs: gateTimeoutMs });
   const gateStdout = result.timedOut ? '' : result.fullOutput;
   if (outcome.stderr) process.stderr.write(outcome.stderr);
-  if (outcome.stdout) process.stdout.write(outcome.stdout);
+  const published = annotateSkippedChecks(outcome.stdout ?? '', definitionInputs, repoRoot, configJson);
+  if (published.stdout) process.stdout.write(published.stdout);
+  for (const note of published.notes) warn(note);
+  if (published.nothingRan) warn('quality gate SKIPPED, not passed: no check ran (see skipped_checks)');
   for (const line of outcome.warnings) warn(line);
 
   // Write a receipt only for a green run on a tree that did not change while
@@ -995,7 +1054,7 @@ async function main() {
       } catch { /* no JSON envelope — nothing measured */ }
     }
     await emitEvent(
-      `orchestrator.quality_gate.${failed ? 'failed' : 'passed'}`,
+      `orchestrator.quality_gate.${failed ? 'failed' : published.nothingRan ? 'skipped' : 'passed'}`,
       {
         variant,
         exit_code: exitCode,

@@ -16,7 +16,7 @@ tier: wave-only
 <!-- source: session-orchestrator plugin (canonical: rules/always-on/bash-harness-pitfalls.md) -->
 # Bash / Shell-Harness Pitfalls (Path-scoped)
 
-Six recurring bash-harness failure classes, each surfaced by a live run rather
+Seven recurring bash-harness failure classes, each surfaced by a live run rather
 than by review. Every one produces a **false-green** result — the harness
 reports success while the underlying check silently failed — which is exactly
 the failure class `verification-before-completion.md` exists to catch. Treat
@@ -161,14 +161,6 @@ opt into splitting explicitly.
 
 ## Anti-Patterns
 
-- Piping a possibly-empty `grep -c` result straight into an `[[ -eq ]]` test without `|| true`.
-- Any `echo`/`printf` inside a shell function that is ALSO consumed via `$(...)` elsewhere, without redirecting it to `>&2`.
-- Trusting a live stdout capture as the sole verdict source for a test harness's PASS/FAIL summary.
-- Reaching for `perl -pi`/`sed -i` on multi-line or special-character replacements in `.sh`/`.bash` files instead of an exact-string edit.
-- Trusting `bash -n` alone as proof a script edit didn't corrupt content — it only checks syntax, not semantic correctness.
-- Validating an `sh`-executed script or git hook with `bash -n` only when it contains a `case` inside `$( )` — bash 5 passes the bash-3.2-broken form; add `sh -n` (§ 5).
-- Reporting a verification exit code through `${PIPESTATUS[0]}` — it is empty in zsh, and an empty `EXIT=` beside a green-looking log reads as a pass nobody measured (§ 6).
-- Passing an unquoted multi-value variable as a `git` pathspec under zsh and reading the resulting exit 0 as "no matches, all clean" (§ 7).
 - Timing an OLD version of a module by copying it to a temp directory and running it there: its relative imports do not resolve, so it dies instantly and the stopwatch reports "fast". Measured: 0.06 s for a crash vs 2.4 s for the real run, which turned a 2x cost into a claimed 40x regression.
 
 ## See Also

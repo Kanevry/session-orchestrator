@@ -64,6 +64,16 @@ its (fail-open) list but adds `discoveryGap` (`worktrees-unlisted`,
 read (#1946). An empty `peers` with a `discoveryGap` is "not measured", never
 "no peers".
 
+## Exclusivity gate (#2337)
+
+The HARD-GATE above is enforced by one piece of code, `scripts/session-mode-gate.mjs --mode <mode> --repo-root <root>`, not by the algorithm below. The SessionStart hook cannot know the session type, so every registry entry starts as `session`; the gate records the chosen type in this session's own entry and judges the peers of the repository and its worktrees from the registry.
+
+- **Who acts on a block:** session-start Phase 0.5, and `/memory-cleanup` or `/bootstrap` run on their own. session-plan and wave-executor run the gate with `--running`: it records the type again after a resume or `/clear`, keeps it whatever the peers are, and its `EXCLUSIVE_BLOCKED` is one report line, never an exit. session-end and autopilot do not run the gate. A running session never loses a wave or `/close` to it.
+- **Both directions:** a live `exclusive` peer blocks every caller that is not `always-ok`; an `exclusive` caller is also blocked by a live `deep`/`feature` peer. A peer whose type was never recorded never blocks.
+- **Live** means a heartbeat within 15 minutes, or the entry's `claude_pid` running on this host (up to the 4 h lock TTL, so a long turn still counts). A recorded `claude_pid` that is gone on this host never blocks, however fresh the heartbeat. Codex has no `claude_pid`: there only the 15 minutes count.
+- **Release:** `/close` hands the type back, with its own plan (`release-session-lock.mjs`) or without (`close-precheck.mjs --without-plan-close`); a blocked start leaves no record of its type. Resume and compaction keep the type while the entry is live; after SessionEnd or `/clear` the entry is new and `--running` records it again.
+- **No single native session id** (Cursor, Pi, contradicting inherited ids): nothing is recorded and `indeterminate` says so.
+
 ## Preamble Algorithm
 
 Execute these steps in order. Any classification determines outcome.
@@ -82,10 +92,8 @@ Execute these steps in order. Any classification determines outcome.
 3. Apply the decision matrix:
    - If callerClass === 'always-ok' → return PASS_THROUGH (no AUQ; preamble done).
    - For each active session, classify entry.mode via classifyMode (same safe fallback).
-   - If any entry has entryClass === 'exclusive' AND callerClass !== 'always-ok':
-       → fire Exclusive-Conflict AUQ from parallel-aware-auq.md
-       → block until user response
-   - Else if callerClass === 'parallel-ok' AND any entry has entryClass === 'parallel-ok':
+   - Exclusivity is not decided here: see § Exclusivity gate.
+   - If callerClass === 'parallel-ok' AND any entry has entryClass === 'parallel-ok':
        → fire Promotion AUQ from parallel-aware-auq.md
        → user may pick "Worktree anlegen" (P3 fills the action), "Manuell" (in-place + Deviation), or "Abbrechen" (exit)
    - Otherwise (no overlap) → return PASS_THROUGH.
@@ -136,11 +144,7 @@ async function runParallelAwarePreamble({ repoRoot, callerMode, callerSessionId 
     return { ...entry, _class: entryClass };
   });
 
-  // Step 6: decision matrix
-  const exclusiveActive = classifiedActive.find((e) => e._class === 'exclusive' && e.sessionId !== callerSessionId);
-  if (exclusiveActive && callerClass !== 'always-ok') {
-    return { outcome: 'EXCLUSIVE_BLOCKED', callerClass, blockingSession: exclusiveActive, active: classifiedActive };
-  }
+  // Step 6: promotion only — exclusivity is scripts/session-mode-gate.mjs.
 
   // GH#67: a registry-sourced peer whose lock is SUPERSEDED (a LIVE lock at
   // this repoRoot is owned by a DIFFERENT raw session_id) is likely a
@@ -169,7 +173,7 @@ The skill consuming the preamble translates the outcome:
 | Outcome | Action |
 |---------|--------|
 | `PASS_THROUGH` | Continue immediately. No AUQ. Pre-P1.3 behavior. |
-| `EXCLUSIVE_BLOCKED` | Fire Exclusive-Conflict AUQ from `parallel-aware-auq.md`. Block until user response. On "Abbrechen": exit cleanly. On "Andere Session beenden": surface to user (preamble does NOT kill other session). On "Warten": pause Phase 0; re-run preamble on user retry. |
+| `EXCLUSIVE_BLOCKED` | From § Exclusivity gate, acted on only where that section says. Fire Exclusive-Conflict AUQ from `parallel-aware-auq.md`. Block until user response. On "Abbrechen": exit cleanly. On "Andere Session beenden": surface to user (nothing here kills the other session). On "Warten": exit; the user runs the command again. Without an operator: report and end the session. |
 | `PROMOTION_OFFER` | Fire Promotion AUQ from `parallel-aware-auq.md`. On "Worktree anlegen": call `enterWorktree({ ..., rawSessionId, reason: 'worktree-promotion' })` from worktree-pipeline.mjs (see parallel-aware-auq.md outcome-handling) — since #1170 this ONE call also releases the source root: it calls `leaveSourceRoot({ repoRoot, sessionId: rawSessionId, semanticSessionId, reason })` from `session-transition.mjs` internally, on BOTH success exits, so no separate call is made here. `rawSessionId` is the RAW physical `session_id` from this root's `.orchestrator/session.lock` (`readLock({ repoRoot })`), never the semantic label and never `current-session.json` (may describe a peer, #863). The promotion is a process boundary, not a live migration (#1069): the old root is deregistered and its lock released BEFORE the new worktree's own Phase 1.2 acquires — never both roots owning at once. The return value's `left` field carries the outcome; `leaveSourceRoot()` never throws, so on `left.ok !== true` `enterWorktree` itself emits the stderr WARN `enterWorktree: leaveSourceRoot: <reason>` and the promotion continues regardless. On "Manuell": append Deviation (`Worktree-Auto-Promotion declined; running in-place alongside session_id=<peer.sessionId>`) and continue. On "Abbrechen": exit. |
 
 **Superseded-lock advisory (GH#67).** A `discovered` peer with `lockSuperseded: true` never fires the Promotion AUQ — it is downgraded to the `advisory` array on the `PASS_THROUGH` result instead (see the `runParallelAwarePreamble` reference above), because a live lock at this repoRoot is owned by a different raw session_id and the entry is likely a finished-but-still-fresh task on a platform without SessionEnd, not a live collision (#1085 advisory-lock contract — the entry is never filtered, only downgraded). The consuming skill prints ONE advisory line per entry: `parallel-aware: registry entry <sessionId> (last heartbeat <N> min ago) is superseded by this root's live lock <lockOwnerId> — likely a finished task on a platform without SessionEnd (GH#67); still counted for PSA-001 awareness`, then continues. `lockSuperseded: false` with `lockOwnerId: null` means "no live lock here" — distinct from "own lock". The same session id remains PSA-002-relevant if it also shows up in STATE.md (`source: 'state-md'`, handled unchanged by Phase 1.2.1/Phase 1b below).
@@ -236,7 +240,7 @@ The overlay never gates anything: `busy`/`idle` is a snapshot, and neither state
 
 - **Discovery layer:** `scripts/lib/session-discovery.mjs` (`discoverActiveSessions`, `findWorktrees`) — shipped in P1.1 #569
 - **Classification:** `scripts/lib/exclusivity-matrix.mjs` (`EXCLUSIVITY_MATRIX`, `classifyMode`) — shipped in P1.1 #569
-- **Lock integration:** `scripts/lib/session-lock.mjs:acquire()` extended in P1.2 #570 — accepts pre-computed `activeSessions[]` and returns matrix-aware reasons (`active-incompatible-exclusive`, `active-compatible-parallel`, `active-readonly-bypass`)
+- **Exclusivity:** `scripts/session-mode-gate.mjs` (#2337). `scripts/lib/session-lock.mjs:acquire()` covers the local lock only (#2341)
 - **AUQ patterns:** `parallel-aware-auq.md` (three reusable AUQ blocks) — sibling file
 - **Deviation logging:** `scripts/lib/state-md.mjs:appendDeviationOnDisk()`
 - **Phase 1b peer-guard:** `scripts/lib/state-md-peer-guard.mjs:checkPeerStateMd()` — shipped in #588

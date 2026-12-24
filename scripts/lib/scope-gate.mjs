@@ -60,8 +60,7 @@ export function findScopeFile(projectRoot) {
  * manifest switched this session's scope gates off.
  *
  * Disposition per candidate, decided INSIDE the loop (an identity check after
- * the loop makes the first readable candidate the veto-holder —
- * `.claude/rules/identity-and-locks.md`):
+ * the loop makes the first readable candidate the veto-holder):
  *   - `'own'` or `'unknown'` → return it. `'unknown'` covers an unbound/legacy
  *     manifest, a corrupt or unreadable one (judged as `{}`), and an empty
  *     `ownIds` (a harness that supplies no session id). Each means ENFORCE

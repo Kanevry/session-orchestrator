@@ -25,7 +25,9 @@
  *           live; set by registerSelf),
  *     work_root (absolute realpath|null, optional, #1605 — the working copy the
  *           session works in; set by registerSelf, refreshed by
- *           heartbeat(patch.workRoot) at every turn end)
+ *           heartbeat(patch.workRoot) at every turn end),
+ *     claude_pid + host (optional, #2342 — the harness process, second
+ *           liveness witness; absent without CLAUDE_PID)
  *   }
  *
  * `session_root` / `work_root` are additive: readers that predate #1605 ignore
@@ -54,9 +56,10 @@ import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSy
 import { utcTimestamp, appendJsonl } from './common.mjs';
 import { renameWithRetry } from './io.mjs';
 import { resolvePrivateConfigDir } from './config/private-config-dir.mjs';
-import { withFileLock } from './file-lock.mjs';
+import { isPidAliveOnHost, withFileLock } from './file-lock.mjs';
 import { hostnamesMatch, lockHostCandidate } from './host-identity.mjs';
-import { FUTURE_HEARTBEAT_TOLERANCE_MS } from './session-lock.mjs';
+import { DEFAULT_TTL_HOURS, FUTURE_HEARTBEAT_TOLERANCE_MS } from './session-lock.mjs';
+import { PROVISIONAL_MODES } from './exclusivity-matrix.mjs';
 
 // ---------------------------------------------------------------------------
 // Paths
@@ -202,7 +205,7 @@ function _validEntry(obj) {
   // is foreign or damaged; but it still carries a heartbeat, and rejecting it
   // would drop a possibly LIVE peer from `readRegistry()` / `detectPeers()`,
   // hiding it from parallel-session detection. Accepting it costs nothing:
-  // `acquire()` already buckets an unclassifiable peer mode as `parallel-ok`.
+  // the exclusivity gate never blocks on a mode outside the matrix.
   // Decided at the #595 sunset (2026-10-02), see
   // `skills/_shared/state-ownership.md` § Schema v1 Sunset.
   if ('mode' in obj && obj.mode !== null && typeof obj.mode !== 'string') {
@@ -295,7 +298,11 @@ export function logSweepEvent({ event, session_id, error }) {
  * @param {string} [opts.mode] — session mode (e.g., 'deep', 'feature', 'housekeeping').
  *   Schema v2 (Epic #583, W2-I3): when present, propagated into the entry so
  *   discovery + exclusivity-matrix classification work for cross-repo peers.
- *   Default: `null` (mode unknown — classified `parallel-ok` by `acquire()`).
+ *   Default: `null` (mode unknown — never blocks a peer).
+ * @param {number|null} [opts.claudePid] — Claude Code process id (#2342);
+ *   stored as `claude_pid` with `host`, the liveness witness of a long turn.
+ * @param {boolean} [opts.keepRecordedMode] — #2337: when `mode` is provisional,
+ *   keep the type this session recorded, while its entry is still live.
  * @returns {Promise<object>} the written entry
  */
 export async function registerSelf(opts) {
@@ -334,16 +341,24 @@ export async function registerSelf(opts) {
     mode: opts.mode ?? null,
     session_root: sessionRoot,
     work_root: workRoot,
+    ...(Number.isSafeInteger(opts.claudePid) && opts.claudePid > 0 ? { claude_pid: opts.claudePid, host: hostname() } : {}),
   };
   const file = entryPath(sessionId);
-  const writeEntry = () => _writeJsonAtomic(file, entry);
-  let result = await withRegistryEntryLock(file, writeEntry, { create: true });
+  // #2337: decided under the entry lock, so a concurrent /close reset is not undone.
+  const keep = opts.keepRecordedMode === true && (entry.mode === null || PROVISIONAL_MODES.includes(entry.mode));
+  const writeEntry = (existing) => {
+    if (keep && isRegistryEntryLive(existing) && existing.session_id === sessionId
+      && typeof existing.mode === 'string' && !PROVISIONAL_MODES.includes(existing.mode)) entry.mode = existing.mode;
+    return _writeJsonAtomic(file, entry);
+  };
+  const lockOpts = { create: true, ...(keep ? { read: _readJsonSafe } : {}) };
+  let result = await withRegistryEntryLock(file, writeEntry, lockOpts);
   // CEILING (BV-004): three attempts, with 300 ms of lock budgets plus 160 ms
   // of backoff. Revisit if sweep.log shows repeated lock-related register-failed events.
   for (const backoffMs of [40, 120]) {
     if (result.ok || (result.reason !== 'timeout' && result.reason !== 'retired')) break;
     await delay(backoffMs);
-    result = await withRegistryEntryLock(file, writeEntry, { create: true });
+    result = await withRegistryEntryLock(file, writeEntry, lockOpts);
   }
   if (!result.ok) throw registryEntryLockError(result, 'registerSelf: entry lock: ');
   return entry;
@@ -425,9 +440,12 @@ function registryEntryLockError(result, prefix = '') {
  * of `REGISTRY_ROLES` sets it. Anything else throws before the file is touched.
  * `patch.workRoot` (#1605): `undefined` keeps the stored `work_root`, an
  * absolute path replaces it (stored as its realpath).
+ * `patch.mode` (#2337): the resolved session type; written only into an entry
+ * whose embedded `session_id` is `sessionId`. `patch.keepStamp` leaves
+ * `last_heartbeat` alone, so a `/close` reset does not make a window look live.
  *
  * @param {string} sessionId
- * @param {{ status?: string, currentWave?: number, role?: string|null, workRoot?: string }} [patch]
+ * @param {{ status?: string, currentWave?: number, role?: string|null, workRoot?: string, mode?: string, keepStamp?: boolean }} [patch]
  * @returns {Promise<object|null|{skipped: 'lock'}>} the updated entry, null for
  *   a missing or invalid entry, or `{ skipped: 'lock' }` when the lock is unavailable.
  * @throws {TypeError} when `patch.role` is neither undefined, null, nor a REGISTRY_ROLES
@@ -441,12 +459,14 @@ export async function heartbeat(sessionId, patch = {}) {
   const file = entryPath(sessionId);
   const result = await withRegistryEntryLock(file, async (existing) => {
     if (!_validEntry(existing)) return null;
+    if (patch.mode !== undefined && existing.session_id !== sessionId) return null;
     const updated = {
       ...existing,
-      last_heartbeat: utcTimestamp(),
+      ...(patch.keepStamp ? {} : { last_heartbeat: utcTimestamp() }),
       ...(patch.status !== undefined ? { status: patch.status } : {}),
       ...(patch.currentWave !== undefined ? { current_wave: patch.currentWave } : {}),
       ...(patch.role !== undefined ? { role: patch.role } : {}),
+      ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
       ...(workRoot !== undefined && workRoot !== null ? { work_root: workRoot } : {}),
     };
     await _writeJsonAtomic(file, updated);
@@ -461,6 +481,26 @@ export async function heartbeat(sessionId, patch = {}) {
 }
 
 /**
+ * Hand this session's type back at `/close` (#2337): the registry entry outlives
+ * the close, and a window left open must not keep blocking as `housekeeping`.
+ * Call it with this process's own proven session id only. Never throws.
+ *
+ * @param {string} sessionId
+ * @returns {Promise<string|null>} why the type may still stand, or null (also
+ *   when there is no entry, which leaves nothing to hand back)
+ */
+export async function handBackSessionMode(sessionId) {
+  try {
+    const reset = () => heartbeat(sessionId, { mode: 'session', keepStamp: true });
+    let written = await reset();
+    if (written?.skipped) written = await reset();
+    return written?.skipped ? 'registry entry is locked' : null;
+  } catch (error) {
+    return error.message;
+  }
+}
+
+/**
  * Read every valid heartbeat entry, failing loudly when the registry directory
  * itself cannot be listed (#1941).
  *
@@ -470,17 +510,17 @@ export async function heartbeat(sessionId, patch = {}) {
  * zero" from "not read".
  *
  * Ceiling (BV-004): an individual entry file that cannot be read or parsed is
- * still skipped silently, exactly as in readRegistry(), so a corrupt or
- * unreadable `<id>.json` undercounts without making the read fail. Entries are
- * written via tmp+rename, so a half-written file is not the expected cause.
- * Revisit-Trigger: a measured undercount traced to a skipped entry file, or a
- * consumer that must report per-file read gaps — then return the skip count
- * beside the entries instead of throwing on one bad file.
+ * still skipped, exactly as in readRegistry(), so a corrupt or unreadable
+ * `<id>.json` undercounts without making the read fail. Entries are written via
+ * tmp+rename, so a half-written file is not the expected cause. A caller that
+ * must name the gap passes `onUnreadable` (#2567); without it the skip is silent.
  *
+ * @param {object} [opts]
+ * @param {(name: string) => void} [opts.onUnreadable]  Called per skipped file that still exists.
  * @returns {Promise<object[]>} valid entries.
  * @throws {NodeJS.ErrnoException} the original `readdir` error when its code is not ENOENT.
  */
-export async function readRegistryStrict() {
+export async function readRegistryStrict({ onUnreadable } = {}) {
   const dir = activeDir();
   let names;
   try {
@@ -492,8 +532,11 @@ export async function readRegistryStrict() {
   const entries = [];
   for (const name of names) {
     if (!name.endsWith('.json')) continue;
-    const parsed = await _readJsonSafe(path.join(dir, name));
+    const file = path.join(dir, name);
+    const parsed = await _readJsonSafe(file);
     if (_validEntry(parsed)) entries.push(parsed);
+    // A session that ended since the listing took its file with it: no gap.
+    else if (onUnreadable && await fs.access(file).then(() => true, () => false)) onUnreadable(name);
   }
   return entries;
 }
@@ -531,6 +574,50 @@ export async function readRegistry() {
 export function isRegistryEntryFresh(entry, { freshnessMin = REGISTRY_FRESHNESS_MIN, now = Date.now() } = {}) {
   if (!_validEntry(entry)) return false;
   return _ageMinutes(entry.last_heartbeat, now) <= freshnessMin;
+}
+
+/**
+ * True when the entry names a Claude Code process written on THIS host that is
+ * still running (#2342). The `pid` field is the short-lived hook and proves
+ * nothing; `claude_pid` is the session's own process.
+ *
+ * @param {object} entry
+ * @returns {boolean}
+ */
+export function hasLiveHarness(entry) {
+  return Number.isSafeInteger(entry?.claude_pid) && entry.claude_pid > 0
+    && hostnamesMatch(lockHostCandidate(entry), hostname()) && isPidAliveOnHost(entry.claude_pid);
+}
+
+/**
+ * True when the entry names a Claude Code process of THIS host that is gone: the
+ * session crashed or its terminal was closed hard, whatever its last heartbeat
+ * says. Only the exclusivity gate asks this. {@link isRegistryEntryLive} must not:
+ * a quick resume of the same id would lose its recorded type.
+ *
+ * @param {object} entry
+ * @returns {boolean}
+ */
+export function isHarnessGone(entry) {
+  return Number.isSafeInteger(entry?.claude_pid) && entry.claude_pid > 0
+    && hostnamesMatch(lockHostCandidate(entry), hostname()) && !isPidAliveOnHost(entry.claude_pid);
+}
+
+/**
+ * Liveness for exclusivity (#2337, #2342): a fresh heartbeat, or a live harness
+ * process. The heartbeat is written once per turn, so a long turn needs the
+ * second witness. CEILING (BV-004): the process witness ends after the lock TTL,
+ * so a reused pid cannot hold a claim for good; revisit if a single turn
+ * outlasts it. Without `claude_pid` (Codex) only the 15-minute window counts.
+ *
+ * @param {object} entry
+ * @param {{ now?: number }} [opts]
+ * @returns {boolean}
+ */
+export function isRegistryEntryLive(entry, { now = Date.now() } = {}) {
+  if (!_validEntry(entry)) return false;
+  const ageMin = _ageMinutes(entry.last_heartbeat, now);
+  return ageMin <= REGISTRY_FRESHNESS_MIN || (ageMin <= DEFAULT_TTL_HOURS * 60 && hasLiveHarness(entry));
 }
 
 /**
@@ -630,6 +717,8 @@ export async function sweepZombies({ thresholdMin = 60, now = Date.now() } = {})
     const full = path.join(dir, name);
     const candidate = await readSweepCandidate(full, orphanedTmp, now);
     if (!(candidate.age > thresholdMin)) continue;
+    // #2342: a long turn leaves the heartbeat old while its process still runs.
+    if (candidate.valid && isRegistryEntryLive(candidate.parsed, { now })) continue;
     try {
       const result = await withRegistryEntryLock(full, async (current) => {
         if (!(current.age > thresholdMin)) return null;

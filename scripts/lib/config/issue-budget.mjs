@@ -18,7 +18,8 @@ import { _coerceInteger } from './coercers.mjs';
  * `scripts/lib/spiral-carryover.mjs` `runCli()` (programmatic path), both via
  * `scripts/lib/issue-budget.mjs`.
  *
- * Returns `{ "max-per-session", "max-per-session-raw", mode, overflow }`.
+ * Returns `{ "max-per-session", "max-per-session-raw", mode, overflow, "rest-waves" }`.
+ * `rest-waves` (#2174) is read by session-end Phase 1.85, not by the cap.
  * Tolerant parser: malformed values fall back to defaults (the
  * `reconcile.min-rule-days` posture, NOT the noisier handover-gate WARN) —
  * a hook must never spam stderr on every single Bash call. ONE exception, and
@@ -53,12 +54,14 @@ const OVERFLOW_SINKS = ['collect-issue', 'vault-note'];
  *                              which keeps 7 and WARNs.
  *   mode:            strict    strict | warn | off
  *   overflow:        collect-issue   collect-issue | vault-note
+ *   rest-waves:      1         integer >= 0; 0 switches the rest wave off
  *
  * YAML shape:
  *   issue-budget:
  *     max-per-session: 12
  *     mode: strict
  *     overflow: collect-issue
+ *     rest-waves: 1
  *
  * NEW POLICY (not a restatement of an existing rule): `max-per-session` accepts
  * the SAME per-session-type override syntax `agents-per-wave` already uses —
@@ -77,7 +80,7 @@ const OVERFLOW_SINKS = ['collect-issue', 'vault-note'];
  * `resolveMaxPerSession()` in `scripts/lib/issue-budget.mjs`.
  *
  * @param {string} content — full file contents
- * @returns {{ "max-per-session": number, "max-per-session-raw": number|{default: number, [k: string]: number}, mode: string, overflow: string }}
+ * @returns {{ "max-per-session": number, "max-per-session-raw": number|{default: number, [k: string]: number}, mode: string, overflow: string, "rest-waves": number }}
  */
 export function _parseIssueBudget(content) {
   const defaults = {
@@ -85,6 +88,7 @@ export function _parseIssueBudget(content) {
     'max-per-session-raw': 12,
     mode: 'strict',
     overflow: 'collect-issue',
+    'rest-waves': 1,
   };
 
   if (typeof content !== 'string' || content === '') return { ...defaults };
@@ -110,6 +114,7 @@ export function _parseIssueBudget(content) {
   let maxPerSessionRaw = defaults['max-per-session-raw'];
   let mode = defaults.mode;
   let overflow = defaults.overflow;
+  let restWaves = defaults['rest-waves'];
 
   for (const rawLine of blockLines) {
     // Strip inline comments and trailing whitespace
@@ -172,6 +177,10 @@ export function _parseIssueBudget(content) {
       case 'overflow':
         if (OVERFLOW_SINKS.includes(v.toLowerCase())) overflow = v.toLowerCase();
         break;
+
+      case 'rest-waves':
+        if (/^\d+$/.test(v)) restWaves = Number.parseInt(v, 10);
+        break;
     }
   }
 
@@ -180,5 +189,6 @@ export function _parseIssueBudget(content) {
     'max-per-session-raw': maxPerSessionRaw,
     mode,
     overflow,
+    'rest-waves': restWaves,
   };
 }

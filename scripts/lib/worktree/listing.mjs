@@ -36,6 +36,7 @@ const execFileAsync = promisify(execFile);
  * @param {object} [opts]
  * @param {Function} [opts.$]  Optional zx-compatible executor.
  *   Tests pass a mock here to avoid vi.mock('zx') under fork pool.
+ * @param {string} [opts.cwd]  Checkout whose worktrees to list (default process.cwd()).
  * @returns {Promise<{ok: boolean, worktrees: Array<{path: string, branch: string, head: string}>, error?: string}>}
  *   `ok: true`  — `git worktree list` ran; `worktrees` is the (possibly empty)
  *                 parsed listing. An empty list here is a MEASUREMENT.
@@ -46,9 +47,10 @@ const execFileAsync = promisify(execFile);
 export async function listWorktreesChecked(opts = {}) {
   let output;
   try {
+    const cwd = opts.cwd || process.cwd();
     const result = opts.$
-      ? await opts.$({ cwd: process.cwd() })`${hookProgram('git')} worktree list --porcelain`
-      : await execFileAsync(hookProgram('git'), ['worktree', 'list', '--porcelain']);
+      ? await opts.$({ cwd })`${hookProgram('git')} worktree list --porcelain`
+      : await execFileAsync(hookProgram('git'), ['worktree', 'list', '--porcelain'], { cwd });
     output = result.stdout;
   } catch (err) {
     return {

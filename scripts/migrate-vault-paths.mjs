@@ -49,6 +49,7 @@
  *   migrate-vault-paths: N files scanned, M lines fixed, K historical skipped [dry-run|applied]
  */
 
+import { isUtf8 } from 'node:buffer';
 import { promises as fs, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -572,6 +573,8 @@ function findHits(filePath, content) {
  * throws with the original message and `code` on failure.
  */
 async function atomicWrite(filePath, content) {
+  // Read as text, such a file has already lost its other bytes (#2570).
+  if (!isUtf8(readFileSync(filePath))) throw new Error('not UTF-8, left unchanged');
   const res = await atomicWriteText(filePath, content, {
     tmpPrefix: `.${path.basename(filePath)}.tmp`,
   });

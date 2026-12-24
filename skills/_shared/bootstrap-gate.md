@@ -17,7 +17,19 @@ If GATE_CLOSED, you MUST invoke `skills/bootstrap/SKILL.md`. Do NOT:
 
 There is no bypass. There is no exception for urgent requests, demo repos, or spike work.
 The ONLY valid next action when GATE_CLOSED is invoking the bootstrap skill and waiting for it to complete.
+In session-start that action is stage 0 (below), which is a bootstrap, not a bypass.
 </HARD-GATE>
+
+## Stage 0 (session-start only, #2230)
+
+`/session` in an unconfigured repo does not interview. It runs
+`node "${CLAUDE_PLUGIN_ROOT}/scripts/setup-precheck.mjs" --apply --repo-root "$PWD"`: Session Config
+from the measurement (`*-command: skip` with the reason where there is no check), dispatcher `off`,
+ignore lines, rules, a `fast` lock, and a commit of what it wrote. A file that already existed is
+appended to; the lines are committed too when that file was committed and unchanged before, else they
+stay uncommitted and the output names the file: commit it, never stash it (the Session Config is in it). Exit 1 (`refused`, with the reason) stops the start; do not
+bootstrap around it. Where `${CLAUDE_PLUGIN_ROOT}` appears unreplaced (a file read with the Read tool,
+Codex, Cursor, Pi), write the plugin root literally: the folder two levels above this file's folder.
 
 ## Gate Check Algorithm
 
@@ -85,7 +97,7 @@ fi
 
 **GATE_OPEN:** Continue immediately with the skill's original Phase 0 / Phase 1. No message to the user.
 
-**GATE_CLOSED:** Read `skills/bootstrap/SKILL.md` and execute the bootstrap flow completely. Do not proceed to the original skill until bootstrap reports completion and `.orchestrator/bootstrap.lock` exists with valid `version` and `tier` keys. Then re-run the gate check once to confirm, and continue.
+**GATE_CLOSED:** (session-start runs stage 0 above instead) Read `skills/bootstrap/SKILL.md` and execute the bootstrap flow completely. Do not proceed to the original skill until bootstrap reports completion and `.orchestrator/bootstrap.lock` exists with valid `version` and `tier` keys. Then re-run the gate check once to confirm, and continue.
 
 ## `.orchestrator/bootstrap.lock` Schema
 

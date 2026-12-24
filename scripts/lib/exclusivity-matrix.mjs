@@ -10,8 +10,8 @@
  *  - "always-ok"   — lightweight; always allowed regardless of active sessions
  *
  * Used by:
- *  - parallel-aware-preamble (W3-P3, #574) — inject concurrency guardrail text
- *  - acquire() integration (P1.2, #570) — enforce lock semantics at session-start
+ *  - scripts/session-mode-gate.mjs (#2337) — the one place exclusivity is enforced
+ *  - parallel-aware-preamble (W3-P3, #574) — promotion offer between parallel-ok sessions
  *
  * Stable contract: the list of modes per class is documented in
  * `skills/_shared/parallel-aware-preamble.md` § Gate Classes and
@@ -37,6 +37,15 @@ export const EXCLUSIVITY_MATRIX = Object.freeze({
   'parallel-ok': Object.freeze(['deep', 'feature']),
   'always-ok': Object.freeze(['discovery', 'evolve', 'plan', 'repo-audit', 'portfolio', 'backlog']),
 });
+
+/**
+ * What the SessionStart hook writes before the session type is known (the
+ * harness passes none). Such a mode, like any mode outside the matrix, never
+ * blocks anyone: the peer's type is unknown, and blocking on it would make every
+ * untyped window block everything (#2337). `ultradeep` is not a mode: it is a
+ * profile of `deep` and is recorded as `deep`.
+ */
+export const PROVISIONAL_MODES = Object.freeze(['session', 'unknown']);
 
 // ---------------------------------------------------------------------------
 // classifyMode

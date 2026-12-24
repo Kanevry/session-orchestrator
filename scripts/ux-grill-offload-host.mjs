@@ -4,7 +4,8 @@
  *
  * Runs inside an `offload run` job whose working directory is the target-repo
  * image. The caller-side CLI builds the argv. It checks that `agent-browser`
- * is on the host PATH before running any app commands, then
+ * is on the host PATH and meets the minimum version before running any app
+ * commands (missing, too old or version unreadable exits 2), then
  *   1. installs the app directory (`npm ci`) when the image carries a lockfile,
  *      because offload installs a root package but not a nested-only tree
  *      (measured 2026-11-21: `NODE_MODULES=n/a` for a repo whose app lives in
@@ -12,7 +13,8 @@
  *   2. builds the app, then serves it on loopback as an ordinary CHILD of this
  *      process — never `nohup`/`setsid`: offload tears down the job's process
  *      group when the caller dies (REMOTE-OFFLOAD.md #736), and a detached
- *      server would survive that,
+ *      server would survive that. Optional `--build-env KEY=VALUE` entries
+ *      (`NEXT_PUBLIC_*` only) are passed to build and server start, not `npm ci`,
  *   3. bootstraps a manifest by a deterministic crawl of the landing page when
  *      none exists (no login: credentials do not travel to the host),
  *   4. runs `collect()` and `compareRuns()` — never `reconcileFindings()`, issue
@@ -23,7 +25,8 @@
  * lines from `scripts/lib/ux-grill/offload.mjs`.
  *
  * Usage (built by the caller):
- *   node <so>/scripts/ux-grill-offload-host.mjs --app-dir <rel> [--build <cmd>|--no-build] [--start <cmd>]
+ *   node <so>/scripts/ux-grill-offload-host.mjs --app-dir <rel> [--build <cmd>|--no-build] [--start <cmd>] [--build-env KEY=VALUE]...
+ * Exit 2 when host agent-browser is missing, too old or version unreadable, or collection ends without measurements.
  */
 
 import { commandOnPath, execFile as execFileCb, spawn } from './lib/native-command.mjs';
@@ -36,7 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { digestSha256 } from './lib/crypto-digest-utils.mjs';
-import { collect, defaultExec, readEvalPayload } from './lib/ux-grill/collect.mjs';
+import { assertAgentBrowserVersion, collect, defaultExec, readEvalPayload } from './lib/ux-grill/collect.mjs';
 import { compareRuns } from './lib/ux-grill/compare.mjs';
 import {
   DEFAULT_MANIFEST_PATH,
@@ -54,6 +57,7 @@ import {
   defaultAppCommands,
   encodeArtefactFrames,
   hostRunFailureExitCode,
+  parseBuildEnv,
   portFromBaseUrl,
   routesFromLinks,
 } from './lib/ux-grill/offload.mjs';
@@ -84,7 +88,7 @@ function emit(line) {
 
 /** @param {string[]} argv */
 function parseHostArgs(argv) {
-  const out = { appDir: '.', build: undefined, start: undefined };
+  const out = { appDir: '.', build: undefined, start: undefined, buildEnv: {} };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = () => {
@@ -97,7 +101,10 @@ function parseHostArgs(argv) {
     else if (arg === '--build') out.build = next();
     else if (arg === '--no-build') out.build = null;
     else if (arg === '--start') out.start = next();
-    else throw new OffloadGrillError('usage', `unknown argument ${arg}`);
+    else if (arg === '--build-env') {
+      const [key, value] = parseBuildEnv(next());
+      out.buildEnv[key] = value;
+    } else throw new OffloadGrillError('usage', `unknown argument ${arg.split('=', 1)[0]}`);
   }
   return out;
 }
@@ -115,13 +122,15 @@ function probePort(port = 0, host = 'localhost') {
 }
 
 /** Run a command to completion, inheriting stderr so build output stays in the job log. */
-async function runToEnd(argv, cwd, timeout) {
-  log(`run: ${argv.join(' ')} (cwd ${cwd})`);
+async function runToEnd(argv, cwd, timeout, extraEnv = {}) {
+  const envKeys = Object.keys(extraEnv);
+  const envNote = envKeys.length > 0 ? ` (env: ${envKeys.join(', ')})` : '';
+  log(`run: ${argv.join(' ')} (cwd ${cwd})${envNote}`);
   await execFile(argv[0], argv.slice(1), {
     cwd,
     timeout,
     maxBuffer: 256 * 1024 * 1024,
-    env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1' },
+    env: { ...process.env, ...extraEnv, NEXT_TELEMETRY_DISABLED: '1' },
   });
 }
 
@@ -194,6 +203,7 @@ async function main() {
   if (!commandOnPath('agent-browser')) {
     throw new OffloadGrillError('agent-browser-missing', 'agent-browser fehlt auf dem Host-PATH. Installieren oder einen anderen Host wählen.');
   }
+  await assertAgentBrowserVersion();
   const repoRoot = process.cwd();
   const appDir = path.resolve(repoRoot, args.appDir);
   if (appDir !== repoRoot && !appDir.startsWith(repoRoot + path.sep)) {
@@ -246,16 +256,17 @@ async function main() {
     // own hardened install (#884) does not reach a nested app dir.
     await runToEnd(['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund'], appDir, BUILD_TIMEOUT_MS);
   }
-  if (buildLine) await runToEnd(commandArgv(buildLine, port), appDir, BUILD_TIMEOUT_MS);
+  if (buildLine) await runToEnd(commandArgv(buildLine, port), appDir, BUILD_TIMEOUT_MS, args.buildEnv);
 
   const startArgv = commandArgv(startLine, port);
-  log(`start: ${startArgv.join(' ')}`);
+  const buildEnvKeys = Object.keys(args.buildEnv);
+  log(`start: ${startArgv.join(' ')}${buildEnvKeys.length > 0 ? ` (env: ${buildEnvKeys.join(', ')})` : ''}`);
   const server = spawn(startArgv[0], startArgv.slice(1), {
     cwd: appDir,
     // stderr too: offload merges the job's stderr into stdout, and a server that
     // printed a protocol line could otherwise spoof the RESULT the caller reads.
     stdio: ['ignore', 'ignore', 'ignore'],
-    env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', PORT: String(port) },
+    env: { ...process.env, ...args.buildEnv, NEXT_TELEMETRY_DISABLED: '1', PORT: String(port) },
   });
   const spawnError = { error: null };
   server.once('error', (err) => { spawnError.error = err; });
@@ -277,7 +288,11 @@ async function main() {
     const manifest = loadManifest({ repoRoot });
     const rubricHash = digestSha256(readFileSync(path.join(SO_ROOT, 'skills/ux-grill/rubric-v2.md'), 'utf8'));
     const collected = await collect({ repoRoot, manifest, envMap: manifest.envMap, rubricHash, runId });
-    if (collected.exitCode !== 0) throw new OffloadGrillError('no-measurements', collected.message);
+    if (collected.exitCode !== 0) {
+      // Nothing is packed on this path, so the reasons travel in the error or not at all.
+      const reasons = new Set((collected.skipped ?? []).map((s) => s.message).filter(Boolean));
+      throw new OffloadGrillError('no-measurements', [collected.message, ...reasons].join('; '));
+    }
     const compared = compareRuns({
       repoRoot,
       runId: collected.runId,

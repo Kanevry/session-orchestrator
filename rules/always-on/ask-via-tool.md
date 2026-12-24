@@ -55,7 +55,7 @@ Weigh every realistic option, not just two: 2–4 options, 1–4 questions per c
 
 Say plainly what happens; invent nothing. **Test:** delete every noun the system lacks — survives, no analogy; collapses, say what happens. Simplifying drops words, never facts: anything greppable stays.
 
-`header` caps at **12 codepoints** — the tool truncates. Give an option a `preview` when the options differ in something literal — a diff, a title, a config block, a file list: if the answer puts that text somewhere, the operator sees it first.
+Aim for a `header` of **12 codepoints**, the budget the tool states; longer ones are shown in full, so never shorten a word until nobody reads it. Give an option a `preview` when the options differ in something literal — a diff, a title, a config block, a file list: if the answer puts that text somewhere, the operator sees it first.
 
 ## See Also
 

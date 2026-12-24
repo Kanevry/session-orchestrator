@@ -70,7 +70,13 @@ List affected files, callers, dependents and transitive effects in the artifact.
 1. Confirm the cause, the completed Phase 1–3 record and the user's scope. Propose the smallest change that addresses the cause.
 2. Add a regression test where applicable, reproduce the failure on the old behavior and make the fix.
 3. Run the original reproduction and the project's test command (`test-command` under Session Config when available). Verify the failure is gone and the affected paths still work.
-4. Record the decision, changed files, test results and outstanding checks in Resolution. Add a commit SHA only if a commit actually exists.
+4. If two fixes based on the same assumption fail at the same gate, pause before a third fix.
+   Write the shared assumption in one sentence under **Assumption checked** in the artifact.
+   Predict how one observable result would differ if the assumption were false.
+   Run that check and record the result. If it contradicts the assumption, revisit Phase 1.
+   If the evidence is inconclusive, keep investigating. Only attempt a third fix once
+   the observation distinguishes the explanations.
+5. Record the decision, changed files, test results and outstanding checks in Resolution. Add a commit SHA only if a commit actually exists.
 
 ## Artifact contract
 
@@ -104,6 +110,9 @@ Session: <session-id>
 
 ## Phase 4 — Solution
 [proposed fix and test cases]
+
+### Assumption checked
+[shared assumption, prediction if false, observation and conclusion, or not applicable]
 
 ## Resolution
 [decision, SHA if applicable, changed files, tests and results]

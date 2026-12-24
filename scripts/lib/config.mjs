@@ -39,7 +39,7 @@ import {
   _coerceMaxTurns,
 } from './config/coercers.mjs';
 
-import { _extractConfigSection, _parseKV, _readBlockObject } from './config/section-extractor.mjs';
+import { BLOCK_NOTE_RE, _extractConfigSection, _matchKVLine, _parseKV, _readBlockObject } from './config/section-extractor.mjs';
 import { _parseVaultSync } from './config/vault-sync.mjs';
 import { _parseDriftCheck } from './config/drift-check.mjs';
 import { _parseDocsOrchestrator } from './config/docs-orchestrator.mjs';
@@ -345,16 +345,26 @@ export function parseSessionConfig(mdContent, { hostPaths } = {}) {
   const unread = /^(?:none|null|~|\[\]|#.*)$/i.test(mappingText) ? []
     : /^\{(?:[^}]*,)?$/.test(mappingText) ? [mappingText]
     : mappingText.replace(/^\{|\}$/g, '').split(',').map((part) => part.trim()).filter((part) => part && !part.includes(':'));
-  // An empty value (`# note`, `~`, `none`) opens no block (block-header.mjs), and
-  // braces are read on one line only, so roles on the lines below would be lost.
-  const indent = (line) => (line ?? '').search(/\S/);
-  const head = sectionLines.findIndex((line) =>
-    /^\s*(?:-\s+)?(?:\*\*)?agent-mapping:(?:\*\*)?\s+(?:#|\{[^}]*$|(?:~|none|null|\[\]|\{\s*\})\s*(?:#|$))/i.test(line));
-  const below = sectionLines.slice(head + 1).find((line) => !/^\s*(?:#.*|<!--.*-->\s*)?$/.test(line));
-  if (head !== -1 && indent(below) > indent(sectionLines[head])) unread.push(sectionLines[head].trim());
-  if (!kv.has('agent-mapping')) {
-    unread.push(...sectionLines.filter((line) => /^\s*(?:-\s+)?(?:\*\*)?agent-mapping:?\s*\{/.test(line)).map((line) => line.trim()));
-  }
+  // The other usual spellings (#2560): a line that looks like the key, and a role
+  // that stands below it, is read or named. Only something that looks like a role
+  // counts, because a false error here takes the whole Session Config down.
+  const role = `["'*]*(?:${AGENT_MAPPING_ROLES.join('|')})["'*]*\\s*`;
+  const roleLine = new RegExp(`^\\s*(?:[-*]\\s+)?\\{?\\s*${role}(?::|$)`, 'i');
+  const indent = (line) => line.search(/\S/);
+  sectionLines.forEach((line, i) => {
+    const [, bullet, stars, rest] = /^\s*([-*]\s+)?(["'*]*)agent[-_]?mapping["'*]*\s*(?::["'*]*)?\s*(.*)$/i.exec(line) ?? [];
+    if (rest === undefined) return;
+    const following = sectionLines.slice(i + 1).filter((next) => !BLOCK_NOTE_RE.test(next));
+    const end = following.findIndex((next) => indent(next) <= indent(line));
+    const roles = (end === -1 ? following : following.slice(0, end)).filter((child) => roleLine.test(child));
+    // YAML also allows the list and the braces at the indent of the key itself.
+    const beside = end === 0 && !bullet && rest === '' && /^\s*(?:-\s|\{)/.test(following[0]) && roleLine.test(following[0]);
+    const known = bullet?.[0] !== '*' && /^\s*(?:-\s+)?(?:\*\*)?agent-mapping:(?:\*\*)?(?:\s|$)/.test(line);
+    // `**key:** value` without a dash is no pair for `_parseKV`, only a block header.
+    const inlineLost = (!known || (!bullet && stars === '**')) && (/^\{\s*[^\s}]/.test(rest) || roleLine.test(rest));
+    if (inlineLost || beside || (roles.length > 0 && (!known || rest !== ''))) unread.push(...[line, ...roles].map((lost) => lost.trim()));
+    else unread.push(...roles.filter((child) => /^\s*\{/.test(child) || !_matchKVLine(child)?.value).map((child) => child.trim()));
+  });
   if (unread.length > 0) {
     throw new Error(`config.mjs: agent-mapping cannot read '${unread.join("', '")}' (expected 'agent-mapping: { <role>: <agent> }')`);
   }
@@ -407,7 +417,7 @@ export function parseSessionConfig(mdContent, { hostPaths } = {}) {
         if (!KNOWN_CHANNELS.includes(channel)) {
           valueProblems.push(
             `role '${k}' names unknown channel '${channel}' in value '${v}' ` +
-              `(known channels: ${KNOWN_CHANNELS.join(', ')}; a value without ':' is a plain agent name)`
+              `(known channels: ${KNOWN_CHANNELS.filter((c) => c !== 'cursor').join(', ')}; a value without ':' is a plain agent name)`
           );
         } else if (target === '') {
           valueProblems.push(

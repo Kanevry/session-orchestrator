@@ -12,7 +12,7 @@ import { _extractConfigSection, _parseKV, findSessionConfigBlock } from './confi
 import { _coerceString } from './config/coercers.mjs';
 import { loadHostPaths, resolveHostPath } from './config/host-paths.mjs';
 import { resolveNamedBaseline } from './named-baseline-resolver.mjs';
-import { resolveArchetype, syncRules } from './rules-sync.mjs';
+import { describeArchetype, syncRules } from './rules-sync.mjs';
 import { resolveGitBash, spawnSync } from './native-command.mjs';
 
 const DEFAULT_PLUGIN_ROOT = path.resolve(import.meta.dirname, '../..');
@@ -539,18 +539,24 @@ function hasUnselectedFastLock(repoRoot) {
 /** Bootstrap rule action. Contract lookup stays outside the synchronous writer;
  * private required basenames add to its normal selection, never bypass gates.
  * A later --sync-rules uses the lock ID before falling back to repo markers.
+ * `docs-vault` is a profile of this plugin, not a baseline ID. Declared, it
+ * loads no contract. Inferred from echo commands, the contract is still loaded
+ * so a marker match keeps its rules; only the no-match abort is lifted.
  */
 export async function syncBootstrapRules(options = {}) {
+  let origin = { id: null, source: 'unknown' };
   try {
     const { pluginRoot = DEFAULT_PLUGIN_ROOT, dryRun = false } = options;
     const repoRoot = projectRoot(options);
-    const archetype = resolveArchetype(repoRoot, options.archetype).archetype;
+    origin = describeArchetype(repoRoot, options.archetype);
+    const archetype = origin.source === 'inferred' ? null : origin.id;
+    const docsVault = origin.id === 'docs-vault';
     // Standalone Fast has no selected archetype and deliberately uses only
     // ordinary plugin rules, just as its minimal scaffold does.
-    const contract = options.minimal ? { status: 'public', selected: null }
+    const contract = options.minimal || archetype === 'docs-vault' ? { status: 'public', selected: null }
       : await loadBaselineArchetypes({ ...options, repoRoot, pluginRoot, archetype });
     if (contract.status === 'error') fail(contract.reason, contract.message);
-    if (contract.status === 'private' && !contract.selected && !hasUnselectedFastLock(repoRoot)) fail(contract.reason);
+    if (contract.status === 'private' && !contract.selected && !docsVault && !hasUnselectedFastLock(repoRoot)) fail(contract.reason);
     const before = new Set();
     for (const name of pluginRuleTargets(pluginRoot)) {
       if (contract.status === 'private') {
@@ -562,9 +568,12 @@ export async function syncBootstrapRules(options = {}) {
     }
     const result = syncRules({ pluginRoot, repoRoot, dryRun, categories: options.categories, archetype: contract.selected?.id ?? archetype,
       requiredBasenames: contract.selected?.pluginRuleTargets ?? null });
-    return { ...result, status: result.errors.length ? 'error' : 'applied',
+    // The writer sees a resolved ID as an argument, so report its origin here.
+    // An ID matched by baseline markers was not declared: `inferred`.
+    if (contract.selected) origin = { id: contract.selected.id, source: archetype ? origin.source : 'inferred' };
+    return { ...result, archetype: origin, status: result.errors.length ? 'error' : 'applied',
       created: dryRun ? [] : result.written.filter((name) => !before.has(name)).map((name) => `.claude/rules/${name}`) };
-  } catch (error) { return { ...applyFailure(error), written: [], skipped: [], errors: [], warnings: [], sanitizer: [] }; }
+  } catch (error) { return { ...applyFailure(error), written: [], removed: [], skipped: [], errors: [], warnings: [], sanitizer: [], archetype: origin }; }
 }
 
 async function policyDefaults(options) {

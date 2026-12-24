@@ -54,7 +54,7 @@ These are the only acceptable contexts in which a verification command may be de
 2. **Coordinator orchestration**: claims about SUBAGENT outputs (not your own work) cite the agent's reported status — but the coordinator accepts that status only paired with its OWN `git diff --name-only` evidence that the agent's declared files actually changed. An agent's word is a claim, not proof of a filesystem effect. The agent itself must have followed VBC-001 — the coordinator's claim is "agent reported done with evidence X, confirmed changed in `git diff --name-only`", not "the work is done" on the status alone.
 3. **Documentation-only changes**: changes to `*.md` files that affect no code paths can skip test runs. They still require typecheck/lint if those tools touch markdown.
 
-If you think you have a fourth exception, you do not. Run the command.
+If you think you have a fourth exception ("the change is trivial"), you do not. Run the command.
 
 ## VBC-005: Why This Is Strict
 
@@ -62,15 +62,6 @@ If you think you have a fourth exception, you do not. Run the command.
 - "Should pass" claims are not falsifiable — they invite no challenge and produce no learning. Evidence-anchored claims either pass or surface a real problem; both outcomes have value.
 - Verification commands are cheap. Investigating a regression days after the fact is expensive. The cost ratio is at least 10:1, often 100:1.
 - Treat this rule with the same enforcement weight as the ask-via-tool and destructive-action safeguards: the default is the command, and skipping it requires an explicit named exception above.
-
-## Anti-Patterns
-
-- Claiming "tests pass" without running the test command in the current message
-- Citing a test run from before the last edit
-- Quoting only the success count when failures exist ("312 passed" suppressing "/ 7 failed")
-- Saying "should work now" instead of running the verification
-- Treating an agent's reported "done" as evidence (it's a claim that needs its own verification)
-- Skipping verification because "the change is trivial"
 
 ## See Also
 

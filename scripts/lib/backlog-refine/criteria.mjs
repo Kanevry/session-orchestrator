@@ -81,7 +81,10 @@ const DEPENDENCY_RE =
 // `group/name#N`) nor `&` (HTML entity). `!N` MR references carry no `#`.
 const LOCAL_REF_RE = /(?<![\w/.&-])#(\d+)(?!\w)/g;
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
-const SIZE_TITLE_RE = /\[plan\]|sammel|collector|\bepic\b/i;
+const SIZE_TITLE_RE = /sammel|collector|\bepic\b/i;
+const PLAN_TITLE_RE = /\[plan\]/i;
+/** Renovate keeps this issue itself: nobody works it or splits it. */
+const isRenovateDashboard = (issue) => issue.title.trim() === 'Dependency Dashboard';
 const EPIC_TITLE_RE = /^\s*\[?Epic\b/;
 const TABLE_DELIMITER_RE = /^:?-+:?$/;
 const LABEL_TOKEN_RE = /^[\p{L}\p{N}_][\p{L}\p{N}_.+-]*(?:::?(?:[\p{L}\p{N}_./+-]+|\*))?$/u;
@@ -418,6 +421,39 @@ export function evaluateBacklog({
     if (leaders.length !== 1) continue; // a tie has no prevailing spelling: listed above, no finding
     for (const l of labels) if (l !== leaders[0]) duplicateOf.set(l, leaders[0]);
   }
+  // Normalization erases the separator. Count each raw spelling once per open issue.
+  const rawUse = new Map();
+  let separatorBalance = 0;
+  for (const issue of openIssues) {
+    for (const label of new Set(issue.rawLabels)) {
+      const match = /^[^:]+(:{1,2})[^:]/.exec(label);
+      if (!match) continue;
+      rawUse.set(label, (rawUse.get(label) ?? 0) + 1);
+      separatorBalance += match[1] === ':' ? 1 : -1;
+    }
+  }
+  const separatorNotes = new Map();
+  const preferredSeparator = new Map(); // `type:x` -> the spelling the tracker prefers for that pair
+  for (const [single, count] of rawUse) {
+    const split = single.indexOf(':');
+    if (single[split + 1] === ':') continue;
+    const double = single.replace(':', '::');
+    if (!rawUse.has(double)) continue;
+    duplicateSpellings.push({
+      family: single.slice(0, split), value: single.slice(split + 1), labels: [single, double],
+    });
+    // A tied pair contributes zero to the tracker-wide balance.
+    const preference = count - rawUse.get(double) || separatorBalance;
+    if (preference === 0) {
+      const note = `${single} and ${double}: both spellings equally common`;
+      separatorNotes.set(single, note);
+      separatorNotes.set(double, note);
+    } else {
+      const [rare, common] = preference > 0 ? [double, single] : [single, double];
+      separatorNotes.set(rare, `${rare}: preferred spelling ${common}`);
+      preferredSeparator.set(single, common);
+    }
+  }
   duplicateSpellings.sort((a, b) =>
     `${a.family}:${a.value}`.localeCompare(`${b.family}:${b.value}`),
   );
@@ -428,6 +464,8 @@ export function evaluateBacklog({
   const blocked = openIssues.filter((i) => i.labels.has('status:blocked'));
   const epicIssues = openIssues.filter(isEpic).sort((a, b) => a.iid - b.iid);
   const nonEpic = openIssues.filter((i) => !isEpic(i));
+  const readable = ready.filter((i) => !isRenovateDashboard(i));
+  const sizable = nonEpic.filter((i) => !isRenovateDashboard(i));
 
   const findings = [];
   const fired = new Map(CHECKS.map((c) => [c.id, 0]));
@@ -462,18 +500,22 @@ export function evaluateBacklog({
         add('label.status-multiple', 'warn', issue, `status labels: ${status.sort().join(', ')}`);
       }
     }
-    const dups = [...issue.labels].filter((l) => duplicateOf.has(l)).sort();
-    if (dups.length > 0) {
-      const detail = dups
-        .map((l) => `${l}: the repository mostly uses ${duplicateOf.get(l)}`)
-        .join('; ');
-      add('label.duplicate-spelling', 'info', issue, detail);
+    const notes = new Set([...issue.labels].filter((l) => duplicateOf.has(l)).sort()
+      .map((l) => `${l}: the repository mostly uses ${preferredSeparator.get(duplicateOf.get(l)) ?? duplicateOf.get(l)}`));
+    // One target per label: a spelling that already points to its family's leader
+    // gets no second hint about the separator.
+    for (const label of issue.rawLabels) {
+      const targeted = [...normalizedLabelSet([label])].some((l) => duplicateOf.has(l));
+      if (separatorNotes.has(label) && !targeted) notes.add(separatorNotes.get(label));
+    }
+    if (notes.size > 0) {
+      add('label.duplicate-spelling', 'info', issue, [...notes].join('; '));
     }
   }
 
   // ---- readiness -------------------------------------------------------
   if (used('status')) {
-    for (const issue of ready) {
+    for (const issue of readable) {
       const d = issue.description;
       if (!ACCEPTANCE_RE.test(d) && !CHECKBOX_RE.test(d) && issue.tasks.count === 0) {
         add('ready.no-acceptance', 'warn', issue, 'no acceptance phrase or task-list checkbox');
@@ -490,15 +532,18 @@ export function evaluateBacklog({
   }
 
   // ---- size ----------------------------------------------------------------
-  for (const issue of nonEpic) {
+  for (const issue of sizable) {
     const signals = [];
     if (issue.tasks.unchecked >= 8) signals.push(`${issue.tasks.unchecked} unchecked items`);
-    const marker = SIZE_TITLE_RE.exec(issue.title);
-    if (marker) signals.push(`title marker "${marker[0]}"`);
+    const plan = PLAN_TITLE_RE.exec(issue.title);
+    const marker = SIZE_TITLE_RE.exec(issue.title) ?? plan;
     if (issue.description.length > 6000)
       signals.push(`description ${issue.description.length} chars`);
     const appetite = ['appetite:2w', 'appetite:6w'].find((l) => issue.labels.has(l));
-    if (appetite) signals.push(`label ${appetite}`);
+    // `/plan` gives its parts both the `[Plan]` title and the label: one fact, one signal (#2433).
+    const oneFact = marker !== null && marker === plan && appetite;
+    if (marker) signals.push(`title marker "${marker[0]}"${oneFact ? ` with label ${appetite}` : ''}`);
+    if (appetite && !oneFact) signals.push(`label ${appetite}`);
     if (signals.length >= 2) {
       const severity = used('status') && issue.labels.has('status:ready') ? 'warn' : 'info';
       add('size.too-big', severity, issue, signals.join('; '));
@@ -553,7 +598,7 @@ export function evaluateBacklog({
           'status.blocked-refs-closed',
           'info',
           issue,
-          `no referenced issue open: ${refs.map((n) => `#${n}`).join(', ')}`,
+          `references closed, check the notes for the blocker: ${refs.map((n) => `#${n}`).join(', ')}`,
         );
       }
     }
@@ -655,12 +700,12 @@ export function evaluateBacklog({
 
   // ---- check rows ----------------------------------------------------------
   const scopeSize = {
-    'size.too-big': nonEpic.length,
+    'size.too-big': sizable.length,
     'epic.candidate-cluster': nonEpic.length,
   };
   const sizeOf = {
     open: openIssues.length,
-    ready: ready.length,
+    ready: readable.length,
     review: review.length,
     blocked: blocked.length,
     epic: epicIssues.length,

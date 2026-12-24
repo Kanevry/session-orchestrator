@@ -64,6 +64,12 @@
  * and including 100,000 tokens or the row above it. Records without tiered
  * parts stay null. An unknown tier never defaults to the cheaper row.
  *
+ * ## Opus 5.6 and Sonnet 5.6 (#2552, 2026-12-22)
+ *
+ * Both rows were added and every other row, both Haiku 5.5 tiers included, was
+ * re-read against the page that day; no rate had changed. Reports written
+ * before the rows existed are not rewritten (the ledgers are append-only).
+ *
  * ## Null means unknown price, never zero
  *
  * `priceFor()` and `costUsd()` return `null` for a model this table does not
@@ -82,7 +88,7 @@
  * date beside it — a price without its measurement date ages silently.
  * @type {string}
  */
-export const PRICING_TABLE_DATE = '2026-12-17';
+export const PRICING_TABLE_DATE = '2026-12-22';
 
 /**
  * What a dollar figure computed from this table IS (#1470 Pkt 4): the API
@@ -199,9 +205,11 @@ export const PRICING_TABLE = Object.freeze({
   'claude-fable-5-2': usd({ input: 8.0, cache_read: 0.2, cache_creation: 10.0, cache_creation_1h: 16.0, output: 40.0 }),
   'claude-fable-5-1': usd({ input: 10.0, cache_read: 0.25, cache_creation: 12.5, cache_creation_1h: 20.0, output: 50.0 }),
   'claude-fable-5': usd({ input: 10.0, cache_read: 1.0, cache_creation: 12.5, cache_creation_1h: 20.0, output: 50.0 }),
+  'claude-opus-5-6': usd({ input: 4.0, cache_read: 0.2, cache_creation: 5.0, cache_creation_1h: 8.0, output: 20.0 }),
   'claude-opus-5-5': usd({ input: 4.0, cache_read: 0.2, cache_creation: 5.0, cache_creation_1h: 8.0, output: 20.0 }),
   'claude-opus-5': usd({ input: 5.0, cache_read: 0.5, cache_creation: 6.25, cache_creation_1h: 10.0, output: 25.0 }),
   'claude-opus-4-8': usd({ input: 5.0, cache_read: 0.5, cache_creation: 6.25, cache_creation_1h: 10.0, output: 25.0 }),
+  'claude-sonnet-5-6': usd({ input: 2.0, cache_read: 0.1, cache_creation: 2.5, cache_creation_1h: 4.0, output: 10.0 }),
   'claude-sonnet-5-5': usd({ input: 2.0, cache_read: 0.1, cache_creation: 2.5, cache_creation_1h: 4.0, output: 10.0 }),
   'claude-sonnet-5': usd({ input: 2.0, cache_read: 0.2, cache_creation: 2.5, cache_creation_1h: 4.0, output: 10.0 }),
   'claude-haiku-4-5': usd({ input: 1.0, cache_read: 0.1, cache_creation: 1.25, cache_creation_1h: 2.0, output: 5.0 }),

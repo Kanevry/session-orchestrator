@@ -127,7 +127,7 @@ gh issue list --search "[Abnahme] in:title" --state open --limit 100   # GitHub
 
 ### 1.4 Emergent Work
 - Tasks that were NOT in the plan but were done (fixes, discoveries)
-- **Completed emergent work** (finished, or already dispositioned into an issue): document and attribute to the relevant issues exactly as today — this path is **NOT gated**. If a completed emergent fix warrants a follow-up/doc issue, create it immediately (unchanged behavior).
+- **Completed emergent work** (finished, or already dispositioned into an issue): document and attribute to the relevant issues exactly as today — this path is **NOT gated**. If a completed emergent fix warrants a follow-up, it is a § 1.85 rest, not an immediate issue.
 - **Unfinished / undispositioned emergent work** (at close, neither finished nor already filed as an issue): **do NOT file it here.** Append a carryover candidate — `{ task: '<emergent item>', sourcePhase: '1.4', originIssue: <IID or null>, priority: '<assessed>', bucket: 'emergent' }`. The Phase 1.65 gate decides whether it is filed; a confirmed 1.4 candidate is filed in Phase 5 Step 3 as a **normal** issue (NOT the `[Carryover]` template).
 
 ### Candidate Record Format (#769)
@@ -220,7 +220,7 @@ The helper is lock-guarded (PSA-005) and prunes the section FIFO to the 10 most-
 
 ### 1.65 Handover Alignment Gate (#769)
 
-> **Opt-in-by-default interactive gate.** Reads `handover-gate.enabled` (default `true`) and `handover-gate.max-open-questions` (default `3`) from parsed Session Config (`cfg['handover-gate']`, produced by `scripts/lib/config.mjs` → `scripts/lib/config/handover-gate.mjs`). Position is load-bearing: it runs AFTER Phase 1.6.6 — so all four candidate sources (1.2 Partially Done, 1.3 Not Started still-relevant, 1.4 unfinished Emergent, 1.6 SPIRAL/FAILED walk) are computed and NOTHING has been filed yet — and BEFORE Phase 1.7, so the gate's carry/drop decision feeds the Phase 1.7 carryover count. This is the ONLY place `[Carryover]` filing is authorized to originate; Phase 5 Step 3 merely executes the gate's carry-list.
+> **Opt-in-by-default interactive gate.** Reads `handover-gate.enabled` (default `true`) and `handover-gate.max-open-questions` (default `3`) from parsed Session Config (`cfg['handover-gate']`, produced by `scripts/lib/config.mjs` → `scripts/lib/config/handover-gate.mjs`). Position is load-bearing: it runs AFTER Phase 1.6.6 — so all four candidate sources (1.2 Partially Done, 1.3 Not Started still-relevant, 1.4 unfinished Emergent, 1.6 SPIRAL/FAILED walk) are computed and NOTHING has been filed yet — and BEFORE Phase 1.7, so the gate's carry/drop decision feeds the Phase 1.7 carryover count. This is the ONLY place `[Carryover]` filing is authorized to originate; its carry-list goes into the § 1.85 plan, which Phase 5 Step 3 files.
 
 > **Skill-prose-first, minimal mechanical core** — same pattern as Phase 3.6.3 memory-proposals: the coordinator runs the `AskUserQuestion` interaction (per `.claude/rules/ask-via-tool.md` AUQ-003); the pure `scripts/lib/handover-gate.mjs` lib does only the deterministic classification. No hook, no agent, no new event schema.
 
@@ -311,7 +311,7 @@ Combine the Middle-Band triage multiSelect AND up to `max-open-questions` open-q
 
 #### Step 4 — Apply the gate outcome
 
-1. **carry-list** = `autoCarry` (always) ∪ the middle-band `ask` items the operator LEFT SELECTED. **drop-list** = the middle-band `ask` items the operator DESELECTED. (`"Alle carryoven"` → carry-list = `autoCarry ∪ ask`, drop-list = ∅.) Store both for Phase 5 Step 3 (filing) and Phase 6 (report). NOTHING is filed in this phase.
+1. **carry-list** = `autoCarry` (always) ∪ the middle-band `ask` items the operator LEFT SELECTED. **drop-list** = the middle-band `ask` items the operator DESELECTED. (`"Alle carryoven"` → carry-list = `autoCarry ∪ ask`, drop-list = ∅.) Store both for § 1.85 (plan) and Phase 6 (report). NOTHING is filed in this phase.
 
 2. **Answered open questions — decide + enqueue in-memory only; do NOT mark `[x]` yet (#769):** for each open question answered in AUQ Call 2, capture the outcome in an in-memory `answeredQuestions` list — one record per answered question: `{ question, answer, impliesWork: <bool> }`. Do **NOT** call `markOpenQuestionAnsweredOnDisk` in this phase.
 
@@ -361,12 +361,61 @@ Dispatch the session-reviewer agent to verify implementation quality before the 
 
      | Finding class | Disposition |
      |---|---|
-     | HIGH+ / blocking review finding | Fix inline if quick (<2 min); else create an issue (`priority::high`, `status:ready`) and note it in the Final Report |
-     | MED / LOW review finding | Fold in-session if quick; else record under "Unresolved Review Findings" in the Final Report — DO NOT create an issue (#617) |
+     | HIGH+ / blocking review finding | Fix inline if quick (<2 min); else a § 1.85 rest; what is left is filed in Phase 5 (`priority::high`, `status:ready`) and noted in the Final Report |
+     | MED / LOW review finding | Fold in-session if quick; else a § 1.85 rest (`noTicket`); what the plan marks `report` goes under "Unresolved Review Findings" in the Final Report — DO NOT create an issue for it (#617) |
      | Planned-carryover (item was in the plan, not finished) | Route as a carryover **candidate** per Phase 1.2 → the Phase 1.65 gate files it. Never forgotten: a no-origin/critical/high item auto-carries as a `[Carryover]` issue; a middle-band item with an origin issue is preselected=carry (and its origin issue stays open even if dropped). |
      | SPIRAL / FAILED agent carryover | Route as an **auto-carry** candidate per Phase 1.6 → filed via `createSpiralCarryoverIssue` in Phase 5 Step 3 (non-deselectable; **exempt from the `issue-budget` cap** — the `[Carryover] [SPIRAL\|FAILED]` title and the `type::carryover` label bypass it, so a full budget can never swallow this filing) |
 
-**Override-ratio telemetry (#730/H5):** whenever one or more MED/LOW review findings are routed to "Unresolved Review Findings" (rather than fixed), additionally emit a single event capturing how many findings were absorbed rather than resolved — feeding the `override_ratio` metric:
+### 1.85 Rest Wave (#2174)
+
+> Before a follow-up becomes an issue, this session tries to finish it (owner decision 2026-12-07). The rests below are filed in Phase 5 only; the one exception is the circuit breaker's own carryover issue (step 4). A check that fails after this wave (Phase 2, Phase 3.2) still files its own issue where its text says so, and that issue never joins this list.
+
+**Which rests.** Everything this close would otherwise file or leave behind: the Phase 1.65 carry-list, the Phase 1.8 findings (HIGH+ and MED/LOW), Phase 1.5 discovery findings, unfinished emergent work and the follow-up of a finished emergent fix. Items the operator dropped at the gate stay dropped.
+
+**1. Classify (your judgement, one entry per rest).** Apply RCR-007 (`.claude/rules/receiving-review.md`) and write the list to `.orchestrator/tmp/<sid>-rest.json`:
+
+```json
+[{ "title": "…", "source": "review", "priority": "low", "originIssue": 41, "originStaysOpen": false,
+   "class": "follow-up", "ownScope": true, "contractChange": false, "ownerDecision": false,
+   "security": false, "blocked": false, "attempts": 0 }]
+```
+
+- `source`: the candidate's `bucket`, or `review`, `discovery`, `question`. It picks the issue template in Phase 5 step 3; add the fields that template needs (`file`, `line`, `_spiral`, …), the plan passes them through.
+- `ownScope` (every file of the fix is inside this session's own file scope), `contractChange`, `ownerDecision`, `security`: all four are mandatory booleans. If one is missing or not a boolean, the item becomes its own issue.
+- `priority`: critical, high, medium, low, or `null` when there is none. Any other value becomes its own issue.
+- `originIssue`: `null` when there is none. `originStaysOpen`: `true` only when this close does NOT close that issue (1.1 decides) and no commit or MR of this session carries `Closes #N` for it, which closes it after the checklist was written.
+- `existing: true`: an issue for exactly this item stays open, so nothing new is filed (a Phase 1.3 item).
+- `carryover: true`: SPIRAL/FAILED, unfinished planned work (1.2) and planned work that never started and has no issue of its own (1.3); it keeps its own ticket, never a checklist line.
+- `noTicket: true`: every MED/LOW review or discovery finding (#617), unless the operator asked for a ticket.
+- `attempts`: earlier failed tries at this task.
+
+**2. Plan (mechanical).**
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/issue-balance.mjs" --rest .orchestrator/tmp/<sid>-rest.json \
+  --rounds-run 0 --raw-session-id <rawSessionId>
+```
+
+It prints JSON: `run`, `skipReason`, `counts`, `context`, and per item `disposition` + `reason`. The number of rest waves is `issue-budget.rest-waves` (default `1`, `0` = off). A measured context at or above `context-threshold.prepare-k` (default 700) starts no wave; with `context-threshold.enabled: false` there is no limit. A context that cannot be measured (`context.state: unreadable`) does not stop the wave. A headless session with no time left passes `--skip "headless, no time left"`. The Final Report names `context.state` and a non-null `skipReason`, in the report language. On exit 1 the list is not valid: correct the JSON and run it again; never file from an unplanned list.
+
+**3. Run the wave (`run: true`).** The `disposition: "wave"` items are one more wave of the same session, under the same rules as every wave in `skills/wave-executor/wave-loop.md`: scope manifest, resource gate, disjoint agent file scopes, review and incremental checks, `git diff --name-only` evidence, a Wave History entry. Agents do not commit. Phase 2 runs the full gate over the result.
+
+A coordinator-direct session (housekeeping, Express Path) starts no agent wave and writes no scope manifest: the coordinator does the `wave` items itself, one after another, with the same review, checks and evidence.
+
+**4. Plan again.** Verify each finished item per 1.1 and take it off the list; an issue that is now fully done joins the close list of Phase 5 step 1. Set `originStaysOpen` anew for what is left and re-count 1.7.
+
+- Unfinished items: raise `attempts`. For a FAILED or SPIRAL agent of this wave repeat 1.6 step 5 and 1.6.6. Its task stays ONE entry, with `carryover: true` and `source: "spiral-failed"` (its filing helper finds an issue that exists already), and with `existing: true` when Wave History already shows `→ issue #N` or `→ existing #N`.
+- Add any finding the wave itself produced and re-run step 2 with `--rounds-run` raised by one. Repeat from step 3 while `run` is `true`. The last output is the filing list for Phase 5.
+
+| `disposition` | Phase 5 does |
+|---|---|
+| `issue` | step 3 files its own issue (carryover, security, owner decision, not classified, unknown priority; from medium up also foreign scope, contract change, blocked, failed twice; a `noTicket` finding below high is a `report` instead) |
+| `checklist` | step 3 adds a line to the origin issue, which stays open; no new issue |
+| `collector` | low or unprioritised, and the origin issue is closed by this close or there is none: step 3b adds a line to the one `[Backlog-Sammel]` collector, naming the origin issue |
+| `keep` | nothing new; the existing issue stays open |
+| `report` | nothing; the Final Report lists it, a review finding under "Unresolved Review Findings", a discovery finding under "Discovery Findings (deferred)" |
+
+**5. Override-ratio telemetry (#730/H5).** When the last plan marks one or more MED/LOW review findings `report`, emit one event with their number; it feeds the `override_ratio` metric:
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/scripts/emit-event.mjs" --type orchestrator.finding.overridden --payload '{"phase":"1.8","kind":"med-low-review-finding","count":N}'

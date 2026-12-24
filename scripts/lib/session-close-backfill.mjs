@@ -64,6 +64,7 @@ import { serializeSessionLineChecked as defaultSerialize } from './session-schem
 import { resolveStateMdPath as defaultResolveStateMdPath } from './state-md/frontmatter-mutators.mjs';
 import { parseStateMd as defaultParseStateMd } from './state-md/yaml-parser.mjs';
 import { canonicalizeSessions } from './sessions-canonical.mjs';
+import { measureDelegatedBreadth } from './session-breadth.mjs';
 import { explainEventsLedgerRoot, resolveEventsLedgerRoot } from './platform.mjs';
 // Already in the hook import set (`emitEvent` lives there): the rotation-aware
 // reader adds no new file to the SessionStart/SessionEnd hook graph.
@@ -553,15 +554,15 @@ function windowGapVerdict(gaps, records) {
  * keeps the active-file answer — revisit if a backfill record shows
  * `started_at` among its incomplete fields while the archive holds it.
  *
- * @param {Function} readFileSync
+ * @param {object[]} eventRows — active ledger, also used for delegated breadth
  * @param {string} eventsPath
  * @param {{ sessionId: string|null, semanticSessionId: string|null }} ids
  * @param {number|null} [deadlineMs=null] — shared scan deadline in ms on `clock`, or null
  * @param {() => number} [clock=Date.now] — reused for both the bridge and the history scan
  * @returns {ReturnType<typeof collectSessionEvents> & { historyUnread?: true, historyLostFields?: string[] }}
  */
-function gatherSessionEvents(readFileSync, eventsPath, ids, deadlineMs = null, clock = Date.now) {
-  const gathered = collectSessionEvents(readJsonlSafe(readFileSync, eventsPath), ids);
+function gatherSessionEvents(eventRows, eventsPath, ids, deadlineMs = null, clock = Date.now) {
+  const gathered = collectSessionEvents(eventRows, ids);
   if (gathered.startedAt !== null) return gathered;
   try {
     let uuid = isUuid(ids.sessionId) ? ids.sessionId : null;
@@ -729,8 +730,8 @@ function skillCallsFor(readFileSync, repoRoot, gathered) {
       return { n: 0, readable: true, soRun: null };
     }
     const [uuid] = gathered.uuids;
-    const roots = [...new Set([resolveEventsLedgerRoot(repoRoot), path.resolve(repoRoot)])];
-    const { counts, readable, present, soRunIds } = countSkillInvocationsAcrossFiles(roots.map((root) => path.join(root, DEFAULT_SKILL_INVOCATIONS_PATH)), readFileSync);
+    const paths = backfillLedgerPaths(repoRoot, DEFAULT_SKILL_INVOCATIONS_PATH);
+    const { counts, readable, present, soRunIds } = countSkillInvocationsAcrossFiles(paths, readFileSync);
     if (!readable) return { n: 0, readable: false, soRun: null };
     const n = counts.get(uuid) ?? 0;
     if (soRunIds.has(uuid)) return { n, readable: true, soRun: true };
@@ -739,6 +740,29 @@ function skillCallsFor(readFileSync, repoRoot, gathered) {
   } catch {
     return { n: 0, readable: false, soRun: null };
   }
+}
+
+function backfillLedgerPaths(repoRoot, relativePath) {
+  const roots = [...new Set([resolveEventsLedgerRoot(repoRoot), path.resolve(repoRoot)])];
+  return roots.map(root => path.join(root, relativePath));
+}
+
+function addBackfillBreadth(record, repoRoot, eventRows, platform) {
+  if (!record.raw_session_id) return;
+  try {
+    const measured = measureDelegatedBreadth({
+      // ledger-root: backfillLedgerPaths resolves both roots
+      subagentPaths: backfillLedgerPaths(repoRoot, '.orchestrator/metrics/subagents.jsonl'),
+      eventRows,
+      sessionId: record.raw_session_id,
+      platform,
+      startedAt: record.started_at,
+      completedAt: record.completed_at,
+    });
+    // BV-004: scanning the transcript costs too much in the hook. Revisit when
+    // a ledger supplies peak context without reading the transcript.
+    record.breadth = { ...measured, coordinator_peak_context_k: null };
+  } catch { /* Missing breadth must never prevent a backfill. */ }
 }
 
 /**
@@ -1216,8 +1240,9 @@ export async function backfillAbandonedSession({
       }
 
       // -- Read events (needed to synthesize, and to bridge UUID→semantic) ----
+      const eventRows = readJsonlSafe(readFileSync, eventsPath);
       const gathered = gatherSessionEvents(
-        readFileSync, eventsPath, { sessionId, semanticSessionId }, archiveScanDeadlineMs, archiveScanClock,
+        eventRows, eventsPath, { sessionId, semanticSessionId }, archiveScanDeadlineMs, archiveScanClock,
       );
       // Deferred, never answered from the active file alone: for this candidate
       // that answer is a record dated NOW, which the dedupe keeps forever.
@@ -1361,6 +1386,7 @@ export async function backfillAbandonedSession({
       if (isNoRunEvidence(record.work_evidence, { shapeResolved: gathered.soRunSeen === true, soRunSkill: skillCalls.soRun })) {
         return { action: NO_RUN_ACTION, sessionId: recordId };
       }
+      addBackfillBreadth(record, repoRoot, eventRows, gathered.platform);
       let validated;
       try {
         validated = validateSession(record);
@@ -1626,7 +1652,8 @@ export async function backfillCompletedFromStateMd({
 
       // -- Derive whatever is derivable from events.jsonl (never STATE.md body) -
       const eventsPath = eventsFilePath(repoRoot);
-      const gathered = gatherSessionEvents(readFileSync, eventsPath, { sessionId: nativeId, semanticSessionId });
+      const eventRows = readJsonlSafe(readFileSync, eventsPath);
+      const gathered = gatherSessionEvents(eventRows, eventsPath, { sessionId: nativeId, semanticSessionId });
 
       // -- Synthesize + validate (round-trip gate) BEFORE any disk mutation ----
       const record = synthesizeRecord({
@@ -1647,6 +1674,7 @@ export async function backfillCompletedFromStateMd({
         rawSessionId: gathered.uuids?.size === 1 ? [...gathered.uuids][0] : null,
       });
       if (nativeId && semanticSessionId !== nativeId) record.semantic_session_id = semanticSessionId;
+      addBackfillBreadth(record, repoRoot, eventRows, gathered.platform);
       let validated;
       try {
         validated = validateSession(record);

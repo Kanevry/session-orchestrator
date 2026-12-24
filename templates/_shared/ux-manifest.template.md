@@ -67,20 +67,23 @@ login-command:
   success: /dashboard
 
 # Optional top-level readiness: wait-only agent-browser command lines after each
-# successful route open / journey start open, before measurement / journey steps.
-# Choose app-specific readiness; networkidle alone may leave a skeleton visible.
+# successful route open / journey start open, before measurement / journey steps,
+# and again before each state a journey asks for with `measure`.
+# Choose app-specific readiness. Do not wait for network idle: an embedded PDF
+# viewer can keep loading indefinitely, and a skeleton may still be visible.
 # Every command has a 120-second limit; failure skips with `measure-failed`.
 # A run with credentials (a `login-command`, or a `${LOGIN_*}` step) refuses
 # `wait --fn <js>` anywhere with `step-fn-with-credentials` (#2332): page script
 # could read a typed value and send it away. Wait for an element to go away
 # with `--state hidden` instead.
 wait:
-  - wait --load networkidle
   - wait "[data-slot=skeleton]" --state hidden
 
 # Routes to measure. `title-pattern` is a regular expression matched against
 # the page title. `frame` is optional and only used by the Pencil coverage
-# step (`desktop` | `mobile` | `both` | `none`).
+# step (`desktop` | `mobile` | `both` | `none`). `primary` is an optional list of
+# CSS selectors, e.g. `primary: ["#save"]`: each names a main action that must
+# fit in the viewport and must not be covered.
 routes:
   - path: /dashboard
     title-pattern: ^Dashboard
@@ -128,6 +131,13 @@ routes:
 # form). An off-origin `start` aborts with `journey-start-off-origin` — with a
 # persona attached, an absolute foreign URL would type real credentials into a
 # foreign page. The same rule holds for every `routes[].path`.
+#
+# `measure` is optional and runs the route checks after a step, for screens that
+# have no address of their own. It is refused in a journey with `${LOGIN_*}` steps:
+#   measure:
+#     - after-step: 1      # counts from 1
+#       state: empty-form  # unique name
+#       primary: ["#save"]
 journeys:
   - name: create-first-document
     persona: solo-operator

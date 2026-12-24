@@ -18,8 +18,8 @@
  *    computed.
  *
  * Neither function throws. Unreadable ledger lines are COUNTED, not silently
- * skipped (`.claude/rules/measurement-discipline.md` § Unlesbare JSONL-Zeilen
- * zaehlen); an unusable tree is reported `skipped` with a reason.
+ * skipped, so a damaged ledger does not look like an empty one; an unusable
+ * tree is reported `skipped` with a reason.
  */
 
 import { existsSync } from 'node:fs';

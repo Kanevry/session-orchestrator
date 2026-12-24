@@ -3,17 +3,66 @@
  *
  * Reports, per item, what a repo has (git, VCS remote, package manager and the
  * test/typecheck/lint commands) so callers can ask little and never fall back
- * to an assumed npm. Composes the existing detectors; writes nothing.
+ * to an assumed npm. Composes the existing detectors; writes nothing (stage 0,
+ * which writes, lives in `scripts/setup-precheck.mjs --apply`).
  */
 
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { detectVcsFamily } from './vcs-repo-spec.mjs';
 import { detectPackageManager, defaultQualityGateCommands } from './package-manager.mjs';
+import { resolveInstructionFile } from './common.mjs';
+import { detectPlatform, resolveConfigFile } from './platform.mjs';
+import { _extractConfigSection } from './config/section-extractor.mjs';
 
 /** @typedef {{ key: string, status: 'detected'|'skipped'|'unknown', value: string|null, reason: string }} PrecheckItem */
 
 const SCRIPT_KEYS = ['test', 'typecheck', 'lint'];
+
+/** Comment stage 0 puts behind its own `skip`, so it can be told from the owner's. */
+export const STAGE0_SKIP = '# no check:';
+
+/**
+ * Runtime artifacts stage 0 adds to `.gitignore`: the same list as the
+ * `store-lock-ignore` block of `skills/bootstrap/_shared-template.md`, kept equal
+ * by `tests/skills/bootstrap-store-lock-ignore.test.mjs`. A copy, because reading
+ * the template at run time ships it twice in the Claude directory edition, which
+ * sits at its file limit (#2299).
+ */
+export const RUNTIME_IGNORE_PATTERNS = Object.freeze([
+  '.orchestrator/metrics/events.jsonl',
+  '.orchestrator/metrics/subagents.jsonl',
+  '.orchestrator/metrics/skill-invocations.jsonl',
+  '.orchestrator/metrics/*.jsonl.lock*', '.file.lock.*',
+  '.orchestrator/metrics/*.jsonl.bak-*',
+  '.orchestrator/session.lock', '.orchestrator/.session.lock.*',
+  '.orchestrator/runtime/',
+  '.orchestrator/current-session.json', '.orchestrator/.current-session.*',
+  '.orchestrator/host.json*',
+  '.orchestrator/state.lock*', '.orchestrator/.state.lock.*',
+  '.orchestrator/rules.lock*',
+  '.orchestrator/wave-dispatch-scopes.*', '.orchestrator/.wave-dispatch-scopes.*',
+  '.orchestrator/wave-transcript-tail.lock*', '.orchestrator/.wave-transcript-tail.lock.*',
+  '.orchestrator/metrics/proposals-write.lock*', '.orchestrator/metrics/.proposals-write.lock.*',
+  '.orchestrator/staging-fence/',
+  '.orchestrator/tmp/',
+  '.orchestrator/metrics/*.jsonl.bak.*', '.orchestrator/metrics/*.jsonl.tmp-*', '.orchestrator/metrics/.*.tmp.*',
+  '.orchestrator/metrics/*.jsonl.[0-9]*', '.orchestrator/metrics/*.jsonl.archive-*', '.orchestrator/metrics/_archive/',
+  '.orchestrator/pending-dream.md',
+  '.orchestrator/dialectic-pending.md', '.orchestrator/dialectic-last-run', '.orchestrator/consumed/',
+  '.orchestrator/promoted-from.json',
+  '.orchestrator/welcome-banner-pending',
+  '.orchestrator/debug/',
+  '.orchestrator/eval/',
+  '.orchestrator/acceptance/*/*.verify.json*', '.orchestrator/acceptance/*/*.goal.json*',
+  '.orchestrator/metrics/verification-failures/',
+  '.orchestrator/metrics/ux-grill/', '.orchestrator/metrics/test-runs/',
+  '.orchestrator/review/runs/',
+  '.orchestrator/metrics/repo-audit-*.json',
+  '.orchestrator/metrics/proposals-summary-*.json',
+  '.orchestrator/metrics/.backfilled-*.marker',
+  '.orchestrator/*.log', '.orchestrator/metrics/*.log',
+]);
 
 function readScripts(repoRoot) {
   const path = join(repoRoot, 'package.json');
@@ -111,13 +160,17 @@ export function runSetupPrecheck({ repoRoot = process.cwd(), gitRun } = {}) {
       probe(key, () => {
         if (pkgUnreadable) return { status: 'unknown', value: null, reason: 'package.json unreadable' };
         if (!pkg.exists) return { status: 'skipped', value: null, reason: 'no package.json' };
-        if (!pm) return { status: 'skipped', value: null, reason: 'package manager unknown' };
         if (typeof pkg.scripts[key] !== 'string') {
           return { status: 'skipped', value: null, reason: `no "${key}" script in package.json` };
         }
+        // `npm init` writes a test script that only fails; it is not a check.
+        if (/no test specified.*exit 1/.test(pkg.scripts[key])) {
+          return { status: 'skipped', value: null, reason: `"${key}" script is the npm init placeholder` };
+        }
         return {
           status: 'detected',
-          value: defaultQualityGateCommands(pm)[key].command,
+          // A script without a lockfile still is a check: npm can run it.
+          value: defaultQualityGateCommands(pm ?? 'npm')[key].command,
           reason: `"${key}" script present`,
         };
       }),
@@ -127,4 +180,33 @@ export function runSetupPrecheck({ repoRoot = process.cwd(), gitRun } = {}) {
   const summary = { detected: 0, skipped: 0, unknown: 0 };
   for (const item of items) summary[item.status] += 1;
   return { repoRoot, items, summary };
+}
+
+/**
+ * A `skip` that stage 0 wrote must never hide a check that exists by now (#2230):
+ * such a key gets the measured command back. A `skip` the owner wrote stays.
+ *
+ * @param {{ repoRoot: string, commands: Record<string, string> }} opts
+ *   `commands` is `{ test, typecheck, lint }` as configured.
+ * @returns {Record<string, string>}  the commands to run
+ */
+export function resolveStage0Skips({ repoRoot, commands }) {
+  const skipped = SCRIPT_KEYS.filter((key) => commands[key] === 'skip');
+  if (skipped.length === 0) return commands;
+  try {
+    const prefer = resolveConfigFile(detectPlatform(repoRoot)) === 'AGENTS.md' ? 'agents' : 'claude';
+    const file = resolveInstructionFile(repoRoot, { prefer })?.path;
+    if (!file) return commands;
+    const lines = _extractConfigSection(readFileSync(file, 'utf8'));
+    const measured = new Map(runSetupPrecheck({ repoRoot }).items.map((i) => [i.key, i]));
+    const resolved = { ...commands };
+    for (const key of skipped) {
+      const line = lines.filter((l) => l.startsWith(`${key}-command:`)).at(-1) ?? '';
+      const ours = new RegExp(`^${key}-command:\\s*skip\\s+${STAGE0_SKIP}`).test(line);
+      if (ours && measured.get(key)?.status === 'detected') resolved[key] = measured.get(key).value;
+    }
+    return resolved;
+  } catch {
+    return commands;
+  }
 }

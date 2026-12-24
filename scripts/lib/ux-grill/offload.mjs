@@ -51,9 +51,16 @@ export const OFFLOAD_EXIT_MESSAGES = Object.freeze({
   10: 'offload refused admission: the host is overloaded right now (offload status); retry later or pick another host with -H',
 });
 
+const UNMEASURED_HOST_ERROR_CODES = new Set([
+  'agent-browser-missing',
+  'agent-browser-too-old',
+  'agent-browser-version-unreadable',
+  'no-measurements',
+]);
+
 /** Map the framed host error independently of the transport's exit code. */
 export function hostRunFailureExitCode(code) {
-  return code === 'agent-browser-missing' || code === 'no-measurements' ? UNMEASURED_EXIT_CODE : 3;
+  return UNMEASURED_HOST_ERROR_CODES.has(code) ? UNMEASURED_EXIT_CODE : 3;
 }
 
 /** Error with a stable `code` for every refusal in this module and its two callers. */
@@ -102,6 +109,45 @@ export function parseSyncWorktree(stdout) {
   const m = /^WT=(\S+)/m.exec(String(stdout ?? ''));
   if (!m) throw new OffloadGrillError('sync-no-worktree', 'offload sync printed no WT= line');
   return m[1];
+}
+
+const BUILD_ENV_KEY = /^NEXT_PUBLIC_[A-Z0-9_]+$/;
+const SAFE_ENV_KEY_NAME = /^[A-Z0-9_]+$/;
+const FORBIDDEN_BUILD_ENV_KEY = /SECRET|TOKEN|PASSWORD|PRIVATE/;
+
+/**
+ * Validate a `--build-env KEY=VALUE` entry and return `[key, value]`.
+ *
+ * Next.js inlines `NEXT_PUBLIC_*` values into the browser bundle, so they are
+ * public; anything else could be a secret, and the value travels in process argv.
+ *
+ * @param {string} entry
+ * @returns {[string, string]}
+ */
+export function parseBuildEnv(entry) {
+  if (typeof entry !== 'string') {
+    throw new OffloadGrillError('usage', '--build-env expects KEY=VALUE');
+  }
+  const eq = entry.indexOf('=');
+  if (eq === -1) {
+    throw new OffloadGrillError('usage', '--build-env expects KEY=VALUE');
+  }
+  const key = entry.slice(0, eq);
+  const value = entry.slice(eq + 1);
+  const named = SAFE_ENV_KEY_NAME.test(key) ? ` "${key}"` : '';
+  if (!BUILD_ENV_KEY.test(key)) {
+    throw new OffloadGrillError('usage', `--build-env key${named} must match NEXT_PUBLIC_[A-Z0-9_]+`);
+  }
+  if (FORBIDDEN_BUILD_ENV_KEY.test(key)) {
+    throw new OffloadGrillError('usage', `--build-env key${named} must not contain SECRET, TOKEN, PASSWORD or PRIVATE`);
+  }
+  if (value.length === 0) {
+    throw new OffloadGrillError('usage', `--build-env value for${named} must not be empty`);
+  }
+  if (value.includes('\n') || value.includes('\r') || value.includes('\0')) {
+    throw new OffloadGrillError('usage', `--build-env value for${named} must not contain newlines or NUL`);
+  }
+  return [key, value];
 }
 
 /**

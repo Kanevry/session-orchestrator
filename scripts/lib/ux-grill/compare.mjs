@@ -28,7 +28,9 @@
  *      (`schema.mjs` § SKIP_REASONS). Previous findings under a skipped scope
  *      are therefore removed from `fixed` and returned as `unmeasured`.
  *      A capped target-size scan leaves only that check's missing findings
- *      unmeasured on the affected route and viewport.
+ *      unmeasured on the affected route and viewport. An `a11y:color` skip does
+ *      the same for the axe colour rules (#2357), an `eval:primary-action` skip
+ *      for `primary-action-cut-off` (#2344).
  *
  * Exports:
  *   compareFingerprints(previousFindings, currentFindings)
@@ -40,7 +42,7 @@ import {
   readRunRecords,
   updateRunRecordCompare,
 } from './run-record.mjs';
-import { CHECK_IDS, LOCATOR_MAX_LENGTH } from './schema.mjs';
+import { AXE_COLOR_CHECK_IDS, AXE_COLOR_SKIP_CALL, CHECK_IDS, LOCATOR_MAX_LENGTH, PRIMARY_ACTION_SKIP_CALL } from './schema.mjs';
 
 const TARGET_SIZE_CAP_MARKER = 'eval:target-size:truncated';
 
@@ -145,6 +147,7 @@ function isTargetSizeFinding(finding) {
 function unmeasuredMatcher(skipped, currentFindings) {
   const scopes = [];
   const truncatedTargetPrefixes = new Set();
+  const unsettledColorPrefixes = new Set();
   for (const entry of Array.isArray(skipped) ? skipped : []) {
     const scope = entry?.scope ?? legacySkipScope(entry?.what);
     if (!scope) continue;
@@ -156,6 +159,10 @@ function unmeasuredMatcher(skipped, currentFindings) {
       const prefix = (vp === null ? `${locatorPart(name)}|` : `${locatorPart(name)}|${vp}|`).slice(0, LOCATOR_MAX_LENGTH);
       if (typeof entry.what === 'string' && entry.what.endsWith(`|${TARGET_SIZE_CAP_MARKER}`)) {
         truncatedTargetPrefixes.add(prefix);
+      } else if (typeof entry.what === 'string' && entry.what.endsWith(`|${AXE_COLOR_SKIP_CALL}`)) {
+        unsettledColorPrefixes.add(prefix);
+      } else if (typeof entry.what === 'string' && entry.what.endsWith(`|${PRIMARY_ACTION_SKIP_CALL}`)) {
+        scopes.push(({ checkId, locator }) => checkId === CHECK_IDS.PRIMARY_ACTION_CUT_OFF && locator.startsWith(prefix));
       } else {
         scopes.push(({ locator }) => locator.startsWith(prefix));
       }
@@ -182,11 +189,12 @@ function unmeasuredMatcher(skipped, currentFindings) {
       }
     }
   }
-  if (scopes.length === 0 && truncatedTargetPrefixes.size === 0) return null;
+  if (scopes.length === 0 && truncatedTargetPrefixes.size === 0 && unsettledColorPrefixes.size === 0) return null;
   return (finding) => {
     const locator = finding?.locator;
     if (typeof locator !== 'string') return false;
     if (isTargetSizeFinding(finding) && hasPrefix(locator, truncatedTargetPrefixes)) return true;
+    if (AXE_COLOR_CHECK_IDS.includes(finding.checkId) && hasPrefix(locator, unsettledColorPrefixes)) return true;
     return scopes.some((matches) => matches(finding));
   };
 }

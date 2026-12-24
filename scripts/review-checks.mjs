@@ -1,21 +1,24 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
 import {
-  lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync,
+  lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync,
+  writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, posix, resolve } from 'node:path';
+import { tmpdir, userInfo } from 'node:os';
+import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { parseDocument } from 'yaml';
 import { z } from 'zod';
+import { redactHomeDir } from './lib/common.mjs';
 import { emitEvent } from './lib/events.mjs';
 import { matchGlob } from './lib/glob-match.mjs';
 import { atomicWriteText } from './lib/io.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { spawn, spawnSync } from './lib/native-command.mjs';
+import { loadOwnerConfig } from './lib/owner-yaml.mjs';
 import { extractInitialFrontmatter } from './lib/validate/frontmatter-block.mjs';
 import { DEFAULT_KILL_GRACE_MS, runChild } from './lib/wave-executor/dispatch-common.mjs';
-import { CODEX_ENV_ALLOWLIST } from './lib/wave-executor/foreign-dispatch.mjs';
+import { CODEX_ENV_ALLOWLIST, CODEX_FEATURES_OFF } from './lib/wave-executor/foreign-dispatch.mjs';
 
 // One shipped file on purpose: every extra module under scripts/ counts against the
 // 505-file ceiling of the claude-full edition (MR !819 measured 506 with three files).
@@ -39,13 +42,13 @@ const ruleSchema = z.strictObject({
 
 const protectedNames = [
   '.gitlab-ci.yml', 'CODEOWNERS', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', '.npmrc',
-  // Instructions and settings for coding agents, here and in the folders below.
+  // Instructions and settings for coding agents, here and in agentDirs.
   'AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md', 'GEMINI.md', 'copilot-instructions.md',
+  '.mcp.json',
 ];
-const protectedDirs = [
-  '.orchestrator/review/', '.github/workflows/', '.husky/',
-  '.agents/', '.claude/', '.codex/', '.cursor/', '.gemini/', '.github/instructions/',
-];
+const protectedDirs = ['.orchestrator/review/', '.github/workflows/', '.github/instructions/', '.husky/'];
+// Agents also read these below the root, in the folder they work in.
+const agentDirs = ['.agents', '.claude', '.codex', '.cursor', '.gemini', '.pi'];
 
 // Node 24 on macOS folds case in wildcard segments, even with path.posix.
 const foldsCase = posix.matchesGlob('a.JS', '*.js');
@@ -70,7 +73,8 @@ function protectedPath(rawPath) {
   const path = rawPath.toUpperCase().toLowerCase();
   // Native globstars skip hidden segments. Built-in guards cover those too.
   return protectedNames.some((name) => name.toLowerCase() === posix.basename(path)) ||
-    protectedDirs.some((dir) => path.startsWith(dir));
+    protectedDirs.some((dir) => path.startsWith(dir)) ||
+    posix.dirname(path).split('/').some((part) => agentDirs.includes(part));
 }
 
 function hash(bytes) {
@@ -170,10 +174,11 @@ export function readFacts(repoRoot, base_ref) {
   } catch {
     facts.issue = 'git-unavailable';
   }
+  if (!facts.head) return facts; // a broken local rules file must not hide the git failure
   if (ambiguousBase(repoRoot, base_ref)) facts.issue = 'ambiguous-base';
 
   try {
-    const file = readMarkdown(join(repoRoot, '.orchestrator/review/approvability.md'));
+    const file = readMarkdown(join(reviewDir(repoRoot), 'approvability.md'));
     facts.rules_sha256 = file.file_sha256;
     facts.rules = ruleSchema.parse(file.fields);
   } catch (error) {
@@ -276,9 +281,9 @@ const checkSchema = z.strictObject({
   // An agy check may carry any model: `run` has to name it, not call the file invalid.
 }).refine((check) => check.channel === 'agy' || (check.channel === 'responses') === (check.model !== undefined));
 
-function reviewDir(repoRoot, subdir) {
+function reviewDir(repoRoot, ...subdirs) {
   let dir = repoRoot;
-  for (const part of ['.orchestrator', 'review', subdir]) {
+  for (const part of ['.orchestrator', 'review', ...subdirs]) {
     dir = join(dir, part);
     if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
       throw new TypeError('Expected a local review directory');
@@ -341,6 +346,38 @@ function checkInBase(repoRoot, facts, check) {
   }
 }
 
+/**
+ * True when this account's owner.yaml lists the repository, or a folder above it, under
+ * `review-checks.responses-repos` (#2565). A cloned repository brings its own merged checks, so
+ * nothing it controls may agree to a paid request. Its agent settings can set SO_CONFIG_HOME,
+ * XDG_CONFIG_HOME and HOME; the home directory therefore comes from the account, never from the
+ * environment. An entry that covers the whole home directory does not count. Every doubt means no.
+ * CEILING (BV-004): the match is by path, so a linked worktree needs its own entry.
+ * REVISIT TRIGGER: worktrees of listed repositories regularly end in `no-consent`.
+ */
+function hostAllowsResponses(repoRoot, ownerYaml) {
+  const within = (dir, path) => {
+    const rel = relative(dir, path);
+    return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  };
+  try {
+    const home = realpathSync.native(userInfo().homedir);
+    const repo = realpathSync.native(repoRoot);
+    const path = ownerYaml ?? join(home, '.config', 'session-orchestrator', 'owner.yaml');
+    const listed = loadOwnerConfig({ path }).config['review-checks']?.['responses-repos'] ?? [];
+    return listed.some((entry) => {
+      try {
+        const dir = realpathSync.native(entry.startsWith('~/') ? join(home, entry.slice(2)) : entry);
+        return within(dir, repo) && !within(dir, home);
+      } catch {
+        return false; // a listed folder that is gone must not switch off the others
+      }
+    });
+  } catch {
+    return false;
+  }
+}
+
 /** Only a short machine code from the provider may enter the record, never its text. */
 function reasonWith(base, code) {
   return /^[a-z0-9_]{1,64}$/.test(String(code ?? '')) ? `${base}-${code}` : base;
@@ -352,8 +389,9 @@ function reasonWith(base, code) {
  * `reason` is a short code, never provider text; `usage` is kept on failures too,
  * because an incomplete answer is billed as well.
  */
-async function invokeResponses(check, facts, patch, { fetchFn, repoRoot, budget }) {
+async function invokeResponses(check, facts, patch, { fetchFn, repoRoot, budget, allowPaidResponses, ownerYaml }) {
   const failed = (reason, extra = {}) => ({ status: 'error', findings: [], reason, ...extra });
+  if (allowPaidResponses !== true && !hostAllowsResponses(repoRoot, ownerYaml)) return failed('no-consent');
   // Model, task and size come from the check file. Without this a merge request
   // could bring its own checks and spend the operator's money before anyone read it.
   if (!checkInBase(repoRoot, facts, check)) return failed('check-not-in-base');
@@ -413,18 +451,30 @@ async function invokeResponses(check, facts, patch, { fetchFn, repoRoot, budget 
 }
 
 /**
- * Codex features a text-only reviewer does not need. Codex offers no allow list,
- * so this names what is on by default in codex-cli 0.179.0 (measured). A Codex
- * that does not know one of these names exits, and the check ends as `error`.
+ * Codex features a text-only reviewer does not need: those a wave run goes without, and commands and
+ * images on top. A Codex that does not know one of these names exits, and the check ends as `error`.
  * Revisit with a new Codex version: ask it to list its tools under these flags.
  */
-const CODEX_FEATURES_OFF = [
-  'shell_tool', 'unified_exec', 'apps', 'plugins', 'remote_plugin', 'hooks', 'multi_agent', 'view_image',
-  'image_generation', 'computer_use', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access',
-  'browser_annotation_api', 'in_app_browser', 'skill_mcp_dependency_install',
-];
+const REVIEWER_FEATURES_OFF = ['shell_tool', 'unified_exec', 'view_image', ...CODEX_FEATURES_OFF];
 
-/** Codex as a text-only reviewer: task and diff over stdin, an empty folder, no access to commands, files or the web, neither the user's config.toml nor the project's AGENTS.md. */
+function codexFailureReason({ exitCode, signal, errorCode, capture }) {
+  if (errorCode === 'ENOENT') return 'not-installed';
+  // Codex can echo the prompt and diff on stderr. Even at the end (~4 KiB),
+  // a match is only a hint. Never forward the captured text.
+  const tail = capture.slice(-4096).toLowerCase();
+  const statusLines = tail.split(/\r?\n/).filter((line) =>
+    !/^[+\-@]/.test(line) && /\b(http|status|error|failed|failure)\b/.test(line)).join('\n');
+  if (tail.includes('organization') && /enrolled in|not allowed|disabled|blocked/.test(tail)) return 'org-blocked';
+  if (/\b401\b/.test(statusLines) || /unauthorized|not logged in|invalid api key|authentication/.test(tail)) return 'auth';
+  if (/\b429\b/.test(statusLines) || /rate limit|usage limit|quota/.test(tail)) return 'rate-limit';
+  if (tail.includes('model') && /not found|does not exist|not supported|unknown model/.test(tail)) return 'model-not-found';
+  if (tail.includes('sandbox') && /denied|failed|unavailable/.test(tail)) return 'sandbox';
+  if (/unexpected argument|unknown feature|unknown configuration|error loading config/.test(tail)) return 'config';
+  if (signal) return 'signal';
+  return Number.isInteger(exitCode) ? `exit-${exitCode}` : 'unknown';
+}
+
+/** Codex as a text-only reviewer: task and diff over stdin, an empty folder, no access to commands, files or the web, neither the user's config.toml nor the project's AGENTS.md. The AGENTS.md in the user's Codex home is still read (0.179.0, #2559). */
 async function invokeCodex(check, facts, patch, spawnFn) {
   const env = Object.fromEntries(CODEX_ENV_ALLOWLIST.filter((key) => process.env[key] !== undefined)
     .map((key) => [key, process.env[key]]));
@@ -438,31 +488,43 @@ async function invokeCodex(check, facts, patch, spawnFn) {
     writeFileSync(schema, JSON.stringify(z.toJSONSchema(reviewOutput)));
     const args = ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral',
       '--ignore-user-config', '--ignore-rules', '--strict-config',
-      ...CODEX_FEATURES_OFF.flatMap((name) => ['--disable', name]),
-      '-c', 'web_search="disabled"', '-c', 'project_doc_max_bytes=0',
+      ...REVIEWER_FEATURES_OFF.flatMap((name) => ['--disable', name]), '--no-subagents',
+      '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', '-c', 'project_doc_max_bytes=0',
       '--output-schema', schema, '-o', out, '-C', cwd, '-'];
     const child = await runChild('codex', args, {
-      cwd, detached: true, env, stdio: ['pipe', 'ignore', 'ignore'],
+      cwd, detached: true, env, stdio: ['pipe', 'ignore', 'pipe'],
     }, {
+      maxCaptureBytes: 64 * 1024,
       spawnFn, timeoutMs: check.timeoutSec * 1000, killGraceMs: DEFAULT_KILL_GRACE_MS, input: `${instructions}\n\n${diff}`,
     });
     if (child.timerFired) return { status: 'timeout', findings: [] };
-    if (child.exitCode !== 0 || child.signal) return { status: 'error', findings: [] };
-    return { status: 'ok', ...reviewOutput.parse(JSON.parse(readFileSync(out, 'utf8'))) };
+    if (child.exitCode !== 0 || child.signal) {
+      return { status: 'error', findings: [], reason: codexFailureReason(child) };
+    }
+    try {
+      return { status: 'ok', ...reviewOutput.parse(JSON.parse(readFileSync(out, 'utf8'))) };
+    } catch {
+      return { status: 'error', findings: [], reason: 'invalid-output' };
+    }
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    // A leftover folder must not replace the review's result (#2551).
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* stays in the temp folder */ }
   }
 }
 
 /** The runner for a check's channel. `agy` stays a known name so that such a check is reported, never skipped. */
-function invoke(check, facts, patch, { repoRoot, spawnFn, fetchFn, budget }) {
-  if (check.channel === 'responses') return invokeResponses(check, facts, patch, { fetchFn, repoRoot, budget });
+function invoke(check, facts, patch, { spawnFn, ...responses }) {
+  if (check.channel === 'responses') return invokeResponses(check, facts, patch, responses);
   if (check.channel === 'codex') return invokeCodex(check, facts, patch, spawnFn);
   return { status: 'error', findings: [], reason: 'channel-unavailable' };
 }
 
-/** Execute serially and replace the entire HEAD record, including failed attempts. */
-export async function runChecks(repoRoot, facts, { spawnFn = spawn, fetchFn = fetch } = {}) {
+/**
+ * Execute serially and replace the entire HEAD record, including failed attempts.
+ * `allowPaidResponses: true` is the caller's explicit consent to paid requests. Without it
+ * only the owner.yaml of this account can agree; `ownerYaml` names another file for tests.
+ */
+export async function runChecks(repoRoot, facts, { spawnFn = spawn, fetchFn = fetch, allowPaidResponses = false, ownerYaml } = {}) {
   const { head, merge_base, base_ref, rules_sha256 } = facts;
   const run = { schema_version: RUN_SCHEMA_VERSION, head, merge_base, base_ref, rules_sha256, checks: [] };
   const expected = expectedChecks(facts);
@@ -483,10 +545,10 @@ export async function runChecks(repoRoot, facts, { spawnFn = spawn, fetchFn = fe
     let result = { status: failure ?? 'too-large', findings: [] };
     if (!failure && patch.length <= check.maxDiffBytes) {
       try {
-        result = await invoke(check, facts, patch, { repoRoot, spawnFn, fetchFn, budget });
+        result = await invoke(check, facts, patch, { repoRoot, spawnFn, fetchFn, budget, allowPaidResponses, ownerYaml });
       } catch {
         // Do not leak model output, command arguments or parser diagnostics.
-        result = { status: 'error', findings: [] };
+        result = { status: 'error', findings: [], reason: 'unknown' };
       }
     }
     run.checks.push({ name, file_sha256, channel, ...result });
@@ -499,13 +561,18 @@ export async function runChecks(repoRoot, facts, { spawnFn = spawn, fetchFn = fe
 // ---- CLI ----
 
 const HELP = `Usage: review-checks.mjs <run|approvability> [--base <ref>] [--repo <path>] [--json]
+                        [--allow-paid-responses]
   run            Run matching Markdown checks sequentially and save findings locally.
                  A check with "channel: codex" sees only its task and the diff.
                  A check with "channel: responses" sends its text and the diff to the
                  OpenAI Responses API (OPENAI_API_KEY, needs "model:") and is billed per token.
+                 It is sent only when ~/.config/session-orchestrator/owner.yaml lists the repository
+                 under review-checks.responses-repos, or with --allow-paid-responses.
   approvability  Recommend a verdict for HEAD without invoking a model.
   --base         Base ref (default refs/remotes/origin/main); a tag as refs/tags/<tag>
   --repo         Repository root (default cwd)
+  --allow-paid-responses
+                 For "run" in CI: agree to paid Responses API requests for this call
   --help         Print help
 Exit 0 for every verdict, 2 for invocation or storage errors or a check on channel agy.
 `;
@@ -523,6 +590,7 @@ export async function main(argv = process.argv.slice(2)) {
       base: { type: 'string', default: 'refs/remotes/origin/main' },
       repo: { type: 'string', default: process.cwd() },
       json: { type: 'boolean' },
+      'allow-paid-responses': { type: 'boolean' },
     } }));
     if (!['run', 'approvability'].includes(command) || !values.base.trim() ||
         values.base.startsWith('-') || !values.repo || !statSync(values.repo).isDirectory()) {
@@ -536,7 +604,7 @@ export async function main(argv = process.argv.slice(2)) {
   const repoRoot = resolve(values.repo);
   const facts = readFacts(repoRoot, values.base);
   try {
-    facts.checks = loadChecks(repoRoot);
+    if (facts.head && facts.issue !== 'invalid-rules') facts.checks = loadChecks(repoRoot);
   } catch {
     facts.issue = 'invalid-checks';
   }
@@ -550,7 +618,13 @@ export async function main(argv = process.argv.slice(2)) {
   let human;
   if (command === 'run' && !facts.issue && facts.merge_base && facts.paths.length) {
     try {
-      const run = await runChecks(repoRoot, facts);
+      const run = await runChecks(repoRoot, facts, { allowPaidResponses: values['allow-paid-responses'] });
+      if (run.checks.some((row) => row.reason === 'no-consent')) {
+        process.stderr.write('review-checks: nothing was sent over channel responses (no-consent). Its requests are billed and '
+          + 'send the diff to OpenAI, so the owner of this machine has to agree first: add '
+          + `${JSON.stringify(redactHomeDir(realpathSync.native(repoRoot)))} to review-checks.responses-repos in `
+          + '~/.config/session-orchestrator/owner.yaml. In a CI job, pass --allow-paid-responses.\n');
+      }
       output = { ...run, checks: run.checks.map(({ findings, ...row }) =>
         ({ ...row, findings_count: findings.length })) };
       human = output.checks.map((row) => `${row.name}: ${row.status}${row.reason ? ` ${row.reason}` : ''} (${row.findings_count})`)

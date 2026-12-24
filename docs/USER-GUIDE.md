@@ -123,7 +123,7 @@ For maintenance, start with `/session-orchestrator:session housekeeping`. This g
 | What | How |
 |---|---|
 | Errors stop at the next check | Each wave runs your tests and typecheck; lint and the full suite run before the commit. `/debug` looks for the root cause before a fix. |
-| Agents keep to their files | Overlapping file lists are rejected before dispatch. A guard has 14 blocking and 4 warning rules for destructive commands (hard reset, `rm -rf`, force-push, `DROP TABLE`, …), see [`.orchestrator/policy/blocked-commands.json`](../.orchestrator/policy/blocked-commands.json). |
+| Agents keep to their files | Overlapping file lists are rejected before dispatch. A guard has 16 blocking and 5 warning rules for destructive commands (hard reset, `rm -rf`, force-push, `DROP TABLE`, …), see [`.orchestrator/policy/blocked-commands.json`](../.orchestrator/policy/blocked-commands.json). |
 | Pick up where you stopped | A crash or a second session in the same folder does not cost you the work: `STATE.md` and a heartbeat lock keep the thread. |
 | Audit and test on demand | `/test` drives web and macOS flows, `/ux-grill` audits a running web app, `/repo-audit` and `/harness-audit` score a repository, `/test-audit` removes tests that catch nothing, `/public-audit` measures a site's public technical discoverability from a manifest you provide (redirects, metadata, sitemaps, robots; no login, no ranking claims). |
 | Longer runs | `/autopilot` chains sessions and stops on any of 10 kill-switches; `/dispatcher` and `/portfolio` work across repositories. |
@@ -148,7 +148,7 @@ If all three are present, the gate passes silently in under a second. If any are
 
 ### What happens in an empty repo
 
-When the gate triggers, the orchestrator:
+`/session` does not ask: it writes local defaults, commits what it wrote, says how to undo it, and goes on with your task. For a guided setup, or when any other command meets an unconfigured repo, the bootstrap flow runs instead:
 
 1. Reads your first prompt to infer what kind of project this is
 2. Recommends an intensity tier (see below) with one sentence of rationale
@@ -156,7 +156,7 @@ When the gate triggers, the orchestrator:
 4. Runs the bootstrap flow for your tier
 5. Commits `.orchestrator/bootstrap.lock` and exits
 
-You then re-run your original command and proceed normally. The gate never fires again for this repo unless you delete the lock file.
+After the bootstrap flow, re-run your original command. The gate never fires again for this repo unless you delete the lock file.
 
 ### The three tiers
 
@@ -1525,6 +1525,9 @@ Install Node.js 24+, expose it on the harness PATH as an absolute directory
 The same absolute-only rule applies to `SO_NODE_BIN` and to the script's search
 lists (`SO_NODE_SEARCH_DIRS` or the built-in Unix install dirs, and nvm); a `~` or `~/…` PATH
 entry is expanded to your home directory instead of being skipped.
+`SO_NODE_BIN` must also name a file called `node`, `nodejs`, `node<version>` or
+`bun` (also with `.exe`) outside the project and `node_modules`; any other value
+is skipped and the search goes on.
 
 Three limits apply:
 
@@ -1532,7 +1535,9 @@ Three limits apply:
   in `hooks/hooks-codex.json`. They call `node` directly and never reach
   `run-node.sh`, so this block does not apply there.
 - Cursor starts the bridge through the `.cursor/hooks.json` written by
-  `cursor-install`, and that outer call does not pass `--fail-closed` yet.
+  `cursor-install`. Its guard events pass `--fail-closed` and block on a
+  timeout. The installer leaves an existing file as it is: delete it and run the
+  installer again to get entries from an older version up to date.
 - Whether Codex treats the launcher's exit 2 as a block has not been measured
   yet.
 

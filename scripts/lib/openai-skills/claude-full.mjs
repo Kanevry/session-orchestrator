@@ -141,6 +141,14 @@ const editionExcluded = new Set(['scripts/lib/fetch-baseline.mjs', 'skills/vault
 const NETWORK_HOSTS = ['registry.npmjs.org', 'nodejs.org', 'www.cisa.gov', 'api.osv.dev',
   'telemetry.session-orchestrator.com', 'api.github.com'];
 
+// Its page scripts are template strings, which esbuild ships with every comment
+// line and indentation. Dropping both kept scripts/lib/skill-api.mjs under
+// TEXT_BYTE_LIMIT (264,884 bytes without this, measured 2026-12-22).
+// BV-004: line based, for this one module. A template there must not need its
+// indentation or a line that starts with `//`. Revisit when the limit is near again.
+const PAGE_SCRIPTS = 'scripts/lib/ux-grill/measures.mjs';
+const compactPageScripts = (text) => text.replace(/^[ \t]*\/\/.*\n/gm, '').replace(/^[ \t]+/gm, '');
+
 function measure(files) {
   const breakdown = { scripts: 0, chunks: 0, skills: 0, agents: 0, commands: 0, assets: 0, manifests: 0 };
   const over_256_kib = [];
@@ -276,8 +284,12 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
       const [dir, pkg] = JSON.parse(path);
       return { contents: 'export default () => require(' + JSON.stringify(pkg) + ');', resolveDir: resolve(repoRoot, dir) };
     });
-    builder.onLoad({ filter: /\.[cm]?js$/ }, ({ path }) =>
-      sources.has(path) ? { contents: sources.get(path), loader: 'js' } : undefined);
+    builder.onLoad({ filter: /\.[cm]?js$/ }, ({ path }) => {
+      if (path === join(repoRoot, PAGE_SCRIPTS)) {
+        return { contents: compactPageScripts(sources.get(path) ?? readFileSync(path, 'utf8')), loader: 'js' };
+      }
+      return sources.has(path) ? { contents: sources.get(path), loader: 'js' } : undefined;
+    });
   } };
   // Relocated source URLs and esbuild's CommonJS adapters, per output module.
   const finish = (file, data) => {

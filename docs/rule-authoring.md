@@ -5,7 +5,7 @@
 
 ## Purpose & Overview
 
-Files under `.claude/rules/*.md` are engineering rules injected into agent prompts. The loader — `loadApplicableRules()` in [`scripts/lib/rule-loader.mjs`](../scripts/lib/rule-loader.mjs) — reads every `*.md` file in the rules directory, parses its optional YAML frontmatter, and returns the subset applicable to a given wave. The wave-executor calls it at each wave boundary with the wave's `allowedPaths` (from `wave-scope.json`) as `scopePaths` — see `skills/wave-executor/wave-loop.md` § "Pre-Dispatch: Glob-Scoped Rule Injection". **The saving that scoping buys is smaller than it looks, and on Claude Code it can be negative:** measured 2026-07-30 on a real wave, the glob axis saved 4.0% of a 169,961-byte corpus, and because Claude Code already delivers every `.claude/rules/*.md` through native project-instruction loading, prepending the block on top costs +72% rather than saving anything. Scoping pays where the harness does NOT auto-load the directory (Codex CLI, Pi, Cursor). Full measurement: [`docs/instruction-delivery.md`](instruction-delivery.md).
+Files under `.claude/rules/*.md` are engineering rules injected into agent prompts. The loader — `loadApplicableRules()` in [`scripts/lib/rule-loader.mjs`](../scripts/lib/rule-loader.mjs) — reads every `*.md` file in the rules directory, parses its optional YAML frontmatter, and returns the subset applicable to a given wave. The wave-executor calls it at each wave boundary with the wave's `allowedPaths` (from `wave-scope.json`) as `scopePaths` — see `skills/wave-executor/wave-loop.md` § "Pre-Dispatch: Glob-Scoped Rule Injection". Claude Code loads the rules without a `paths:` key into most subagents by itself (not into `Explore`, `Plan` or an `omitClaudeMd` agent), so for the loading ones the block names them instead of repeating them (`--native-rules`), and the block is size-capped (#2309). Earlier measurement of the uncapped block: [`docs/instruction-delivery.md`](instruction-delivery.md).
 
 Two rule categories existed before FA1:
 
@@ -140,13 +140,19 @@ Error-severity violations skip the write for that file (recorded in `syncRules()
 
 ### Archetype-scoped manifest tags (issue #722 Epic A Wave 3)
 
-`rules/_index.md` entries may carry an optional trailing `[archetypes: a, b]` tag:
+`rules/_index.md` entries accept at most one trailing tag. Combining both tags adds a manifest error to `errors[]` and stops the sync before any writes or removals.
 
 ```markdown
 - `opt-in-stack/foo.md` — description [archetypes: nextjs-minimal, node-minimal]
+- `always-on/test-value.md` — test guidance [not-archetypes: docs-vault, pkm-vault]
 ```
 
-Absent tag = universal (vendored to every consumer repo, the default and fully backward compatible). Present tag = scoped — vendored only when the consumer repo's resolved archetype matches one of the listed values (case-insensitive). Archetype resolution precedence: explicit `archetype` argument (CLI `--archetype`) > `<repoRoot>/.orchestrator/bootstrap.lock`'s `archetype:` line > unknown. A mismatch or an unresolvable target archetype records a `skipped[]` entry with reason `archetype-mismatch` or `archetype-unknown` respectively — never a hard error. See `rules/_index.md` § Entry syntax for the full archetype value list.
+Untagged rules go to every repo. Matching is case-insensitive.
+
+- `[archetypes: a, b]` requires a match. Otherwise `skipped[]` records `archetype-mismatch` or `archetype-unknown`.
+- `[not-archetypes: docs-vault, pkm-vault]` skips only a match (`archetype-excluded`). Unknown archetypes still receive the rule. Sync lists excluded plugin copies in `removed[]` and deletes them unless `dryRun` is set. Local overrides stay in `preserved[]`. Required basenames take precedence over either tag.
+
+The writer checks `--archetype` first, then the target's `.orchestrator/bootstrap.lock`. With neither ID, it infers `docs-vault` only when `test-command`, `typecheck-command` and `lint-command` in the target's Session Config are each a lone `echo` of one word or one quoted text. A missing command, `skip` or a chained command leaves the archetype unknown. A private baseline needs no contract for `docs-vault`. The result reports `archetype: { id, source }` with `explicit`, `lock`, `inferred` (not declared) or `unknown`. See [Entry syntax](../rules/_index.md#entry-syntax-issue-722-epic-a-wave-3) for known values.
 
 ## The Never-Always-On Invariant (Auto-Generated Rules)
 
@@ -651,7 +657,7 @@ timeout masks real perf regressions.
 - [`scripts/print-applicable-rules.mjs`](../scripts/print-applicable-rules.mjs) — `--context wave|coordinator` flag exercises the tier gate (#692)
 - [`scripts/lib/validate-vendored-rules.mjs`](../scripts/lib/validate-vendored-rules.mjs) — pre-write vendoring validator (issue #722 Epic A Wave 2)
 - [`scripts/lib/rules-sync.mjs`](../scripts/lib/rules-sync.mjs) — `syncRules()` implementation, archetype resolution (issue #722 Epic A)
-- [`rules/_index.md`](../rules/_index.md) — canonical manifest, `[archetypes: ...]` tag syntax
+- [`rules/_index.md`](../rules/_index.md) — canonical manifest, archetype tag syntax
 - [`skills/claude-md-drift-check/SKILL.md`](../skills/claude-md-drift-check/SKILL.md) — Check 9 `rule-scoping` validates this frontmatter contract post-vendoring
 - [`scripts/lib/learnings/schema.mjs`](../scripts/lib/learnings/schema.mjs) — `LEARNING_TYPE_REGISTRY` / `LEARNING_TTL_DAYS` (SSOT for the type-taxonomy + TTL table above)
 - [`scripts/lib/reconcile/eligibility.mjs`](../scripts/lib/reconcile/eligibility.mjs) — `CONVERT_TYPES` (derived from `LEARNING_TYPE_REGISTRY`), rule-conversion eligibility gates

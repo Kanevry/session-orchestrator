@@ -9,7 +9,7 @@ runner="$SO_ROOT/hooks/run-node.sh"
 # exit codes only: run-node.sh --require-node exits 2 when it finds no usable node
 # (none on PATH, or every candidate rejected by its path rules); the probe itself
 # exits 86 for a Node older than 24; anything else means the found Node failed to
-# start (for example a bad NODE_OPTIONS), and its own error output is shown.
+# start (for example a missing shared library), and its own error output is shown.
 # Revisit when the resolver exposes a probe.
 fix="  Fix: install Node.js 24 or later and expose it on the client PATH as an absolute directory, or set SO_NODE_BIN to its absolute path, then restart the client."
 if probe_err=$(/bin/sh "$runner" --require-node -e 'process.exitCode = Number(process.versions.node.split(".")[0]) < 24 ? 86 : 0' 2>&1 >/dev/null); then

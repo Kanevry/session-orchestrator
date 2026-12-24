@@ -13,8 +13,8 @@
  * by the coordinator LLM. It deletes the lock, so the SessionEnd hook later reads
  * `status: 'absent'` and emits nothing — this repo recorded 5 `lock.acquired`
  * against 0 `lock.released`. A prose "call X, then check Y" step is the shape
- * that gets skipped (`.claude/rules/process-contracts.md`: 339 of 351 issues
- * closed without the prose-mandated pre-step); the repair is ONE command that
+ * that gets skipped (measured once: 339 of 351 issues closed without the
+ * prose-mandated pre-step); the repair is ONE command that
  * verifies its own effect and exits non-zero when it cannot.
  *
  * ## Why the emit is not inside `release()`
@@ -53,6 +53,7 @@ import { emitEvent } from './lib/events.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { registrySessionRoot, resolveOwnLockRootFor } from './lib/own-lock-root.mjs';
 import { dotGitAncestor, resolveProjectParents } from './lib/platform.mjs';
+import { handBackSessionMode } from './lib/session-registry.mjs';
 
 /**
  * `caller` value stamped into the breadcrumb, so this fourth release site stays
@@ -278,6 +279,14 @@ export async function main({ argv = process.argv.slice(2) } = {}) {
       ok: false, outcome: 'session-mismatch', verified: false, session_id: sessionId, event_emitted: false,
     });
     return 1;
+  }
+
+  // #2337: the registry entry outlives this release, and a window left open
+  // after /close must not keep blocking as `housekeeping`. Before the lock is
+  // read, so a session that never held it is reset too. Proven identity only.
+  if (nativeId === sessionId) {
+    const problem = await handBackSessionMode(sessionId);
+    if (problem) process.stderr.write(`release-session-lock: WARN session mode not reset: ${problem}\n`);
   }
 
   // -- Step 1: read the lock, and capture the ids BEFORE anything is deleted --

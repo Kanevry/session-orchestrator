@@ -1204,9 +1204,9 @@ async function main() {
   //       hooks-cursor.json  afterFileEdit + beforeShellExecution only
   //                          -> never registers, so nothing to leak
   //     A crash or Ctrl-C still leaves the entry to sweepZombies() at the next
-  //     SessionStart, up to the sweep threshold (`thresholdMin`, default 60 min),
-  //     on every platform; no platform-detecting second teardown branch exists
-  //     by design.
+  //     SessionStart, up to the sweep threshold (`thresholdMin`, default 60 min;
+  //     longer while its `claude_pid` runs, at most the lock TTL), on every
+  //     platform; no platform-detecting second teardown branch exists by design.
   //
   //     The `sessionId` guard is not decoration: deregisterSelf() throws
   //     TypeError on a null/empty id, and "no id resolvable" is a normal

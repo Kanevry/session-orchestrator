@@ -29,7 +29,13 @@ export function resolveProjectParents(input) {
   const separator = path.sep === '\\' ? /[\\/]/u : '/';
   if (!input.split(separator).includes('..')) return input;
   try { return realpathSync.native(input); }
-  catch { throw new Error('Cannot resolve project path with a parent segment.'); }
+  catch (err) {
+    throw new Error(
+      `Cannot resolve project path with a parent segment. "${input}" contains ".." ` +
+      `(${err?.code ?? 'unresolvable'}); fix the *_PROJECT_DIR variable or path that supplies it.`,
+      { cause: err }
+    );
+  }
 }
 
 const VALID_PLATFORMS = new Set(['claude', 'codex', 'cursor', 'pi']);
@@ -56,9 +62,12 @@ function _validPlatform(value) {
   return /** @type {"claude"|"codex"|"cursor"|"pi"} */ (platform);
 }
 
-/** @param {string} envName */
-function _hasEnvValue(envName) {
-  return (process.env[envName] || '').trim() !== '';
+/**
+ * @param {Record<string, string|undefined>} env
+ * @param {string} envName
+ */
+function _hasEnvValue(env, envName) {
+  return (env[envName] || '').trim() !== '';
 }
 
 /**
@@ -209,21 +218,23 @@ function walkUpFor(startDir, marker, kind, localOnly = false) {
  *
  * @param {string} [projectRoot] For a selected project, check markers only
  *   there. Host signals retain precedence. Otherwise walk up from cwd.
- * @param {{codexMcpClient?: boolean}} [options] Local stdio hint for session_config only.
+ * @param {{codexMcpClient?: boolean, env?: Record<string, string|undefined>}} [options]
+ *   codexMcpClient: local stdio hint for session_config only. env: the
+ *   environment to read, default process.env.
  * @returns {"claude"|"codex"|"cursor"|"pi"}
  */
-export function detectPlatform(projectRoot, { codexMcpClient = false } = {}) {
-  const explicitPlatform = _validPlatform(process.env.SO_PLATFORM);
+export function detectPlatform(projectRoot, { codexMcpClient = false, env = process.env } = {}) {
+  const explicitPlatform = _validPlatform(env.SO_PLATFORM);
   if (explicitPlatform) return explicitPlatform;
 
-  if (_hasEnvValue('CLAUDE_PLUGIN_ROOT')) return 'claude';
-  if (_hasEnvValue('CODEX_PLUGIN_ROOT')) return 'codex';
-  if (_hasEnvValue('CURSOR_RULES_DIR')) return 'cursor';
-  if (_hasEnvValue('PI_PLUGIN_ROOT')) return 'pi';
+  if (_hasEnvValue(env, 'CLAUDE_PLUGIN_ROOT')) return 'claude';
+  if (_hasEnvValue(env, 'CODEX_PLUGIN_ROOT')) return 'codex';
+  if (_hasEnvValue(env, 'CURSOR_RULES_DIR')) return 'cursor';
+  if (_hasEnvValue(env, 'PI_PLUGIN_ROOT')) return 'pi';
 
   // Step 3 — the one harness shell marker that may decide. See the JSDoc above
   // for why Claude's own markers deliberately do not.
-  if (_hasEnvValue('CODEX_THREAD_ID')) return 'codex';
+  if (_hasEnvValue(env, 'CODEX_THREAD_ID')) return 'codex';
   if (codexMcpClient === true) return 'codex';
 
   const cwd = projectRoot ?? process.cwd();

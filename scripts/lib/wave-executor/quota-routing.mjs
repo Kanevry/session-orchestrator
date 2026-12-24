@@ -386,14 +386,16 @@ export async function readAgentMapping(readText, parse) {
  * and so does an invalid Session Config (`false`, see {@link readAgentMapping}).
  * @param {object|null|undefined|false} agentMapping
  * @param {object|null|undefined} ownerConfig
- * @returns {{ agyModel: string|null, mappedRoles: string[], agyModelSource: 'agent-mapping'|'owner.yaml'|null }}
+ * @param {string} [platform] — the agy sandbox requires macOS
+ * @returns {{ agyModel: string|null, mappedRoles: string[], agyModelSource: 'agent-mapping'|'owner.yaml'|null, configInvalid?: true, needsMacos?: true }}
  */
-export function resolveAgyRouting(agentMapping, ownerConfig) {
+export function resolveAgyRouting(agentMapping, ownerConfig, platform = process.platform) {
   if (agentMapping === false) return { agyModel: null, mappedRoles: [], agyModelSource: null, configInvalid: true };
   const { agyModel, mappedRoles } = routingFromMapping(agentMapping);
   const candidate = agyModel ?? ownerConfig?.['quota-routing']?.['agy-model'];
   const model = typeof candidate === 'string' ? candidate.trim() : '';
   if (!MODEL_RE.test(model)) return { agyModel: null, mappedRoles, agyModelSource: null };
+  if (platform !== 'darwin') return { agyModel: null, mappedRoles, agyModelSource: null, needsMacos: true };
   return { agyModel: model, mappedRoles, agyModelSource: agyModel === null ? 'owner.yaml' : 'agent-mapping' };
 }
 
@@ -421,19 +423,20 @@ export function resolveAgyRouting(agentMapping, ownerConfig) {
  * the lock only ever turns a `foreign` answer into `unchanged`.
  *
  * @param {{ agyModel?: string|null, mappedRoles?: readonly string[], docsTasks?: ReadonlyArray<{ audience?: string, sources?: readonly string[] }>|null, docsRoleCount?: number|null }} [opts]
- *   — `agyModel`/`mappedRoles`/`configInvalid` from {@link resolveAgyRouting}; `docsTasks` from the coordinator;
+ *   — `agyModel`/`mappedRoles`/`configInvalid`/`needsMacos` from {@link resolveAgyRouting}; `docsTasks` from the coordinator;
  *   `docsRoleCount` from {@link routeRoles}
  * @returns {{ target: 'unchanged'|'claude'|'foreign'|'hold', reason: string, channel?: 'agy', model?: string }}
  */
 export function decideRoute(role, quota, {
-  agyModel = null, mappedRoles = [], docsTasks = null, docsRoleCount = null, configInvalid = false,
+  agyModel = null, mappedRoles = [], docsTasks = null, docsRoleCount = null, configInvalid = false, needsMacos = false,
 } = {}) {
   if (!quota) return { target: 'unchanged', reason: 'no-quota' };
   const r = normalizeRole(role);
   const claudeRest = quota.claude.rest_pct;
   const scarce = claudeRest < CLAUDE_SCARCE_PCT;
 
-  if (isNeverForeignRole(r)) {
+  // The role as given: lowercased, `DbMigration` has no word boundary left (#2562).
+  if (isNeverForeignRole(role)) {
     return claudeRest <= CLAUDE_FULL_STOP_PCT
       ? { target: 'hold', reason: `never-foreign-role-claude-full-stop (claude ${claudeRest} <= ${CLAUDE_FULL_STOP_PCT})` }
       : { target: 'claude', reason: 'never-foreign-role' };
@@ -453,6 +456,7 @@ export function decideRoute(role, quota, {
   if (!scarce && !paceKnown && !agyAhead) return { target: 'unchanged', reason: 'claude-quota-ok' };
   if (typeof agyRest !== 'number') return { target: 'unchanged', reason: 'agy-unmeasured' };
   if (agyRest < AGY_MIN_PCT) return { target: 'unchanged', reason: `agy-quota-low (agy ${agyRest} < ${AGY_MIN_PCT})` };
+  if (needsMacos) return { target: 'unchanged', reason: 'agy-needs-macos' };
   if (typeof agyModel !== 'string' || !MODEL_RE.test(agyModel)) {
     return { target: 'unchanged', reason: 'agy-model-unknown' };
   }
@@ -533,13 +537,13 @@ async function reportUnusableOnce({ located, quota, reason, env, repoRoot, sessi
  * @param {object|null} [args.ownerConfig]
  * @param {string} [args.repoRoot] — absolute; pins the event ledger
  * @param {string} [args.sessionId] — the session's raw id
- * @param {{ now?: () => number, emitOnceFn?: Function }} [deps]
+ * @param {{ now?: () => number, platform?: string, emitOnceFn?: Function }} [deps]
  * @returns {Promise<string|null>} null when not configured, or when this
  *   session already got the line about an unusable file
  */
 export async function sessionStartQuotaLine(
   { agentMapping = null, env = process.env, ownerConfig, repoRoot, sessionId },
-  { now = Date.now, emitOnceFn = emitEventOnce } = {},
+  { now = Date.now, platform = process.platform, emitOnceFn = emitEventOnce } = {},
 ) {
   const read = readConfiguredQuota({ env, ownerConfig, now });
   const diagnostic = await reportUnusableOnce({ ...read, env, repoRoot, sessionId, now, emitOnceFn });
@@ -550,7 +554,7 @@ export async function sessionStartQuotaLine(
   const role = ROUTINE_ROLES[0];
   // The banner answers for the one docs task that may leave Claude at all.
   const route = decideRoute(role, quota, {
-    ...resolveAgyRouting(agentMapping, ownerConfig),
+    ...resolveAgyRouting(agentMapping, ownerConfig, platform),
     docsTasks: [{ audience: 'dev', sources: FOREIGN_DOCS_SOURCES }],
   });
   // Every never-foreign role gets the same answer, so one stands for all.
@@ -593,13 +597,14 @@ export async function sessionStartQuotaLine(
  * @param {string} [args.repoRoot] — absolute; pins the event ledger
  * @param {object} [deps]
  * @param {() => number} [deps.now]
+ * @param {string} [deps.platform]
  * @param {Function} [deps.emitFn]
  * @param {Function} [deps.emitOnceFn]
  * @returns {Promise<{ quota: object, decisions: object[], diagnostic: string|null }>}
  */
 export async function routeRoles(
   { roles, agentMapping = null, docsTasks = null, env = process.env, ownerConfig, repoRoot },
-  { now = Date.now, emitFn = emitEvent, emitOnceFn = emitEventOnce } = {},
+  { now = Date.now, platform = process.platform, emitFn = emitEvent, emitOnceFn = emitEventOnce } = {},
 ) {
   const read = readConfiguredQuota({ env, ownerConfig, now });
   const { located, quota } = read;
@@ -618,10 +623,10 @@ export async function routeRoles(
 
   const normalized = roles.map(normalizeRole);
   const docsRoleCount = normalized.filter((r) => r === 'docs').length;
-  const allowed = { ...resolveAgyRouting(agentMapping, ownerConfig), docsTasks, docsRoleCount };
+  const allowed = { ...resolveAgyRouting(agentMapping, ownerConfig, platform), docsTasks, docsRoleCount };
   const decisions = [];
-  for (const role of normalized) {
-    const d = decideRoute(role, quota, allowed);
+  for (const [i, role] of normalized.entries()) {
+    const d = decideRoute(roles[i], quota, allowed);
     decisions.push({ role, ...d });
     const scarceClaude = d.target === 'claude' && quota.claude.rest_pct < CLAUDE_SCARCE_PCT;
     if (d.target !== 'foreign' && d.target !== 'hold' && !scarceClaude) continue;

@@ -4,7 +4,7 @@ import { parseStateMd } from '../state-md/yaml-parser.mjs';
 import { isLifecycleDecayed } from '../agent-status.mjs';
 
 export const EVENT_NAMES = new Set([
-  'orchestrator.quality_gate.passed', 'orchestrator.quality_gate.failed',
+  'orchestrator.quality_gate.passed', 'orchestrator.quality_gate.failed', 'orchestrator.quality_gate.skipped',
   'orchestrator.vault.mirror_run_completed', 'orchestrator.vault.board_written',
 ]);
 const text = v => typeof v === 'string' && v.length ? v : null;
@@ -25,7 +25,8 @@ export function gateFromEvent(e) {
   if (!e) return null;
   const failed = (e.event ?? e.event_type).endsWith('.failed') || e.check_failed === true || e.timed_out === true || (number(e.exit_code) !== null && e.exit_code !== 0);
   const reporting = ['baseline', 'incremental', 'per-file'].includes(e.variant);
-  const proven = e.exit_code === 0 && (reporting ? e.check_failed === false : ['full-gate', 'auto-fix-loop'].includes(e.variant));
+  // #2230: `.skipped` ran no check, so it proves nothing either way.
+  const proven = !(e.event ?? e.event_type).endsWith('.skipped') && e.exit_code === 0 && (reporting ? e.check_failed === false : ['full-gate', 'auto-fix-loop'].includes(e.variant));
   return { variant: text(e.variant), passed: failed ? false : proven ? true : null,
     check_failed: typeof e.check_failed === 'boolean' ? e.check_failed : null,
     exit_code: number(e.exit_code), at: text(e.timestamp) };

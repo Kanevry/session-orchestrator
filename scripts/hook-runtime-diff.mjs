@@ -60,8 +60,6 @@ const CHANNELS = ['stdout', 'stderr', 'exit', 'events', 'state'];
 const RUN_TIMEOUT_MS = 20_000;
 /** What a plugin tree needs to run its hooks; used for copies (mutants, broken tree). */
 const TREE_PARTS = ['hooks', 'scripts', 'package.json', '.orchestrator/policy'];
-/** The launcher's BUN_OPTIONS (hooks/run-node.sh): every runtime start here uses the same ones. */
-const BUN_OPTIONS = '--no-env-file --no-install --config=/dev/null';
 const BROKEN_FILE = 'scripts/lib/command-blocker.mjs';
 
 const ISO_TIME = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)/g;
@@ -362,7 +360,8 @@ async function runSide(ctx, side, slot, { entry, hook }) {
   writeFiles(path.join(slot, 'home'), filled.home ?? {});
   const env = { ...sandboxEnv(slot, tree), ...filled.env };
   if (entry.runtimeLink) {
-    // The same runtime behind another name: the launcher must not need the name.
+    // The same runtime behind a link: a file called `node` can be Bun, so the
+    // launcher must not tell the two apart by name. It skips names outside its list (#2525).
     env.SO_NODE_BIN = path.join(slot, 'home', entry.runtimeLink);
     rmSync(env.SO_NODE_BIN, { force: true });
     symlinkSync(side.bin, env.SO_NODE_BIN);
@@ -526,10 +525,17 @@ function resolveRuntime(value) {
   return bin;
 }
 
-function versionOf(bin) {
+/**
+ * Asked through the launcher, with no other runtime in reach: a runtime the
+ * launcher skips (name or place, #2525) would otherwise be replaced by the node
+ * on PATH in every run, and the comparison would end green without measuring it.
+ */
+function versionOf(side) {
   const script = "console.log(process.versions.bun ? 'bun ' + process.versions.bun : 'node ' + process.versions.node)";
-  const r = spawnSync(bin, ['-e', script], { encoding: 'utf8', cwd: os.tmpdir(), env: { PATH: process.env.PATH, BUN_OPTIONS } });
-  if (r.status !== 0) throw new InvalidRun(`runtime does not start: ${bin}`);
+  const r = spawnSync('/bin/sh', [path.join(side.root, 'hooks/run-node.sh'), '--require-node', '-e', script], {
+    encoding: 'utf8', cwd: '/', env: { PATH: '', SO_NODE_BIN: side.bin, SO_NODE_SEARCH_DIRS: '/nonexistent', NVM_DIR: '/nonexistent' },
+  });
+  if (r.status !== 0) throw new InvalidRun(`runtime does not start through hooks/run-node.sh: ${side.bin}\n${r.stderr ?? ''}`);
   return r.stdout.trim();
 }
 
@@ -602,9 +608,9 @@ async function main(argv) {
     const full = !heldOut && !onlyHook && opt.case.length === 0;
 
     for (const side of sides) {
-      const tooOld = bunRuntimeWarning(/^bun (.+)$/.exec(versionOf(side.bin))?.[1], '--no-env-file');
+      const tooOld = bunRuntimeWarning(/^bun (.+)$/.exec(versionOf(side))?.[1], '--no-env-file');
       if (tooOld && !opt['allow-old-bun']) throw new InvalidRun(`side ${side.name}: ${tooOld} (--allow-old-bun measures anyway)`);
-      say(`side ${side.name}: ${versionOf(side.bin)} | CLAUDE_PLUGIN_ROOT=${mutant && side.name === 'b' ? `<mutant ${opt.mutant}>` : side.root} | ${mutant && side.name === 'b' ? 'copy' : treeState(side.root)} | node_modules ${existsSync(path.join(side.root, 'node_modules')) ? 'present' : 'absent'}`);
+      say(`side ${side.name}: ${versionOf(side)} | CLAUDE_PLUGIN_ROOT=${mutant && side.name === 'b' ? `<mutant ${opt.mutant}>` : side.root} | ${mutant && side.name === 'b' ? 'copy' : treeState(side.root)} | node_modules ${existsSync(path.join(side.root, 'node_modules')) ? 'present' : 'absent'}`);
     }
     say(`normalised before comparing (${NORMALIZERS.length}): ${NORMALIZERS.join('; ')}`);
     say(`not covered: ${NOT_COVERED.join(', ')}`);

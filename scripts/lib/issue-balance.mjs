@@ -261,13 +261,25 @@ export function computeIssueBalance({
   closeResults = undefined,
   repoToday = null,
   now = new Date(),
+  done = null,
+  followups = null,
+  findingSession = false,
 } = {}) {
   const created = measureSessionCreated({ record, reconcile });
-  const closed = measureSessionClosed({ record, closeResults });
+  // `done` is the wave checkpoint's number (#2174): nothing is closed yet there,
+  // so the coordinator's own count stands in and says so in its population.
+  const closed =
+    done === null
+      ? measureSessionClosed({ record, closeResults })
+      : { ...measured(done, 'laut Koordinator, noch nicht geschlossen'), pending: true };
+  // A share needs its whole: without a measured total, or above it, drop the count.
+  const shareKnown = created.state === BALANCE_STATE.MEASURED && followups <= created.value;
   return {
     created,
     closed,
     balance: combineBalance(created, closed),
+    followups: shareKnown ? followups : null,
+    findingSession,
     repoToday: repoToday ?? noValue('nicht abgefragt'),
     measuredAt: now.toISOString(),
   };
@@ -296,22 +308,34 @@ function notMeasured(v) {
  */
 export function formatIssueBalance(b) {
   const isM = (v) => v?.state === BALANCE_STATE.MEASURED;
-  const created = isM(b.created) ? `+${b.created.value} angelegt` : `angelegt: ${notMeasured(b.created)}`;
-  const closed = isM(b.closed) ? `${MINUS}${b.closed.value} geschlossen` : `geschlossen: ${notMeasured(b.closed)}`;
+  const ofWhich = Number.isInteger(b.followups) ? ` (davon Folgepunkte: ${b.followups})` : '';
+  const created =
+    (isM(b.created) ? `+${b.created.value} angelegt` : `angelegt: ${notMeasured(b.created)}`) + ofWhich;
+  const pending = b.closed?.pending === true;
+  const closedCount = pending ? `${b.closed.value} erledigt (noch offen)` : `${MINUS}${b.closed?.value} geschlossen`;
+  const closed = isM(b.closed) ? closedCount : `geschlossen: ${notMeasured(b.closed)}`;
   const saldo = isM(b.balance) ? `Saldo ${signed(b.balance.value)}` : `Saldo: ${notMeasured(b.balance)}`;
   const repo = isM(b.repoToday) ? `Repo heute: ${signed(b.repoToday.value)}` : `Repo heute: ${notMeasured(b.repoToday)}`;
   const pops = [
     isM(b.created) ? `angelegt = ${b.created.population}` : null,
-    isM(b.closed) ? `geschlossen = ${b.closed.population}` : null,
+    isM(b.closed) ? `${pending ? 'erledigt' : 'geschlossen'} = ${b.closed.population}` : null,
     isM(b.repoToday) ? `Repo = ${b.repoToday.population}` : null,
   ].filter(Boolean);
   const popText = pops.length ? ` — Grundgesamtheit: ${pops.join('; ')}` : '';
-  return `Issues dieser Session: ${created}, ${closed}, ${saldo} (${repo})${popText}; gemessen ${b.measuredAt}`;
+  // A hint, never a block (#2174). Sessions whose purpose is finding may end in plus.
+  const plus =
+    !b.findingSession && isM(b.balance) && b.balance.value > 0 ? ' ⚠ mehr angelegt als erledigt' : '';
+  return `Issues dieser Session: ${created}, ${closed}, ${saldo}${plus} (${repo})${popText}; gemessen ${b.measuredAt}`;
 }
 
 // ---------------------------------------------------------------------------
 // LOW follow-up bundling (#1947 part 2)
 // ---------------------------------------------------------------------------
+
+/** The stated priority/severity, lower-cased and without its label prefix; `''` when none. */
+function rawPriority(f) {
+  return String(f?.priority ?? f?.severity ?? '').trim().toLowerCase().replace(/^priority::?/, '').trim();
+}
 
 /**
  * Normalise a finding's priority/severity to `critical|high|medium|low|null`.
@@ -320,7 +344,7 @@ export function formatIssueBalance(b) {
  * @returns {string|null}
  */
 export function findingPriority(f) {
-  const raw = String(f?.priority ?? f?.severity ?? '').toLowerCase().replace(/^priority::?/, '').trim();
+  const raw = rawPriority(f);
   if (raw === 'med') return 'medium';
   return ['critical', 'high', 'medium', 'low'].includes(raw) ? raw : null;
 }
@@ -355,7 +379,8 @@ function overflowLines(entry, thisRepo) {
 function findingLine(f) {
   const where = f?.file ? ` — ${f.file}${f.line ? `:${f.line}` : ''}` : '';
   const src = f?.source ? ` [${f.source}]` : '';
-  return `- [ ] ${String(f?.title ?? f?.description ?? '').trim()}${where}${src}`;
+  const origin = f?.originIssue ? ` (aus #${String(f.originIssue).replace(/^#/, '')})` : '';
+  return `- [ ] ${String(f?.title ?? f?.description ?? '').trim()}${where}${src}${origin}`;
 }
 
 /**
@@ -365,6 +390,8 @@ function findingLine(f) {
  * Rule (#1947): a finding at `priority::low` that would otherwise be filed is
  * a checklist line in the collector; MEDIUM and above stay single issues; an
  * unknown priority stays single (never hide a finding we cannot classify).
+ * A finding the rest plan (#2174) already routed keeps that `disposition`: a LOW
+ * security or owner item marked `issue` is never folded into the checklist.
  * The issue-budget overflow (`overflow[]`, Phase 5 Step 3b) lands in the SAME
  * collector, so a session files at most one.
  *
@@ -374,8 +401,9 @@ function findingLine(f) {
 export function planBacklogCollector({ sessionId, findings = [], overflow = [], thisRepo = null }) {
   const list = Array.isArray(findings) ? findings : [];
   const parked = Array.isArray(overflow) ? overflow : [];
-  const bundled = list.filter((f) => findingPriority(f) === 'low');
-  const single = list.filter((f) => findingPriority(f) !== 'low');
+  const isBundled = (f) => (f?.disposition ? f.disposition === 'collector' : findingPriority(f) === 'low');
+  const bundled = list.filter(isBundled);
+  const single = list.filter((f) => !isBundled(f));
   const items = bundled.length + parked.length;
   if (items === 0) return { single, bundled, collector: null };
 
@@ -395,5 +423,93 @@ export function planBacklogCollector({ sessionId, findings = [], overflow = [], 
       body: body.join('\n'),
       items,
     },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Rest wave (#2174): finish follow-ups in this session before filing them
+// ---------------------------------------------------------------------------
+
+/** RCR-008: a task that failed this often is filed instead of tried again. */
+export const REST_MAX_ATTEMPTS = 2;
+
+/** The four facts that must be stated as real booleans; `"true"` or a gap is no answer. */
+const REST_FACTS = ['ownScope', 'contractChange', 'ownerDecision', 'security'];
+const isClassified = (item) => REST_FACTS.every((k) => typeof item[k] === 'boolean');
+
+/** Why the model's facts keep an item out of the wave, or `null` when eligible. */
+function restBlocker(item) {
+  if (item.security === true) return 'security finding';
+  if (item.ownerDecision === true || item.class === 'stop-and-escalate') return 'needs the owner';
+  if (item.blocked !== undefined && item.blocked !== false) return 'blocked';
+  // Fail closed: an item nobody classified never goes to an agent.
+  if (!isClassified(item)) return 'not classified';
+  if (item.ownScope === false) return 'outside own scope';
+  if (item.contractChange === true) return 'contract change';
+  if (Number(item.attempts) >= REST_MAX_ATTEMPTS) return 'failed twice (RCR-008)';
+  return null;
+}
+
+/** Where a rest goes when no agent takes it. */
+function restSink(item) {
+  if (item.existing === true) return 'keep';
+  // Nobody may lose these in a list: unclassified counts as "could be one of them".
+  if (!isClassified(item) || item.security || item.ownerDecision || item.class === 'stop-and-escalate') return 'issue';
+  // SPIRAL/FAILED carryover keeps its own issue (#261), whatever its priority.
+  if (item.carryover === true) return 'issue';
+  const priority = findingPriority(item);
+  // A stated priority we cannot read ("P1", "urgent") may be a high one.
+  if (priority === 'critical' || priority === 'high' || (priority === null && rawPriority(item))) return 'issue';
+  if (item.noTicket === true) return 'report';
+  if (priority === 'medium') return 'issue';
+  // A line in an issue this close closes is seen by nobody, so the issue must be
+  // stated to stay open; otherwise the collector carries the point and names it.
+  if (item.originIssue && item.originStaysOpen === true) return 'checklist';
+  return 'collector';
+}
+
+/**
+ * Decide per rest whether it goes into the rest wave or where it is recorded.
+ * Pure. The facts per item (scope, contract, owner) are the model's judgement;
+ * only the routing, the counting and the gate are mechanical. Reasons are English;
+ * the Final Report puts them into the report language.
+ *
+ * @param {{ items: object[], restWaves?: number, roundsRun?: number, skip?: string|null,
+ *   context?: {tokens: number|null, prepareK: number|null} }} opts — `prepareK: null` = no limit
+ */
+export function planRestWave({ items, restWaves = 1, roundsRun = 0, skip = null, context = null }) {
+  const tokens = context?.tokens ?? null;
+  let skipReason = null;
+  if (restWaves === 0) skipReason = 'switched off (issue-budget.rest-waves: 0)';
+  else if (roundsRun >= restWaves) skipReason = `${roundsRun} of ${restWaves} follow-up waves done`;
+  else if (skip) skipReason = skip;
+  else if (tokens !== null && context.prepareK !== null && tokens >= context.prepareK * 1000) {
+    skipReason = `context ${Math.round(tokens / 1000)}k, no new wave from context-threshold.prepare-k ${context.prepareK}k`;
+  }
+
+  const counts = { wave: 0, issue: 0, checklist: 0, collector: 0, report: 0, keep: 0 };
+  const classes = {};
+  const planned = items.map((item) => {
+    const blocker = restBlocker(item);
+    const disposition = blocker === null && skipReason === null ? 'wave' : restSink(item);
+    counts[disposition] += 1;
+    const cls = item.class ?? 'unclassified';
+    classes[cls] = (classes[cls] ?? 0) + 1;
+    const reason = blocker ?? skipReason ?? 'own scope, no contract change, no owner decision';
+    return { ...item, disposition, reason };
+  });
+  return {
+    restWaves,
+    roundsRun,
+    run: counts.wave > 0,
+    skipReason,
+    context: {
+      state: tokens === null ? BALANCE_STATE.UNREADABLE : BALANCE_STATE.MEASURED,
+      tokens,
+      prepareK: context?.prepareK ?? null,
+    },
+    items: planned,
+    counts,
+    classes,
   };
 }

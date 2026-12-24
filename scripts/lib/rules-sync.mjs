@@ -7,7 +7,7 @@
  * neither accepted position (see `isPluginOwnedContent`).
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -16,6 +16,9 @@ import {
   isPluginOwnedContent,
 } from './validate-vendored-rules.mjs';
 import { isMainModule } from './is-main-module.mjs';
+import { resolveInstructionFile } from './common.mjs';
+import { _extractConfigSection, _parseKV, GATE_COMMAND_KEYS } from './config/section-extractor.mjs';
+import { detectStubCommand } from './gates/echo-stub-detect.mjs';
 
 // The vendoring sanitizer (issue #1098) lives in validate-vendored-rules.mjs —
 // it has that module's shape ("judge one rule file → findings") and its
@@ -40,20 +43,12 @@ export const PLUGIN_HEADER_PREFIX = '<!-- source: session-orchestrator plugin';
  * Parses the _index.md file and returns an array of entries for each
  * requested category. Each entry's `relPath` is relative to pluginRoot.
  *
- * Supports the optional trailing `[archetypes: a, b]` tag (issue #722 Epic A
- * Wave 3) on a bullet line:
- *
- *   - `opt-in-stack/foo.md` — description [archetypes: nextjs-minimal, node-minimal]
- *
- * A bullet without the tag resolves to `archetypes: null` (universal —
- * vendored to every consumer repo, matching pre-Wave-3 behavior exactly).
- * Archetype values are lower-cased at parse time so downstream comparison is
- * always case-insensitive.
+ * Each entry may include an allowlist or an exclusion list. Keep both
+ * fields so syncRules can reject conflicts before changing any files.
  *
  * @param {string} indexContent - raw content of rules/_index.md
  * @param {string[]} categories - e.g. ['always-on']
- * @returns {Array<{relPath: string, archetypes: string[]|null}>} entries like
- *   { relPath: 'rules/always-on/parallel-sessions.md', archetypes: null }
+ * @returns {Array<{relPath: string, archetypes: string[]|null, notArchetypes: string[]|null}>}
  */
 function parseIndex(indexContent, categories) {
   const entries = [];
@@ -80,18 +75,19 @@ function parseIndex(indexContent, categories) {
     while ((match = bulletRe.exec(sectionBody)) !== null) {
       const relPath = `rules/${match[1]}`;
       const rest = match[2] ?? '';
-      const archetypeMatch = /\[archetypes:\s*([^\]]+)\]/i.exec(rest);
-      const archetypes = archetypeMatch
-        ? archetypeMatch[1]
-            .split(',')
-            .map((s) => s.trim().toLowerCase())
-            .filter(Boolean)
-        : null;
-      entries.push({ relPath, archetypes });
+      entries.push({
+        relPath,
+        archetypes: parseArchetypeList(/\[archetypes:\s*([^\]]*)\]/i.exec(rest)),
+        notArchetypes: parseArchetypeList(/\[not-archetypes:\s*([^\]]*)\]/i.exec(rest)),
+      });
     }
   }
 
   return entries;
+}
+
+function parseArchetypeList(match) {
+  return match ? match[1].split(',').map((s) => s.trim().toLowerCase()).filter(Boolean) : null;
 }
 
 function listManifestCategories(indexContent) {
@@ -121,37 +117,39 @@ function listManifestCategories(indexContent) {
 }
 
 /**
- * Resolves the target repo's archetype (issue #722 Epic A Wave 3).
- *
- * Precedence: explicit `archetype` argument (CLI `--archetype` / caller
- * override) beats `.orchestrator/bootstrap.lock` resolution. When neither is
- * available, or the lock file's `archetype:` value is absent/`null`, the
- * archetype is "unknown" — archetype-scoped entries are skipped, universal
- * entries still vendor.
- *
- * @param {string} repoRoot
- * @param {string|null} explicitArchetype
- * @returns {{archetype: string|null, known: boolean}}
+ * Basenames of the manifest rules that carry an archetype tag, so a sync may
+ * leave them out of a repo. `null` when the manifest is unreadable.
+ * @param {string} pluginRoot
+ * @returns {Set<string>|null}
  */
-export function resolveArchetype(repoRoot, explicitArchetype) {
-  if (explicitArchetype) {
-    return { archetype: explicitArchetype.trim().toLowerCase(), known: true };
+export function readScopedRuleBasenames(pluginRoot) {
+  let content;
+  try {
+    content = readFileSync(join(pluginRoot, 'rules', '_index.md'), 'utf8');
+  } catch {
+    return null;
   }
+  return new Set(parseIndex(content, listManifestCategories(content))
+    .filter((entry) => entry.archetypes || entry.notArchetypes)
+    .map((entry) => basename(entry.relPath)));
+}
 
-  const lockPath = join(repoRoot, '.orchestrator', 'bootstrap.lock');
-  if (!existsSync(lockPath)) {
-    return { archetype: null, known: false };
-  }
+/**
+ * Only declared IDs select private baseline contracts. An inferred rule
+ * profile may have no corresponding contract.
+ */
+export function resolveDeclaredArchetype(repoRoot, explicitArchetype) {
+  if (explicitArchetype?.trim()) return explicitArchetype.trim().toLowerCase();
 
   let lockContent;
   try {
-    lockContent = readFileSync(lockPath, 'utf8');
+    lockContent = readFileSync(join(repoRoot, '.orchestrator', 'bootstrap.lock'), 'utf8');
   } catch {
-    return { archetype: null, known: false };
+    return null;
   }
 
-  const m = /^archetype:\s*(.+?)\s*$/m.exec(lockContent);
-  if (!m) return { archetype: null, known: false };
+  const m = /^archetype:(.*)$/m.exec(lockContent);
+  if (!m) return null;
 
   let value = m[1].replace(/\s+#.*$/, '').trim();
   if (
@@ -160,11 +158,46 @@ export function resolveArchetype(repoRoot, explicitArchetype) {
   ) {
     value = value.slice(1, -1).trim();
   }
-  if (!value || value.toLowerCase() === 'null') {
-    return { archetype: null, known: false };
-  }
+  return !value || value.toLowerCase() === 'null' ? null : value.toLowerCase();
+}
 
-  return { archetype: value.toLowerCase(), known: true };
+/** A fresh scaffold uses "skip" until its real commands are known. */
+function hasDocsCommands(repoRoot) {
+  const file = resolveInstructionFile(repoRoot);
+  if (!file) return false;
+  try {
+    const config = _parseKV(_extractConfigSection(readFileSync(file.path, 'utf8')));
+    // Only a lone `echo` of one word or one quoted text counts; a chained
+    // command still runs something.
+    return GATE_COMMAND_KEYS.every((key) => detectStubCommand(config.get(key)).kind === 'echo');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve the explicit ID, then the lock, then the target's Session Config.
+ * @param {string} repoRoot
+ * @param {string|null} [explicitArchetype]
+ * @returns {{archetype: string|null, known: boolean}}
+ */
+export function resolveArchetype(repoRoot, explicitArchetype) {
+  const archetype = describeArchetype(repoRoot, explicitArchetype).id;
+  return { archetype, known: archetype !== null };
+}
+
+/**
+ * Same resolution as `resolveArchetype`, plus where the ID came from.
+ * @param {string} repoRoot
+ * @param {string|null} [explicitArchetype]
+ * @returns {{id: string|null, source: 'explicit'|'lock'|'inferred'|'unknown'}}
+ */
+export function describeArchetype(repoRoot, explicitArchetype) {
+  const declared = resolveDeclaredArchetype(repoRoot, explicitArchetype);
+  if (declared) return { id: declared, source: explicitArchetype?.trim() ? 'explicit' : 'lock' };
+  return hasDocsCommands(repoRoot)
+    ? { id: 'docs-vault', source: 'inferred' }
+    : { id: null, source: 'unknown' };
 }
 
 /**
@@ -191,18 +224,9 @@ function escapeRegex(s) {
  * is forwarded to that gate call — pass `false` only for test fixtures that
  * intentionally exercise unprovenanced content.
  *
- * Archetype filtering (issue #722 Epic A Wave 3): an `_index.md` entry may
- * carry a trailing `[archetypes: a, b]` tag (see `rules/_index.md` § Entry
- * syntax). When present, the entry is vendored ONLY when it matches the
- * target repo's resolved archetype — explicit `archetype` argument first,
- * falling back to `<repoRoot>/.orchestrator/bootstrap.lock`'s `archetype:`
- * line. A mismatch is recorded in `skipped[]` as
- * `{ file, reason: 'archetype-mismatch' }`; an unresolvable target archetype
- * is recorded as `{ file, reason: 'archetype-unknown' }`. Untagged
- * (universal) entries always vendor, unaffected by archetype resolution —
- * this preserves full backward compatibility with pre-Wave-3 `_index.md`
- * files and callers that never pass `archetype`.
- *
+ * An allowlist skips unknown and nonmatching archetypes. An exclusion
+ * list skips only matching archetypes and removes previous plugin copies.
+ * Both lists on the same entry invalidate the manifest before any changes.
  * When `categories` is null/omitted, sync every `_index.md` category that has
  * at least one concrete bullet entry. This keeps `/bootstrap --sync-rules`
  * ready for future opt-in categories without requiring CLI changes.
@@ -238,11 +262,13 @@ function escapeRegex(s) {
  * }} opts
  * @returns {{
  *   written: string[],
+ *   removed: string[],
  *   skipped: Array<string|{file: string, reason: string}>,
  *   preserved: string[],
  *   errors: Array<{file: string, reason: string}>,
  *   warnings: Array<{file: string, reason: string}>,
- *   sanitizer: Array<{file: string, line: number, kind: string, text: string}>
+ *   sanitizer: Array<{file: string, line: number, kind: string, text: string}>,
+ *   archetype: {id: string|null, source: 'explicit'|'lock'|'inferred'|'unknown'}
  * }}
  */
 export function syncRules({
@@ -256,25 +282,30 @@ export function syncRules({
   requiredBasenames = null,
 } = {}) {
   const written = [];
+  const removed = [];
   const skipped = [];
   const preserved = [];
   const errors = [];
   const warnings = [];
   const sanitizer = [];
+  const result = {
+    written, removed, skipped, preserved, errors, warnings, sanitizer,
+    archetype: { id: null, source: 'unknown' },
+  };
 
   if (!pluginRoot || typeof pluginRoot !== 'string') {
     errors.push({ file: '_index.md', reason: 'pluginRoot not provided' });
-    return { written, skipped, preserved, errors, warnings, sanitizer };
+    return result;
   }
   if (!repoRoot || typeof repoRoot !== 'string') {
     errors.push({ file: '_index.md', reason: 'repoRoot not provided' });
-    return { written, skipped, preserved, errors, warnings, sanitizer };
+    return result;
   }
 
   const indexPath = join(pluginRoot, 'rules', '_index.md');
   if (!existsSync(indexPath)) {
     errors.push({ file: '_index.md', reason: `_index.md not found at ${indexPath}` });
-    return { written, skipped, preserved, errors, warnings, sanitizer };
+    return result;
   }
 
   let indexContent;
@@ -282,14 +313,19 @@ export function syncRules({
     indexContent = readFileSync(indexPath, 'utf8');
   } catch (err) {
     errors.push({ file: '_index.md', reason: `failed to read _index.md: ${err.message}` });
-    return { written, skipped, preserved, errors, warnings, sanitizer };
+    return result;
   }
 
-  const selectedCategories = Array.isArray(categories)
-    ? categories
-    : listManifestCategories(indexContent);
-  const entries = parseIndex(indexContent, selectedCategories);
-  const fullManifest = parseIndex(indexContent, listManifestCategories(indexContent));
+  const manifestCategories = listManifestCategories(indexContent);
+  const fullManifest = parseIndex(indexContent, manifestCategories);
+  for (const { relPath, archetypes, notArchetypes } of fullManifest) {
+    if (archetypes && notArchetypes) {
+      errors.push({ file: relPath, reason: 'archetypes and not-archetypes are mutually exclusive' });
+    }
+  }
+
+  const selectedCategories = Array.isArray(categories) ? categories : manifestCategories;
+  const entries = Array.isArray(categories) ? parseIndex(indexContent, categories) : fullManifest;
   const required = new Set();
   if (requiredBasenames !== null) {
     if (!Array.isArray(requiredBasenames)) {
@@ -309,8 +345,8 @@ export function syncRules({
         }
       }
     }
-    if (errors.length > 0) return { written, skipped, preserved, errors, warnings, sanitizer };
   }
+  if (errors.length > 0) return result;
 
   // Resolvability for the See-Also sanitizer is judged against the FULL
   // manifest, not `selectedCategories`: an archetype-scoped rule is a
@@ -328,31 +364,33 @@ export function syncRules({
         reason: `no sources resolved for category '${cat}' in _index.md`,
       });
     }
-    return { written, skipped, preserved, errors, warnings, sanitizer };
+    return result;
   }
 
   const targetDir = join(repoRoot, '.claude', 'rules');
-  const resolvedArchetype = resolveArchetype(repoRoot, archetype);
+  result.archetype = describeArchetype(repoRoot, archetype);
+  const targetArchetype = result.archetype.id;
   const targetBasenames = new Map();
+  const excluded = new Set();
 
-  for (const entry of entries) {
-    const { relPath, archetypes } = entry;
-
-    // Archetype filter (issue #722 Epic A Wave 3) — evaluated before any
-    // file IO, so a skip never triggers a spurious "source file not found".
-    if (archetypes !== null && !required.has(basename(relPath))) {
-      if (!resolvedArchetype.known) {
-        skipped.push({ file: relPath, reason: 'archetype-unknown' });
+  for (const { relPath, archetypes, notArchetypes } of entries) {
+    const fileName = basename(relPath);
+    if (!required.has(fileName)) {
+      if (targetArchetype && notArchetypes?.includes(targetArchetype)) {
+        skipped.push({ file: relPath, reason: 'archetype-excluded' });
+        excluded.add(fileName);
         continue;
       }
-      if (!archetypes.includes(resolvedArchetype.archetype)) {
-        skipped.push({ file: relPath, reason: 'archetype-mismatch' });
+      if (archetypes && (!targetArchetype || !archetypes.includes(targetArchetype))) {
+        skipped.push({
+          file: relPath,
+          reason: targetArchetype ? 'archetype-mismatch' : 'archetype-unknown',
+        });
         continue;
       }
     }
 
     const srcPath = join(pluginRoot, relPath);
-    const fileName = basename(relPath);
     const targetPath = join(targetDir, fileName);
     if (targetBasenames.has(fileName)) {
       errors.push({
@@ -458,7 +496,31 @@ export function syncRules({
     }
   }
 
-  return { written, skipped, preserved, errors, warnings, sanitizer };
+  // A different applicable entry may still need the same flat target.
+  for (const fileName of excluded) {
+    if (targetBasenames.has(fileName)) continue;
+    const targetPath = join(targetDir, fileName);
+    try {
+      // A missing file throws ENOENT here: nothing to remove, nothing to report.
+      if (!lstatSync(targetPath).isFile() || !isPluginOwnedContent(readFileSync(targetPath, 'utf8'))) {
+        preserved.push(fileName);
+        continue;
+      }
+      // Only remove copies inside the consumer's own rules directory.
+      if (lstatSync(dirname(targetDir)).isSymbolicLink() || lstatSync(targetDir).isSymbolicLink()) {
+        warnings.push({ file: targetPath, reason: 'refusing removal through a symlink' });
+        continue;
+      }
+      if (!dryRun) unlinkSync(targetPath);
+      removed.push(fileName);
+    } catch (err) {
+      if (err.code !== 'ENOENT') {
+        errors.push({ file: targetPath, reason: `failed to remove excluded rule: ${err.message}` });
+      }
+    }
+  }
+
+  return result;
 }
 
 // ── CLI ───────────────────────────────────────────────────────────────────────

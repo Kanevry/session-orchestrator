@@ -459,6 +459,8 @@ function _validateOptionalFields(entry) {
     'total_token_cache_read',
     'total_token_cache_creation',
     'total_cost_usd',
+    'coordinator_cost_usd',
+    'overhead_cost_usd',
     '_token_schema',
   ]) {
     const value = entry[field];
@@ -468,6 +470,23 @@ function _validateOptionalFields(entry) {
           `${field} must be a non-negative finite number or null, got: ${value}`
         );
       }
+    }
+  }
+
+  // #2436 — the overhead is a share of the subagent cost; a reason explains a missing cost.
+  if (
+    Number.isFinite(entry.overhead_cost_usd) &&
+    Number.isFinite(entry.total_cost_usd) &&
+    entry.overhead_cost_usd > entry.total_cost_usd
+  ) {
+    throw new ValidationError(
+      `overhead_cost_usd must not exceed total_cost_usd, got: ` +
+        `${entry.overhead_cost_usd} > ${entry.total_cost_usd}`
+    );
+  }
+  if (entry.coordinator_cost_reason !== undefined && entry.coordinator_cost_reason !== null) {
+    if (typeof entry.coordinator_cost_reason !== 'string' || entry.coordinator_cost_reason.length === 0) {
+      throw new ValidationError('coordinator_cost_reason must be a non-empty string or null');
     }
   }
 

@@ -29,6 +29,7 @@ import { compareVersions, parseVersion } from './security-delta/runtime-floor.mj
 import { CACHE_TTL_MS, cachePaths, readCacheFile, stampMs } from './security-pulse/cache.mjs';
 import { maybeSpawnRefresh } from './security-pulse/spawn.mjs';
 import { hookProgram } from './program-lookup.mjs';
+import { detectPlatform } from './platform.mjs';
 import { execFile } from './native-command.mjs';
 
 const HEAD_TIMEOUT_MS = 1500;
@@ -221,7 +222,7 @@ function parseLine(line) {
 
 /**
  * Finding c: the newest completed close carries no delta event in its span.
- * @returns {{measured: boolean, finding: boolean, reason?: string}}
+ * @returns {{measured: boolean, finding: boolean, reason?: string, closedAt?: number}}
  */
 export function checkCloseWithoutDelta({ sessionsFile, eventsFile }) {
   const sessions = readTailLines(sessionsFile, SESSIONS_TAIL_BYTES);
@@ -272,7 +273,7 @@ export function checkCloseWithoutDelta({ sessionsFile, eventsFile }) {
   if ((events.truncated || startsAtRotation) && (oldestSeen === null || oldestSeen > newest.begun)) {
     return { measured: false, finding: false, reason: 'events-tail-too-short' };
   }
-  return { measured: true, finding: true };
+  return { measured: true, finding: true, closedAt: newest.done };
 }
 
 /** Hours (one decimal) between `ms` and `nowMs`, or null. */
@@ -293,7 +294,10 @@ function ageHours(ms, nowMs) {
  * @param {(o: {repoRoot: string, env?: NodeJS.ProcessEnv}) => void} [opts.spawnRefresh]
  * @param {string} [opts.sessionsFile]      ledger override (tests)
  * @param {string} [opts.eventsFile]        ledger override (tests)
- * @returns {Promise<object>} `{severity, state, message?, ...counts}`
+ * @returns {Promise<object>} `{severity, state, message?, facts, unmeasured, ...counts}`.
+ *   `facts` names each finding once (the weekly repeat gate, #2196: a new one
+ *   is shown at once); `unmeasured` lists the key prefixes this run could not
+ *   judge, so their absence does not read as cleared.
  */
 export async function checkSecurityPulse({
   repoRoot,
@@ -319,7 +323,11 @@ export async function checkSecurityPulse({
     closeWithoutDelta: null,
     cacheAgeH: null,
     refresh: 'not-needed',
+    undampable: false,
+    facts: [],
+    unmeasured: [],
   };
+  const fact = (key) => result.facts.push({ key });
   try {
     const paths = cachePaths(repoRoot, { env });
     const host = readCacheFile(paths.hostFile);
@@ -350,7 +358,12 @@ export async function checkSecurityPulse({
     if (running && floor && floor.length === 3) {
       ages.push(nodeAt);
       result.nodeBelowFloor = compareVersions(running, floor) < 0 ? 1 : 0;
-      if (result.nodeBelowFloor === 1) parts.push(`Node ${nodeVersion} unter Sicherheitsstand ${floor.join('.')}`);
+      if (result.nodeBelowFloor === 1) {
+        parts.push(`Node ${nodeVersion} unter Sicherheitsstand ${floor.join('.')}`);
+        fact(`node:${floor.join('.')}`);
+      }
+    } else {
+      result.unmeasured.push('node:');
     }
 
     // b. cached repo findings, only when they describe the current HEAD
@@ -364,6 +377,7 @@ export async function checkSecurityPulse({
       degraded.push(`repo-degraded${why}`);
       if (Number.isFinite(repo.value.unchecked) && repo.value.unchecked > 0) degraded.push(`repo-unchecked-${repo.value.unchecked}`);
     }
+    if (!repoAtHead) result.unmeasured.push('repo:');
     if (repoAtHead) {
       ages.push(repoAt);
       const findings = Array.isArray(repo.value.findings) ? repo.value.findings : [];
@@ -374,6 +388,14 @@ export async function checkSecurityPulse({
       // parenthesis describing them, so a KEV-listed high vuln outside the list
       // must not inflate it.
       result.kevHits = serious.filter((f) => f?.kev === true).length;
+      // A malicious package or a KEV hit is never damped by the weekly gate.
+      result.undampable = result.repoMalicious > 0 || result.kevHits > 0;
+      // One key per finding, never a count: a swapped or added package is news.
+      for (const f of serious) {
+        // nosemgrep: csv-without-sanitize -- part of a comparison key, never written as CSV
+        const ids = Array.isArray(f.ids) ? f.ids.join(',') : '';
+        fact(`repo:${f.class}:${f.package}@${f.version}:${ids}${f.kev === true ? ':kev' : ''}`);
+      }
       if (serious.length > 0) {
         const first = serious[0];
         const name = safePackageName(first.package);
@@ -398,6 +420,9 @@ export async function checkSecurityPulse({
       }
       ages.push(pvrMeasure.at);
       if (pvr.count > 0) {
+        // Count and newest time: more reports are news (also with a cache
+        // written before `newest_at`), and so is one closed + one opened.
+        fact(`pvr:open:${pvr.count}:${pvr.newest_at ?? pvr.oldest_at}`);
         const hours = ageHours(stampMs(pvr.oldest_at), nowMs);
         const age = hours === null ? 'unbekannt' : hours < 24 ? `${hours} Stunden` : `${Math.floor(hours / 24)} Tagen`;
         parts.push(`${pvr.count} offene private Sicherheitsmeldung${pvr.count === 1 ? '' : 'en'} auf GitHub (älteste seit ${age})`);
@@ -407,10 +432,13 @@ export async function checkSecurityPulse({
       if (stampMs(pvr.last_ok_at) !== null) {
         degraded.push(reason);
         parts.push(`private Sicherheitsmeldungen auf GitHub nicht messbar (${pvr.status})`);
+        fact(`pvr:nomeasure:${pvr.status}`);
       } else {
         result.reasons.push(reason);
       }
     }
+
+    if (pvr?.status !== 'ok') result.unmeasured.push('pvr:open');
 
     // c. last close without a security delta (only when the delta is armed)
     const mode = config?.['security-delta']?.mode;
@@ -421,9 +449,13 @@ export async function checkSecurityPulse({
       });
       if (c.measured) {
         result.closeWithoutDelta = c.finding ? 1 : 0;
-        if (c.finding) parts.push('letzter Close ohne Security-Delta');
+        if (c.finding) {
+          parts.push('letzter Close ohne Security-Delta');
+          fact(`close:${c.closedAt}`);
+        }
       } else {
         result.reasons.push(`close-${c.reason}`);
+        result.unmeasured.push('close:');
       }
     }
 
@@ -451,3 +483,28 @@ export async function checkSecurityPulse({
   }
 }
 
+// ---------------------------------------------------------------------------
+// #2262 — the variable that lifts the last question before `rm`
+// ---------------------------------------------------------------------------
+
+const BYPASS_RM_VAR = 'CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS';
+
+/**
+ * Show that a Claude Code session was started with the variable above set to
+ * `1`, the only documented value. The value is compared, never printed
+ * (SEC-008). Never blocks anything. Whether the variable takes effect depends
+ * on rules, hooks and the way Claude Code was started, which this probe cannot
+ * see, so the line stays conditional.
+ *
+ * @param {{ repoRoot: string, env?: Record<string, string|undefined> }} opts
+ * @returns {{ severity: 'warn', message: string }|null}
+ */
+export function checkBypassRmVariable({ repoRoot, env = process.env }) {
+  if (env[BYPASS_RM_VAR] !== '1' || detectPlatform(repoRoot, { env }) !== 'claude') return null;
+  return {
+    severity: 'warn',
+    message:
+      `⚠ bypass-rm: ${BYPASS_RM_VAR} is set. In bypass mode \`rm -rf\` on critical paths (start folder, home, root) can run without a last question; `
+      + 'Claude Code shows at startup whether the variable takes effect. If you do not want that, remove it from your shell profile.',
+  };
+}

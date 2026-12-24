@@ -7,7 +7,8 @@
  * misses the file. This module tries that derived path first and then scans the
  * project folders for a file named exactly `<uuid>.jsonl`.
  *
- * Imported only by `scripts/fleet-checkin.mjs`. Keep it out of
+ * Imported only by the CLIs `scripts/fleet-checkin.mjs` and
+ * `scripts/issue-balance.mjs`. Keep it out of
  * `scripts/lib/context-threshold.mjs` and every hook-loaded module: a scan of
  * all project folders does not belong on a per-tool-call path, and a new import
  * there drifts `hooks/_lib/hook-import-set.json`.

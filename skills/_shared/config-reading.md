@@ -209,7 +209,8 @@ Flow-style arrays are also accepted: `globs: ["src/**", "tests/**"]`.
 In the live path the coordinator does NOT call the loader directly — it runs the CLI `scripts/print-applicable-rules.mjs` (which calls the loader) once per wave and captures stdout as the `<APPLICABLE-RULES>` block:
 
 ```sh
-RULES_BLOCK="$(node "${CLAUDE_PLUGIN_ROOT}/scripts/print-applicable-rules.mjs" --context wave)" || {
+# Claude Code Agent() that loads project rules. Drop --native-rules for Explore, Plan, omitClaudeMd and non-Claude recipients.
+RULES_BLOCK="$(node "${CLAUDE_PLUGIN_ROOT}/scripts/print-applicable-rules.mjs" --context wave --native-rules)" || {
     printf 'WARN: wave rule loading failed (exit %s). Continuing without the rule block.\n' "$?" >&2
     RULES_BLOCK=''
 }
@@ -217,7 +218,9 @@ RULES_BLOCK="$(node "${CLAUDE_PLUGIN_ROOT}/scripts/print-applicable-rules.mjs" -
 
 An absent rules directory or no matching rules yields empty stdout and exit 0. On a nonzero exit, keep the loader's stderr visible, report the WARN as a wave deviation, and proceed with an empty rule block.
 
-The CLI resolves the loader arguments from on-disk state (`wave-scope.json` `allowedPaths`, `STATE.md` `session-type:`, `host.json` `host_class`) and prints either the injectable Markdown block or, with `--json`, `{ count, rules: [{ path, alwaysOn, matchedGlobs }] }`. The underlying loader call it performs is equivalent to:
+The wave block is size-capped (30,000 bytes of rule bodies, then a directory) and records `orchestrator.rules.capped` when the cap applies — `skills/wave-executor/references/wave-loop-dispatch.md` § Glob-Scoped Rule Injection.
+
+The CLI resolves the loader arguments from on-disk state (`wave-scope.json` `allowedPaths`, `STATE.md` `session-type:`, `host.json` `host_class`) and prints either the injectable Markdown block or, with `--json`, `{ count, capped, rules: [{ path, alwaysOn, matchedGlobs, delivery }] }`. The underlying loader call it performs is equivalent to:
 
 ```js
 import { loadApplicableRules } from 'scripts/lib/rule-loader.mjs';

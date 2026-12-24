@@ -48,13 +48,13 @@ import { spawn } from './native-command.mjs';
  * and `remote-dispatch.mjs` through `runChild` (`dispatch-common.mjs`).
  *
  * `child.kill('SIGTERM')` is a REQUEST: a child that installs a handler and
- * ignores it never emits `close`, and `runChild`'s only resolve paths are
- * `close` and `error` — so without escalation a wedged `cursor-agent` hangs
+ * ignores it never ends, and `runChild` resolves only once the child has ended
+ * or failed to start — so without escalation a wedged model CLI hangs
  * `dispatchForeign` forever and takes the whole wave with it. SIGKILL is not
  * catchable, so the escalation always terminates.
  *
  * Named ceiling (BV-004): 10 s is enough for a cooperative child to flush its
- * stream-json tail and exit. Revisit if a well-behaved `cursor-agent` is ever
+ * stream-json tail and exit. Revisit if a well-behaved CLI is ever
  * measured needing longer than that to shut down — raise the constant, never
  * drop the escalation.
  */
@@ -950,16 +950,27 @@ export function pruneGateProcessLedger(repoRoot, {
 /**
  * Environment for a command of the PROJECT that a hook starts. `hooks/run-node.sh`
  * replaces BUN_OPTIONS so that Bun ignores the project's `.env` and `bunfig.toml`
- * inside a hook; the project's own command must read them again (#2516). Outside
- * the launcher the marker is unset and the environment stays as it is.
+ * inside a hook; the project's own command must read them again (#2516). It also
+ * removes NODE_OPTIONS (#2525). Outside the launcher the markers are unset and the
+ * values stay as they are. This is the only reader of the markers: a hook never
+ * passes them to a Node child of its own.
  *
  * @param {NodeJS.ProcessEnv} [env]
  * @returns {NodeJS.ProcessEnv}
  */
 export function projectCommandEnv(env = process.env) {
-  if (env.SO_INHERITED_BUN_OPTIONS === undefined) return env;
-  const { SO_INHERITED_BUN_OPTIONS: inherited, BUN_OPTIONS: _launcher, ...rest } = env;
-  return inherited === '' ? rest : { ...rest, BUN_OPTIONS: inherited };
+  const restored = { ...env };
+  for (const [marker, name] of [
+    ['SO_INHERITED_BUN_OPTIONS', 'BUN_OPTIONS'],
+    ['SO_INHERITED_NODE_OPTIONS', 'NODE_OPTIONS'],
+  ]) {
+    const inherited = env[marker];
+    if (inherited === undefined) continue;
+    delete restored[marker];
+    if (inherited === '') delete restored[name];
+    else restored[name] = inherited;
+  }
+  return restored;
 }
 
 /**

@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-18T20:29:33.270Z",
-  "head": "ea83ad43c95575cf94feabcae85625a24d69b85c",
+  "generated_at": "2026-12-22T06:47:51.415Z",
+  "head": "a437358ed560a8cb7b2c98b25f78efe6f9ba43b7",
   "entries": [
     {
       "file": "hooks/_lib/atomic-json.mjs",
@@ -1733,6 +1733,12 @@
       ]
     },
     {
+      "file": "scripts/lib/package-manager.mjs",
+      "reachable_from": [
+        "on-session-start.mjs"
+      ]
+    },
+    {
       "file": "scripts/lib/path-utils.mjs",
       "reachable_from": [
         "on-session-end.mjs",
@@ -1948,6 +1954,13 @@
         "on-session-start.mjs",
         "post-edit-validate.mjs",
         "pre-bash-sessions-ledger-guard.mjs"
+      ]
+    },
+    {
+      "file": "scripts/lib/session-breadth.mjs",
+      "reachable_from": [
+        "on-session-end.mjs",
+        "on-session-start.mjs"
       ]
     },
     {
@@ -2217,6 +2230,12 @@
       ]
     },
     {
+      "file": "scripts/lib/setup-precheck.mjs",
+      "reachable_from": [
+        "on-session-start.mjs"
+      ]
+    },
+    {
       "file": "scripts/lib/skill-invocations-schema.mjs",
       "reachable_from": [
         "on-session-end.mjs",
@@ -2414,6 +2433,12 @@
         "on-session-end.mjs",
         "on-session-start.mjs",
         "skill-invocation-telemetry.mjs"
+      ]
+    },
+    {
+      "file": "scripts/lib/vcs-repo-spec.mjs",
+      "reachable_from": [
+        "on-session-start.mjs"
       ]
     },
     {

@@ -41,6 +41,9 @@ import path from 'node:path';
 
 import { redactSpans } from '../redact-spans.mjs';
 import {
+  AXE_COLOR_CHECK_IDS,
+  AXE_COLOR_SKIP_CALL,
+  PRIMARY_ACTION_SKIP_CALL,
   CHECK_IDS,
   SEVERITY_BY_CHECK,
   SKIP_REASONS,
@@ -52,9 +55,10 @@ import {
 import {
   assertGuardedEnvsLoopback,
   assertLoopbackBaseUrl,
+  displayName,
   resolvePersonaCredentials as defaultResolveCredentials,
 } from './manifest.mjs';
-import { hasHorizontalOverflow, parseEvalOutput, titleMatches } from './measures.mjs';
+import { hasHorizontalOverflow, parseEvalOutput, primaryActionEval, titleMatches } from './measures.mjs';
 import {
   artefactStem,
   axeDir,
@@ -79,10 +83,14 @@ const EXEC_TIMEOUT_MS = 120_000;
 
 // Re-read the document so a transition started by a finishing animation is
 // included too. Decorative loops and paused animations need no settling time.
-// BV-004 ceiling (#2190 item 9): a finite animation that cannot settle within 10 s
-// skips the whole axe run (measure-failed), though only contrast reads mixed colours.
-// Revisit-Trigger: a route loses non-contrast findings at the cap or a11y gains rule selection.
+// BV-004 ceiling (#2190 item 9, #2357): when a finite animation cannot settle within
+// 10 s, axe runs mid-animation and only its colour rules (AXE_COLOR_CHECK_IDS) count as
+// unmeasured, because they would read mixed colours.
+// Revisit-Trigger: a route at the cap needs its contrast measured, or another axe rule
+// proves to change its verdict mid-animation.
 const AXE_SETTLE_CEILING_MS = 10_000;
+/** The eval's answer at the ceiling: a result, not an error. A page-side throw stays a failed measurement. */
+const AXE_UNSETTLED = 'unsettled';
 const AXE_SETTLED_EVAL = `(async () => {
   const deadline = performance.now() + ${AXE_SETTLE_CEILING_MS};
   while (true) {
@@ -100,7 +108,7 @@ const AXE_SETTLED_EVAL = `(async () => {
     }
     if (latestRemaining < 0) return null;
     const budget = deadline - performance.now();
-    if (budget <= 0 || latestRemaining > budget) throw new Error('Timed out waiting for animations before axe');
+    if (budget <= 0 || latestRemaining > budget) return '${AXE_UNSETTLED}';
     await new Promise(resolve => setTimeout(resolve, Math.min(latestRemaining || 32, budget)));
   }
 })()`;
@@ -540,29 +548,6 @@ function safeLocatorPart(value) {
   return String(value ?? '').replace(LOCATOR_UNSAFE, ' ');
 }
 
-/** ANSI CSI / OSC sequences (7-bit ESC and 8-bit CSI forms), removed whole. */
-// eslint-disable-next-line no-control-regex -- matching control characters is the point
-const ANSI_SEQUENCE = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g;
-/** C0 (tab, LF and CR included), DEL, C1 and the bidi format characters — every control character but space. */
-// eslint-disable-next-line no-control-regex -- matching control characters is the point
-const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-
-/**
- * Manifest text made safe for a MESSAGE — error text, skip labels, a `subject`
- * (#2331): journey names, route paths, viewport names and a RegExp error that
- * quotes a manifest pattern. A value carrying `\n[ok] …`, an ANSI sequence or a
- * bidi override would otherwise forge a line, recolour the operator's terminal
- * or reorder the text when the run summary or a `CollectError` is printed.
- *
- * Display only: locators (and with them the fingerprints), `scope.name` and
- * `scope.viewport` keep the raw value, because `compare.mjs` matches a skip
- * scope against the locator and a changed spelling there would turn a skipped
- * check into `fixed`.
- */
-function displayName(value) {
-  return String(value ?? '').replace(ANSI_SEQUENCE, '').replace(CONTROL_CHARS, ' ');
-}
-
 /**
  * Route-check locator: `route|viewport|selector` (PRD § 2 S2).
  * @param {string} route
@@ -652,7 +637,7 @@ export function splitStepLine(line) {
   if (started) out.push(current);
   if (out[0] === AGENT_BROWSER) out.shift();
   if (out.some((token) => token === '--session' || token.startsWith('--session='))) {
-    throw new CollectError('step-session-override', 'journey step carries --session — steps run in the session collect() owns');
+    throw new CollectError('step-session-override', 'step carries --session — steps run in the session collect() owns');
   }
   return out;
 }
@@ -706,13 +691,13 @@ export function assertStepArgv(argv, { baseUrl } = {}) {
   if (!STEP_VERBS.has(verb)) {
     throw new CollectError(
       'step-verb-not-allowed',
-      'journey step verb is not in the allowed UI vocabulary',
+      'step verb is not in the allowed UI vocabulary',
     );
   }
   const options = Object.hasOwn(STEP_OPTIONS, verb) ? STEP_OPTIONS[verb] : {};
   const refuseOption = () => new CollectError(
     'step-option-not-allowed',
-    `journey step \`${verb}\` carries an option outside its allowlist`,
+    `step \`${verb}\` carries an option outside its allowlist`,
   );
   const positional = [];
   for (let i = 1; i < tokens.length; i += 1) {
@@ -737,13 +722,13 @@ export function assertStepArgv(argv, { baseUrl } = {}) {
     if (CREDENTIAL_PLACEHOLDER.test(tokens[i]) && !(CREDENTIAL_VERBS.has(verb) && positionalSet.has(i))) {
       throw new CollectError(
         'step-credential-not-allowed',
-        `journey step \`${verb}\` carries a credential placeholder outside a typed or opened value`,
+        `step \`${verb}\` carries a credential placeholder outside a typed or opened value`,
       );
     }
   }
   if (verb === 'open') {
     if (positional.length === 0) {
-      throw new CollectError('step-open-off-origin', 'journey step `open` needs a same-origin location');
+      throw new CollectError('step-open-off-origin', 'step `open` needs a same-origin location');
     }
     // The CHECKED absolute URL replaces each location: agent-browser prepends
     // `https://` to a token without a scheme, so a raw `/fremd.example/x` would
@@ -761,9 +746,9 @@ export function assertStepArgv(argv, { baseUrl } = {}) {
         normalized[index] = absoluteSameOrigin(baseUrl, location);
       } else if (location.startsWith('/')) {
         // Throws with the URL absent from the message — see resolveWithinOrigin.
-        normalized[index] = resolveWithinOrigin(baseUrl, location, { code: 'step-open-off-origin', subject: 'journey step `open`' });
+        normalized[index] = resolveWithinOrigin(baseUrl, location, { code: 'step-open-off-origin', subject: 'step `open`' });
       } else {
-        throw new CollectError('step-open-off-origin', 'journey step `open` needs an absolute URL or a /-rooted path');
+        throw new CollectError('step-open-off-origin', 'step `open` needs an absolute URL or a /-rooted path');
       }
     }
     return normalized;
@@ -1149,8 +1134,9 @@ function resolveWithinOrigin(baseUrl, value, { code, subject }) {
 }
 
 /**
- * Re-throw a step-validation CollectError with WHERE it failed (journey name or
- * login, step number). Code unchanged; token and value stay out of the message.
+ * Re-throw a step-validation CollectError with WHERE it failed (journey name,
+ * login or wait list, step number) — the messages themselves only say "step"
+ * (#2331). Code unchanged; token and value stay out of the message.
  */
 function withStepContext(where, check) {
   try {
@@ -1170,10 +1156,10 @@ function absoluteSameOrigin(baseUrl, value) {
   try {
     url = new URL(value);
   } catch {
-    throw new CollectError('step-open-off-origin', 'journey step `open` is not a resolvable location');
+    throw new CollectError('step-open-off-origin', 'step `open` is not a resolvable location');
   }
   if (url.origin !== new URL(baseUrl).origin) {
-    throw new CollectError('step-open-off-origin', 'journey step `open` resolves outside the base-url origin — refusing to drive a foreign app');
+    throw new CollectError('step-open-off-origin', 'step `open` resolves outside the base-url origin — refusing to drive a foreign app');
   }
   return url.href;
 }
@@ -1211,6 +1197,74 @@ function assertNoPageScriptWithCredentials(steps, { hasLogin }) {
       );
     }
   }
+}
+
+function assertPrimary(primary, where) {
+  if (primary !== undefined && (!Array.isArray(primary) ||
+      !primary.every(item => typeof item === 'string' && item.trim()))) {
+    throw new CollectError('invalid-primary', `${where} needs a list of non-empty CSS selectors for primary`);
+  }
+}
+
+function assertJourneyMeasures(journey, name, steps, locations) {
+  if (journey?.measure === undefined) return;
+  const invalid = (message) => {
+    throw new CollectError('invalid-journey-measure', `journey ${name} measure: ${message}`);
+  };
+  if (!Array.isArray(journey.measure)) invalid('expected a list');
+  const states = new Set();
+  const indices = new Set();
+  for (const item of journey.measure) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) invalid('expected an object');
+    const index = item['after-step'];
+    if (!Number.isInteger(index) || index < 1 || index > steps.length || indices.has(index)) {
+      invalid('after-step must be a unique one-based step index');
+    }
+    if (typeof item.state !== 'string' || !item.state.trim() || states.has(item.state)) {
+      invalid('state must be a unique non-empty name');
+    }
+    const pattern = item['title-pattern'];
+    if (pattern !== undefined && (typeof pattern !== 'string' || !titleMatches('', pattern).ok)) {
+      invalid('title-pattern must be a valid regular expression');
+    }
+    assertPrimary(item.primary, `journey ${name} state ${displayName(item.state)}`);
+    const location = stateLocation(journey, item);
+    // `|` separates locator parts, `/` the journey from its state.
+    if (location.includes('|') || item.state.includes('/') || locations.has(location)) {
+      invalid('journey and state names must form a unique location, without "|" and without "/" in the state');
+    }
+    locations.add(location);
+    states.add(item.state);
+    indices.add(index);
+  }
+}
+
+function stateLocation(journey, item) {
+  return `state:${journey.name ?? 'journey'}/${item.state}`;
+}
+
+function skipStates(skipped, journey, viewport, pending, cause) {
+  for (const item of pending) {
+    const name = stateLocation(journey, item);
+    const scope = { kind: 'route', name, viewport };
+    skipped.push(skipEntry(`${displayName(name)}|${displayName(viewport)}|state`,
+      cause?.reason ?? SKIP_REASONS.MEASURE_FAILED, scope, {
+        ...cause, message: cause?.message ?? 'The journey did not reach a verifiable state.',
+      }));
+  }
+}
+
+function primaryFinding({ selector, ratio, cut, covered }, { route, viewport, build, evidence }) {
+  if (!covered && !Object.values(cut).some(px => px > 1)) return null;
+  const missing = Object.entries(cut).map(([side, px]) => `${side} ${Math.round(px * 10) / 10}px`).join(', ');
+  return makeFinding({
+    checkId: CHECK_IDS.PRIMARY_ACTION_CUT_OFF,
+    severity: SEVERITY_BY_CHECK[CHECK_IDS.PRIMARY_ACTION_CUT_OFF],
+    locator: viewportLocator(route, viewport, selector),
+    build,
+    message: covered ? 'Primary action covered by another element' : `Primary action cut off (${missing})`,
+    evidence: { ...evidence, selector, ratio, cut, covered },
+  });
 }
 
 /** Parse a `WxH` viewport string into `[width, height]`, or `null` when malformed. */
@@ -1265,8 +1319,9 @@ function noMeasurementsMessage(skipped) {
  * @returns {Promise<{runId: string, runDir: string, findings: object[], runRecord: object,
  *   skipped: object[], skipSummary: Array<{what: string, reasons: string[], count: number}>,
  *   exitCode: number, message: string|null}>}
- * @throws {CollectError} on a precondition failure, or when the preparatory
- *   open or first login or route open fails (`base-url-unreachable`)
+ * @throws {CollectError} on a precondition failure, or when the first login or
+ *   route open fails, or the preparatory open fails before the app ever loaded
+ *   or in a run with a `login-command` (`base-url-unreachable`)
  */
 export async function collect({
   repoRoot,
@@ -1331,7 +1386,7 @@ export async function collect({
     }
     command.steps.forEach((line, index) => {
       const where = `login-command step ${index + 1}`;
-      const raw = splitStepLine(line);
+      const raw = withStepContext(where, () => splitStepLine(line));
       withStepContext(where, () => assertStepArgv(raw, { baseUrl }));
       checkedSteps.push({ where, raw });
     });
@@ -1363,21 +1418,28 @@ export async function collect({
       code: 'route-path-off-origin',
       subject: `route ${displayName(routePath)}`,
     }));
+    assertPrimary(route?.primary, `route ${displayName(routePath)}`);
     const verdict = titleMatches('', route?.['title-pattern']);
     if (!verdict.ok) {
       throw new CollectError('invalid-title-pattern', `route ${displayName(routePath)}: title-pattern is not a valid regular expression`);
     }
   }
   const journeyUrls = new Map();
+  const stateLocations = new Set();
   for (const journey of journeys) {
     const name = displayName(journey?.name ?? 'journey');
     journeyUrls.set(journey, resolveWithinOrigin(baseUrl, journey?.start ?? '/', {
       code: 'journey-start-off-origin',
       subject: `journey ${name}`,
     }));
-    (Array.isArray(journey?.steps) ? journey.steps : []).forEach((line, index) => {
+    const steps = Array.isArray(journey?.steps) ? journey.steps : [];
+    assertJourneyMeasures(journey, name, steps, stateLocations);
+    steps.forEach((line, index) => {
       const where = `journey ${name} step ${index + 1}`;
-      const raw = splitStepLine(line);
+      const raw = withStepContext(where, () => splitStepLine(line));
+      if (journey.measure !== undefined && raw.some(token => CREDENTIAL_PLACEHOLDER.test(token))) {
+        throw new CollectError('measure-with-credentials', `${where}: measurements may save typed values in HTML. Use login-command.`);
+      }
       withStepContext(where, () => assertStepArgv(raw, { baseUrl }));
       checkedSteps.push({ where, raw });
     });
@@ -1396,19 +1458,163 @@ export async function collect({
   const session = await resolveSession(exec, repoRoot, runId);
   const findings = [];
   const skipped = [];
+  const journeyResults = [];
   const ranViewports = [];
   const ranRoutes = new Set();
   const targetSizeExempt = { inline: 0, hit_area: 0, partial: false };
   let isFirstOpen = true;
   let hasAppDocument = false;
+  let appOpened = false; // the app loaded at least once in this run
+  let openAttempted = false; // any `open` was issued, successful or not
   let measured = false;
 
   const run = async (args, opts) => {
+    if (args[0] === 'open') openAttempted = true;
     const result = await exec([...args, '--session', session], opts);
-    if (args[0] === 'open' && commandSucceeded(result)) hasAppDocument = true;
+    if (args[0] === 'open' && commandSucceeded(result)) {
+      hasAppDocument = args[1] !== 'about:blank';
+      appOpened ||= hasAppDocument;
+    }
     return result;
   };
+  // Hash-only navigation reuses the previous document. Reset only at measurement
+  // boundaries, never inside login or a scripted journey. A failed reset is a
+  // skip even when device preparation preceded the first real route.
+  const openMeasurement = async (url) => {
+    // `includes`, not `URL.hash`: an empty fragment reads as '' but still does not reload.
+    // A failed open may have loaded its document all the same.
+    if (openAttempted && url.includes('#')) {
+      const blank = await run(['open', 'about:blank']).catch(() => null);
+      if (!commandSucceeded(blank)) return null;
+    }
+    return run(['open', url]);
+  };
   const relative = (absolute) => path.relative(runDir, absolute);
+  const measurePage = async (routePath, viewport, { 'title-pattern': titlePattern, primary } = {}, isRoute = false) => {
+    const vpName = String(viewport.name ?? 'viewport');
+    const scope = { kind: 'route', name: routePath, viewport: vpName };
+    /** A measurement that did not happen is a SKIP, never a silent zero. */
+    const measureFailed = (call, message) => {
+      const what = `${displayName(routePath)}|${displayName(vpName)}|${call}`;
+      skipped.push(skipEntry(what, SKIP_REASONS.MEASURE_FAILED, scope, { message }));
+    };
+    const measuredValue = (call, payload) => {
+      const value = payload.ok ? (payload.value ?? null) : null;
+      if (value === null) measureFailed(call);
+      else measured = true;
+      return value;
+    };
+    if (!await runWaits(run, waits, baseUrl)) {
+      measureFailed('wait', isRoute ? undefined : 'The state readiness wait failed.');
+      return;
+    }
+    if (!isRoute && waits.length && await pageOnBaseOrigin(run, baseUrl) !== null) {
+      measureFailed('origin', 'Could not verify the page origin after waiting.');
+      return;
+    }
+    if (isRoute) ranRoutes.add(routePath);
+    const stem = artefactStem({ route: routePath, viewport: vpName });
+
+    // Command measurements can also return a nested result, including null.
+    const titleValue = measuredValue('get:title', readEvalPayload(await run(['get', 'title', '--json'])));
+    const title = titleValue === null ? '' : readTitle(titleValue);
+
+    const axePath = path.join(aDir, `${stem}.json`);
+    const settle = readEvalPayload(await run(['eval', AXE_SETTLED_EVAL, '--json']));
+    const colorsUnsettled = settle.ok && settle.value === AXE_UNSETTLED;
+    let actions;
+    if (primary?.length) {
+      const selectors = [...new Set(primary)];
+      const result = await evalJson(run, primaryActionEval(selectors));
+      const rows = result.ok && Array.isArray(result.value) ? result.value : [];
+      actions = [];
+      for (const [index, selector] of selectors.entries()) {
+        const action = rows[index];
+        if (action?.selector === selector) actions.push(action);
+        const usable = action?.selector === selector && action.found && action.cut;
+        if (usable) measured = true;
+        if (!usable || action.covered === null) {
+          measureFailed(PRIMARY_ACTION_SKIP_CALL, `Could not measure ${usable ? 'whether something covers ' : ''}${displayName(selector)}.`);
+        }
+      }
+    }
+    let axe = null;
+    if (settle.ok) {
+      const axeResult = await run(['a11y', '--tags', 'wcag2a,wcag2aa', '--json']);
+      fs.writeFileSync(axePath, axeResult.stdout, 'utf8');
+      axe = measuredValue('a11y', readEvalPayload(axeResult));
+      if (axe !== null && colorsUnsettled) measureFailed(AXE_COLOR_SKIP_CALL);
+    } else {
+      measureFailed('a11y');
+    }
+
+    const targetsRead = await evalJson(run, measuresNs.TARGET_SIZE_EVAL);
+    const boxes = targetsRead.ok ? targetBoxes(targetsRead.value) : null;
+    const targets = boxes === null ? null : targetsRead.value;
+    if (boxes === null) measureFailed('eval:target-size');
+    else {
+      measured = true;
+      countTargetExemptions(targetSizeExempt, boxes);
+    }
+    if (targets?.truncated === true || targets?.exempt_budget_exhausted === true) {
+      targetSizeExempt.partial = true;
+    }
+    if (targets?.truncated === true) measureFailed('eval:target-size:truncated');
+    const overflow = measuredValue('eval:overflow', await evalJson(run, measuresNs.OVERFLOW_EVAL));
+    const errors = measuredValue('errors', readEvalPayload(await run(['errors', '--json'])));
+
+    const measurePath = path.join(mDir, `${stem}.json`);
+    fs.writeFileSync(measurePath, `${JSON.stringify({ route: routePath, viewport: vpName, title, targets, overflow, primary: actions }, null, 2)}\n`, 'utf8');
+
+    const fullShot = path.join(shotsDir, `${screenshotName({ route: routePath, viewport: vpName, variant: 'full' })}.png`);
+    const foldShot = path.join(shotsDir, `${screenshotName({ route: routePath, viewport: vpName, variant: 'fold' })}.png`);
+    const capturedFull = await captureFullPage(run, viewport, fullShot);
+    if (!capturedFull) measureFailed('screenshot:full');
+    await run(['screenshot', foldShot]);
+
+    const evidence = {
+      ...(capturedFull ? { screenshotFull: relative(fullShot) } : {}),
+      screenshotFold: relative(foldShot),
+      ...(settle.ok ? { axe: relative(axePath) } : {}),
+      measures: relative(measurePath),
+    };
+    const ctx = { route: routePath, viewport: vpName, build, evidence };
+    for (const action of actions ?? []) {
+      if (!action.found || !action.cut) continue;
+      const finding = primaryFinding(action, ctx);
+      if (finding) findings.push(finding);
+    }
+    if (axe !== null) {
+      findings.push(...findingsFromAxe(axe, ctx)
+        .filter(({ checkId }) => !colorsUnsettled || !AXE_COLOR_CHECK_IDS.includes(checkId)));
+    }
+    if (targets !== null) {
+      findings.push(...findingsFromTargets(targets, { ...ctx, classify: measuresNs.classifyTargetSize }));
+    }
+    if (overflow !== null) {
+      const overflowFinding = findingFromOverflow(overflow, ctx);
+      if (overflowFinding) findings.push(overflowFinding);
+    }
+    if (titleValue !== null) {
+      const titleFinding = findingFromTitle(title, titlePattern, ctx);
+      if (titleFinding) findings.push(titleFinding);
+    }
+    if (errors !== null) findings.push(...findingsFromErrors(errors, ctx));
+  };
+
+  /** Record every route and journey of a viewport that could not be run. */
+  const skipViewport = (viewport, reason, whatFor, details) => {
+    for (const route of routes) {
+      const scope = { kind: 'route', name: String(route?.path ?? '/'), viewport };
+      skipped.push(skipEntry(whatFor(scope), reason, scope, details));
+    }
+    for (const journey of journeys) {
+      const scope = { kind: 'journey', name: String(journey?.name ?? 'journey'), viewport };
+      skipped.push(skipEntry(whatFor(scope), reason, scope, details));
+      skipStates(skipped, journey, viewport, journey?.measure ?? [], { ...details, reason });
+      journeyResults.push({ name: scope.name, viewport, steps: 0, result: 'skipped' });
+    }
+  };
 
   try {
     // Device widths need the app's viewport meta. Keep the first login/route
@@ -1422,23 +1628,50 @@ export async function collect({
 
     for (const viewport of viewports) {
       const vpName = String(viewport?.name ?? 'viewport');
+      // A failed hash target can leave us on about:blank after the first
+      // login/route. Device verification and storage clearing need the app.
+      if (!hasAppDocument && appOpened && (viewport.device || login)) {
+        if (!commandSucceeded(await run(['open', baseUrl]))) {
+          // Without the app page a sign-in could not be cleared: abort.
+          if (login) {
+            throw new CollectError('base-url-unreachable', 'cannot open base URL — is the build running?');
+          }
+          // Earlier viewports were measured; keep their results.
+          skipViewport(vpName, SKIP_REASONS.ROUTE_UNREACHABLE, ({ kind, name }) => (kind === 'route'
+            ? `route:${displayName(name)}|${displayName(vpName)}`
+            : `journey:${displayName(name)}`));
+          continue;
+        }
+      }
       const applied = await applyViewport(run, viewport, measuresNs, ensureAppDocument);
       if (!applied.ok) {
         const { reason } = applied;
         const what = `viewport:${displayName(vpName)}${reason === SKIP_REASONS.MEASURE_FAILED ? '|eval:viewport-width' : ''}`;
-        for (const route of routes) {
-          const scope = { kind: 'route', name: String(route?.path ?? '/'), viewport: vpName };
-          skipped.push(skipEntry(what, reason, scope, applied));
-        }
-        for (const journey of journeys) {
-          const scope = { kind: 'journey', name: String(journey?.name ?? 'journey'), viewport: vpName };
-          skipped.push(skipEntry(what, reason, scope, applied));
-        }
+        skipViewport(vpName, reason, () => what, applied);
         continue;
       }
       ranViewports.push(vpName);
-      // Device changes may reset cookies; retention has not been measured.
-      if (login) isFirstOpen = await runLogin({ run, login, baseUrl, envMap, resolveCredentials, isFirstOpen });
+      if (login) {
+        // #2354: the session stayed signed in across viewports and /login redirected before fill.
+        // A failed login aborts the run, so every earlier applied viewport logged in successfully.
+        if (ranViewports.length > 1) {
+          // BV-004: storage clears only the open page's origin (none on about:blank).
+          // Revisit if a route ends off-origin and leaves the app signed in.
+          for (const kind of ['local', 'session']) {
+            await run(['storage', kind, 'clear']).catch(() => {});
+          }
+          if (!commandSucceeded(await run(['cookies', 'clear']).catch(() => null))) {
+            throw new CollectError('login-failed', 'could not clear sign-in state before the next login');
+          }
+        }
+        isFirstOpen = await runLogin({ run, login, baseUrl, envMap, resolveCredentials, isFirstOpen });
+        // A credential-bearing login open reaches run() as a batch.
+        if (!isFirstOpen) {
+          hasAppDocument = true;
+          appOpened = true;
+          openAttempted = true;
+        }
+      }
 
       for (const route of routes) {
         const routePath = String(route?.path ?? '/');
@@ -1447,96 +1680,26 @@ export async function collect({
         // read AFTER the measurements so anything the measuring evals trigger is
         // still attributed to the route that produced it.
         await run(['errors', '--clear']);
-        const opened = await run(['open', routeUrls.get(route)]);
-        if (opened.code !== 0) {
-          if (isFirstOpen) {
+        const opened = await openMeasurement(routeUrls.get(route));
+        if (!commandSucceeded(opened)) {
+          // Only the first measured viewport may abort: later there are results to keep.
+          if (opened && isFirstOpen && ranViewports.length === 1) {
             throw new CollectError('base-url-unreachable', `cannot open route ${displayName(routePath)} — is the build running?`);
           }
           skipped.push(skipEntry(`route:${displayName(routePath)}|${displayName(vpName)}`, SKIP_REASONS.ROUTE_UNREACHABLE, scope));
           continue;
         }
         isFirstOpen = false;
-        /** A measurement that did not happen is a SKIP, never a silent zero. */
-        const measureFailed = (call) => {
-          skipped.push(skipEntry(`${displayName(routePath)}|${displayName(vpName)}|${call}`, SKIP_REASONS.MEASURE_FAILED, scope));
-        };
-        const measuredValue = (call, payload) => {
-          const value = payload.ok ? (payload.value ?? null) : null;
-          if (value === null) measureFailed(call);
-          else measured = true;
-          return value;
-        };
-        if (!await runWaits(run, waits, baseUrl)) {
-          measureFailed('wait');
-          continue;
-        }
-        ranRoutes.add(routePath);
-        const stem = artefactStem({ route: routePath, viewport: vpName });
-
-        // Command measurements can also return a nested result, including null.
-        const titleValue = measuredValue('get:title', readEvalPayload(await run(['get', 'title', '--json'])));
-        const title = titleValue === null ? '' : readTitle(titleValue);
-
-        const axePath = path.join(aDir, `${stem}.json`);
-        const readyForAxe = readCommandPayload(await run(['eval', AXE_SETTLED_EVAL, '--json'])).ok;
-        let axe = null;
-        if (readyForAxe) {
-          const axeResult = await run(['a11y', '--tags', 'wcag2a,wcag2aa', '--json']);
-          fs.writeFileSync(axePath, axeResult.stdout, 'utf8');
-          axe = measuredValue('a11y', readEvalPayload(axeResult));
-        } else {
-          measureFailed('a11y');
-        }
-
-        const targetsRead = await evalJson(run, measuresNs.TARGET_SIZE_EVAL);
-        const boxes = targetsRead.ok ? targetBoxes(targetsRead.value) : null;
-        const targets = boxes === null ? null : targetsRead.value;
-        if (boxes === null) measureFailed('eval:target-size');
-        else {
-          measured = true;
-          countTargetExemptions(targetSizeExempt, boxes);
-        }
-        if (targets?.truncated === true || targets?.exempt_budget_exhausted === true) {
-          targetSizeExempt.partial = true;
-        }
-        if (targets?.truncated === true) measureFailed('eval:target-size:truncated');
-        const overflow = measuredValue('eval:overflow', await evalJson(run, measuresNs.OVERFLOW_EVAL));
-        const errors = measuredValue('errors', readEvalPayload(await run(['errors', '--json'])));
-
-        const measurePath = path.join(mDir, `${stem}.json`);
-        fs.writeFileSync(measurePath, `${JSON.stringify({ route: routePath, viewport: vpName, title, targets, overflow }, null, 2)}\n`, 'utf8');
-
-        const fullShot = path.join(shotsDir, `${screenshotName({ route: routePath, viewport: vpName, variant: 'full' })}.png`);
-        const foldShot = path.join(shotsDir, `${screenshotName({ route: routePath, viewport: vpName, variant: 'fold' })}.png`);
-        const capturedFull = await captureFullPage(run, viewport, fullShot);
-        if (!capturedFull) measureFailed('screenshot:full');
-        await run(['screenshot', foldShot]);
-
-        const evidence = {
-          ...(capturedFull ? { screenshotFull: relative(fullShot) } : {}),
-          screenshotFold: relative(foldShot),
-          ...(readyForAxe ? { axe: relative(axePath) } : {}),
-          measures: relative(measurePath),
-        };
-        const ctx = { route: routePath, viewport: vpName, build, evidence };
-        if (axe !== null) findings.push(...findingsFromAxe(axe, ctx));
-        if (targets !== null) {
-          findings.push(...findingsFromTargets(targets, { ...ctx, classify: measuresNs.classifyTargetSize }));
-        }
-        if (overflow !== null) {
-          const overflowFinding = findingFromOverflow(overflow, ctx);
-          if (overflowFinding) findings.push(overflowFinding);
-        }
-        if (titleValue !== null) {
-          const titleFinding = findingFromTitle(title, route?.['title-pattern'], ctx);
-          if (titleFinding) findings.push(titleFinding);
-        }
-        if (errors !== null) findings.push(...findingsFromErrors(errors, ctx));
+        await measurePage(routePath, viewport, route ?? {}, true);
       }
 
       for (const journey of journeys) {
+        const pending = new Map((journey?.measure ?? []).map(item => [item['after-step'], item]));
         const outcome = await runJourney({
+          pending,
+          measureState: item => measurePage(stateLocation(journey, item), viewport, item),
           run,
+          openMeasurement,
           journey,
           viewportName: vpName,
           startUrl: journeyUrls.get(journey),
@@ -1549,7 +1712,9 @@ export async function collect({
           resolveCredentials,
           waits,
         });
+        skipStates(skipped, journey, vpName, pending.values(), outcome.skipped);
         findings.push(...outcome.findings);
+        journeyResults.push(outcome.record);
         if (outcome.skipped) skipped.push(outcome.skipped);
         else measured = true;
       }
@@ -1573,6 +1738,7 @@ export async function collect({
     timestamp: now().toISOString(),
     viewports: ranViewports,
     routes: [...ranRoutes],
+    journeys: journeyResults,
     targetSizeExempt,
     findings,
     skipped,
@@ -1807,9 +1973,9 @@ async function applyViewport(run, viewport, measuresNs, ensureAppDocument) {
  * into a URL, which is what let an absolute off-origin `start` receive a
  * substituted password.
  *
- * @returns {Promise<{findings: object[], skipped: object|null}>}
+ * @returns {Promise<{findings: object[], skipped: object|null, record: object}>}
  */
-async function runJourney({ run, journey, viewportName, startUrl, baseUrl, build, personas, envMap, shotsDir, relative, resolveCredentials, waits }) {
+async function runJourney({ pending, measureState, run, openMeasurement, journey, viewportName, startUrl, baseUrl, build, personas, envMap, shotsDir, relative, resolveCredentials, waits }) {
   const name = String(journey?.name ?? 'journey');
   // Raw `name` feeds the locator, the scope and the screenshot name; `label` every message (#2331).
   const label = displayName(name);
@@ -1835,20 +2001,30 @@ async function runJourney({ run, journey, viewportName, startUrl, baseUrl, build
   }
 
   const start = String(journey?.start ?? '/');
-  const opened = await run(['open', startUrl]);
-  if (opened.code !== 0) {
+  let stepsRun = 0;
+  const skipJourney = (skipped) => ({
+    findings: [], skipped, record: { name, viewport: viewportName, steps: stepsRun, result: 'skipped' },
+  });
+  if (journey?.measure !== undefined) await run(['errors', '--clear']);
+  const opened = await openMeasurement(startUrl);
+  if (!commandSucceeded(opened)) {
     // The journey never started, so `success: false` says nothing about the
     // product — filing `journey-failed` here would read as a UX defect and, on
     // the next run, as `fixed` once the page is reachable again.
-    return { findings: [], skipped: skipEntry(`journey:${label}`, SKIP_REASONS.ROUTE_UNREACHABLE, scope) };
+    return skipJourney(skipEntry(`journey:${label}`, SKIP_REASONS.ROUTE_UNREACHABLE, scope));
   }
   if (!await runWaits(run, waits, baseUrl)) {
-    return { findings: [], skipped: skipEntry(`journey:${label}`, SKIP_REASONS.MEASURE_FAILED, scope) };
+    return skipJourney(skipEntry(`journey:${label}`, SKIP_REASONS.MEASURE_FAILED, scope));
   }
-  let stepsRun = 0;
+  // A thrown read is no match and may contain private URL text. The origin
+  // check before a credential step still reads the URL independently (#2330).
+  if (await journeySucceeded(run, successRe).catch(() => false)) {
+    return skipJourney(skipEntry(`journey:${label}`, SKIP_REASONS.ALREADY_SATISFIED, scope, {
+      message: 'The success pattern already matches the start page. Either it is too broad (use more specific text or a URL), or an earlier viewport or journey already created that state (sign-in, storage).',
+    }));
+  }
   let success = false;
   let stepFailed = false;
-  let skipped = null;
   const shots = [];
 
   {
@@ -1859,7 +2035,7 @@ async function runJourney({ run, journey, viewportName, startUrl, baseUrl, build
       // depends on its caller having run another guard is not a guard (BV-002).
       // Validate both before and after single-pass substitution. The second
       // check never includes substituted values in its diagnostics.
-      const { argv, substituted } = prepareStepArgv(line, credentials, baseUrl);
+      const { argv, substituted } = withStepContext(`journey ${label} step ${index + 1}`, () => prepareStepArgv(line, credentials, baseUrl));
       if (argv.length === 0) continue;
       let result;
       try {
@@ -1872,8 +2048,7 @@ async function runJourney({ run, journey, viewportName, startUrl, baseUrl, build
       if (typeof result?.refused === 'string') {
         // #2330: nothing was typed. Stop here — no screenshot or success read of the foreign page.
         const what = `journey:${label}|${displayName(viewportName)}|step ${index + 1} (${argv[0]}): ${result.refused}`;
-        skipped = skipEntry(what, SKIP_REASONS.MEASURE_FAILED, scope);
-        break;
+        return skipJourney(skipEntry(what, SKIP_REASONS.MEASURE_FAILED, scope));
       }
       const outcome = journeyStepOutcome(result);
       if (outcome === 'tool-failed') {
@@ -1881,8 +2056,7 @@ async function runJourney({ run, journey, viewportName, startUrl, baseUrl, build
         if (!success) {
           const reason = PROCESS_FAILURE_MESSAGES[result.processFailure];
           const what = `journey:${label}|${displayName(viewportName)}|step ${index + 1} (${argv[0]}): ${reason}`;
-          skipped = skipEntry(what, SKIP_REASONS.MEASURE_FAILED, scope);
-          break;
+          return skipJourney(skipEntry(what, SKIP_REASONS.MEASURE_FAILED, scope));
         }
       }
       if (outcome === 'ambiguous') stepFailed = true;
@@ -1891,12 +2065,19 @@ async function runJourney({ run, journey, viewportName, startUrl, baseUrl, build
       await run(['screenshot', shot]);
       shots.push(relative(shot));
       success ||= await journeySucceeded(run, successRe);
+      const item = pending.get(index + 1);
+      if (item && !stepFailed && outcome === 'ok' && await pageOnBaseOrigin(run, baseUrl) === null) {
+        await measureState(item);
+        pending.delete(index + 1);
+        await run(['errors', '--clear']);
+      }
       if (success) break;
     }
   }
 
   return {
-    findings: skipped ? [] : journeyFindings({
+    record: { name, viewport: viewportName, steps: stepsRun, result: success ? 'passed' : 'failed' },
+    findings: journeyFindings({
       name,
       viewport: viewportName,
       stepsRun,
@@ -1906,7 +2087,7 @@ async function runJourney({ run, journey, viewportName, startUrl, baseUrl, build
       build,
       evidence: { screenshots: shots, start: redactSpans(start, personaSecretPatterns(credentials, personas, envMap)) },
     }),
-    skipped,
+    skipped: null,
   };
 }
 

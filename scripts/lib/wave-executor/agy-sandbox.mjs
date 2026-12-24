@@ -10,7 +10,7 @@ import { spawnSync } from '../native-command.mjs';
  * edition's 505-file limit with --repo (measured 506, #2549).
  */
 export const AGY_SANDBOX_PROFILE_TEXT = `; Limit agy writes for SO and LSO (#2549). Reads are not confined.
-; WORKTREE is the writable checkout (RUN_TMP for reviews), RUN_TMP is
+; WORKTREE is the writable checkout (RUN_TMP for report runs), RUN_TMP is
 ; private to this run, and HOME locates agy's runtime state. Only the state
 ; paths a run was measured to write are open (#2551, agy 1.6.1), so a run
 ; cannot plant skills or plugins for a later one. Measure again when agy changes.

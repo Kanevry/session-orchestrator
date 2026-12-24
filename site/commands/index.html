@@ -91,7 +91,7 @@
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.28.0</span></span></a>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.29.0</span></span></a>
     <nav class="nav" aria-label="Main">
       <a href="/guide#how-it-works">How it works</a>
       <a href="/commands" aria-current="page">Commands</a>
@@ -197,7 +197,7 @@
       <dt>When</dt><dd>You use session-orchestrator in a repo for the first time.</dd>
       <dt>You get</dt><dd>A CLAUDE.md (AGENTS.md on Codex and Pi) with a Session Config and the minimum repo structure, committed. You see the created files and the commit hash.</dd>
       <dt>Type it</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:bootstrap [--upgrade &lt;tier&gt;]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:bootstrap</code></dd><dt>Cursor</dt><dd><code>/bootstrap</code></dd><dt>Pi</dt><dd><code>/bootstrap</code></dd></dl></dd>
-      <dt>Touches</dt><dd><span class="touch touch-commits">Commits</span> <span class="asks">asks you first</span> <span class="touch-note">7 to 9 setup questions; <code>/bootstrap --fast --no-interview</code> skips them and uses sensible defaults</span></dd>
+      <dt>Touches</dt><dd><span class="touch touch-commits">Commits</span> <span class="asks">asks you first</span> <span class="touch-note">at most 2 setup questions; <code>/bootstrap --fast --no-interview</code> skips them and uses sensible defaults</span></dd>
       <dt>Needs</dt><dd>A git repository.</dd>
       <dt>Then</dt><dd>Run <code>/session-orchestrator:session feature</code> for your first session.</dd>
       </dl>
@@ -771,7 +771,7 @@ expires-at: 2027-01-12</code></pre></li>
     </details>
     <details class="bg-detail">
       <summary>10 hook events</summary>
-      <p>Moments in Claude Code where the guards and the session records run. Codex uses six of them; Pi maps five through a bridge. The destructive-command guard has 18 rules. When its hook is active, 14 rules block a command and 4 issue a warning.</p>
+      <p>Moments in Claude Code where the guards and the session records run. Codex uses seven of them; Pi maps five through a bridge. The destructive-command guard has 21 rules. When its hook is active, 16 rules block a command and 5 issue a warning.</p>
       <ul class="chips"><li><code>SessionStart</code></li><li><code>SessionEnd</code></li><li><code>PreToolUse</code></li><li><code>PostToolUse</code></li><li><code>Stop</code></li><li><code>SubagentStop</code></li><li><code>PostToolUseFailure</code></li><li><code>PostToolBatch</code></li><li><code>SubagentStart</code></li><li><code>CwdChanged</code></li></ul>
     </details>
     <details class="bg-detail">

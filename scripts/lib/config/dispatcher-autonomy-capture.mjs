@@ -2,11 +2,10 @@
  * dispatcher-autonomy-capture.mjs — One-time per-repo capture of the
  * `dispatcher-autonomy:` preference (Epic #673 / issue #681).
  *
- * The committed `dispatcher-autonomy:` block is asked EXACTLY ONCE per repo at
- * two triggers:
- *   (a) bootstrap   — new project, block always absent → always asks.
- *   (b) migration   — first session-start after this feature ships, when the
- *                     committed block is still absent.
+ * The committed `dispatcher-autonomy:` block is written once per repo:
+ *   (a) bootstrap   — writes `autonomy: off` without asking (#2230).
+ *   (b) migration   — first session-start on a repo whose committed block is
+ *                     still absent; asks EXACTLY ONCE.
  *
  * The guard is the RAW PRESENCE of the committed block, not the RESOLVED value:
  * `_parseDispatcherAutonomy()` returns `autonomy: 'off'` for BOTH "block absent"
@@ -32,7 +31,7 @@
  * the presence guard, the block renderer, and the idempotent writer.
  *
  * Consumers:
- *   - `skills/bootstrap/SKILL.md`      (Phase 3.5.1 — new-project capture)
+ *   - `skills/bootstrap/SKILL.md`      (Phase 3.5.1 — writes `off`, no question)
  *   - `skills/session-start/SKILL.md`  (Phase 1.1  — migration capture)
  */
 
@@ -49,8 +48,8 @@ const DEFAULT_CONFIDENCE_FLOOR = 0.5;
  * The display-only tail of an option LABEL, stripped before the enum match.
  *
  * The label and the stored value were the SAME string, which made the label
- * unchangeable: both consumers (`skills/session-start/SKILL.md` Phase 1.1 and
- * `skills/bootstrap/SKILL.md` Phase 3.5.1) hand the SELECTED LABEL straight to
+ * unchangeable: `skills/session-start/SKILL.md` Phase 1.1 (and, until #2230,
+ * `skills/bootstrap/SKILL.md` Phase 3.5.1) hands the SELECTED LABEL straight to
  * writeDispatcherAutonomyBlock(), and coerceAutonomy() falls back to 'off' on
  * any value outside the enum. Putting AUQ-003's `(Recommended)` marker into the
  * label would therefore have written `autonomy: off` for an operator who picked
@@ -259,14 +258,15 @@ export function writeDispatcherAutonomyBlock({ claudeMdPath, autonomy, confidenc
     return { written: false, error: 'writeDispatcherAutonomyBlock requires a claudeMdPath' };
   }
 
-  let content, target;
+  let raw, target;
   try {
     target = configEditTarget(claudeMdPath);
-    content = readFileSync(target.path, 'utf8');
+    raw = readFileSync(target.path);
   } catch (err) {
     return { written: false, error: `read failed: ${err && err.message ? err.message : String(err)}` };
   }
 
+  const content = raw.toString('utf8');
   // Defensive double-write guard: re-check absence against the freshly-read
   // content before writing.
   if (isDispatcherAutonomyBlockPresent(content)) {
@@ -276,7 +276,8 @@ export function writeDispatcherAutonomyBlock({ claudeMdPath, autonomy, confidenc
   const block = renderDispatcherAutonomyBlock({ autonomy, confidenceFloor });
   // Ensure exactly one separating newline between existing content and the block.
   const separator = content.endsWith('\n') ? '' : '\n';
-  const next = `${content}${separator}${block}`;
+  // Appended to the bytes as read: the file may not be UTF-8 (#2570).
+  const next = Buffer.concat([raw, Buffer.from(`${separator}${block}`)]);
 
   try {
     target.write(next);

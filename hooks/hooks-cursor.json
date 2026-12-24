@@ -35,7 +35,8 @@
           {
             "type": "command",
             "command": "sh \"$CURSOR_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CURSOR_PLUGIN_ROOT/hooks/pre-bash-destructive-guard.mjs\"",
-            "timeout": 5
+            "timeout": 10,
+            "failClosed": true
           },
           {
             "type": "command",
@@ -70,7 +71,8 @@
           {
             "type": "command",
             "command": "sh \"$CURSOR_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CURSOR_PLUGIN_ROOT/hooks/enforce-commands.mjs\"",
-            "timeout": 5
+            "timeout": 10,
+            "failClosed": true
           }
         ]
       }
@@ -82,7 +84,8 @@
           {
             "type": "command",
             "command": "sh \"$CURSOR_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CURSOR_PLUGIN_ROOT/hooks/enforce-scope.mjs\"",
-            "timeout": 5
+            "timeout": 10,
+            "failClosed": true
           },
           {
             "type": "command",

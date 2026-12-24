@@ -18,14 +18,17 @@
 #   - Automatic lookup skips the working and project directories themselves
 #     and any node_modules segment. It skips descendants of the project unless
 #     the project is a filesystem root, the user's home or an ancestor of home.
-#     SO_NODE_BIN remains an explicit absolute override. An unexpanded `~` or
-#     `~/…` PATH entry is rewritten to HOME first and then checked like any
-#     other entry.
+#     An unexpanded `~` or `~/…` PATH entry is rewritten to HOME first and then
+#     checked like any other entry.
 #     CEILING (BV-004): with the project at HOME and the hook's cwd in a repo
 #     below it, that repo's own bin/ on PATH is trusted, as before #2237. A
 #     project at HOME does not shape PATH itself (settings come from the user,
 #     direnv acts when the harness starts in the repo, which then is the
 #     project). Revisit if a harness ever starts in HOME and enters repos.
+#   - SO_NODE_BIN passes the same check and must name a runtime (#2525): node,
+#     nodejs, node<digits…> or bun, each also with .exe. Project settings can set
+#     it, and any program that ends with 0 would answer for a guard. A value that
+#     does not qualify is skipped; only the missing-node diagnostics mention it.
 #   - Found:   exec's node — stdin/stdout/stderr and exit code pass through
 #              unchanged (PreToolUse exit-2 blocking still works).
 #   - Found with --fail-closed: runs node as a child instead (#2430). Exit 0
@@ -46,7 +49,9 @@
 #              value moves to SO_INHERITED_BUN_OPTIONS (empty when unset; kept when
 #              one launcher starts another, as cursor-hook-bridge.mjs does), which
 #              projectCommandEnv (scripts/lib/process-group.mjs) gives back to
-#              the project's own commands.
+#              the project's own commands. NODE_OPTIONS is removed for every
+#              runtime and moves to SO_INHERITED_NODE_OPTIONS the same way: it can
+#              load a file into the hook (#2525).
 #   - Missing otherwise: prints ONE warning per rate-limit window (marker file in
 #              ${TMPDIR:-/tmp}, 6h TTL) and exits 0 so hooks degrade gracefully
 #              instead of spamming a shell error on every tool call.
@@ -93,7 +98,13 @@ run_hook() {
   if [ "$inherited_bun_options" != "$BUN_OPTIONS" ] || [ -z "${SO_INHERITED_BUN_OPTIONS+set}" ]; then
     SO_INHERITED_BUN_OPTIONS=$inherited_bun_options
   fi
-  export SO_INHERITED_BUN_OPTIONS BUN_OPTIONS
+  # Only a value that is really there replaces the one set aside: a launcher
+  # started by a launcher sees no NODE_OPTIONS.
+  if [ -n "${NODE_OPTIONS-}" ] || [ -z "${SO_INHERITED_NODE_OPTIONS+set}" ]; then
+    SO_INHERITED_NODE_OPTIONS=${NODE_OPTIONS-}
+  fi
+  unset NODE_OPTIONS
+  export SO_INHERITED_BUN_OPTIONS BUN_OPTIONS SO_INHERITED_NODE_OPTIONS
   if [ "$map_status" != true ]; then
     exec "$@"
   fi
@@ -108,22 +119,7 @@ run_hook() {
   exit 2
 }
 
-# 1. Explicit operator override wins — only as an absolute path. A relative
-#    value would resolve against the hook's cwd, the repo being worked on; it is
-#    ignored like an unset one. A drive-letter form (`C:/…`) counts only on
-#    Windows (`OS=Windows_NT`, inherited by Git Bash): on macOS and Linux it is
-#    a relative path. A backslash form is never taken, because a value without
-#    `/` would make `exec` search PATH.
-so_node_bin_abs=false
-case "${SO_NODE_BIN:-}" in
-  /*) so_node_bin_abs=true ;;
-  [A-Za-z]:/*) [ "${OS:-}" = Windows_NT ] && so_node_bin_abs=true ;;
-esac
-if [ "$so_node_bin_abs" = true ] && [ -x "${SO_NODE_BIN:-}" ]; then
-  run_hook "${SO_NODE_BIN:-}" "$@"
-fi
-
-# 2. Check candidates before exec, including automatic fallback locations.
+# 1. Check every candidate before exec, including automatic fallback locations.
 # Comparing ancestor directories by identity handles trailing separators,
 # filesystem case rules and short names without mistaking a sibling with a
 # common prefix for a descendant. Check the spelling and the physical directory
@@ -242,6 +238,31 @@ lookup_program() {
   return 1
 }
 
+# 2. The operator override wins over the lookup, if it is an absolute path to a
+#    runtime outside the project. A relative value would resolve against the
+#    hook's cwd, the repo being worked on. A drive-letter form (`C:/…`) counts
+#    only on Windows (`OS=Windows_NT`, inherited by Git Bash): on macOS and Linux
+#    it is a relative path. A backslash form is never taken, because a value
+#    without `/` would make `exec` search PATH.
+#    The names are a closed list and not a prefix: system tools such as bunzip2
+#    share the prefix and can end with 0 without reading the hook.
+# CEILING (BV-004): the name is not proof of a runtime, and a runtime under
+# another name (bun-profile) is skipped. Revisit if one is needed.
+so_node_bin_ok=false
+so_node_name=${SO_NODE_BIN-}
+so_node_name=${so_node_name##*/}
+case "${so_node_name%.exe}" in
+  node | nodejs | node[0-9]* | bun)
+    case "${SO_NODE_BIN-}" in
+      /*) so_node_bin_ok=true ;;
+      [A-Za-z]:/*) [ "${OS:-}" = Windows_NT ] && so_node_bin_ok=true ;;
+    esac
+    ;;
+esac
+if [ "$so_node_bin_ok" = true ] && trusted_program "${SO_NODE_BIN-}"; then
+  run_hook "${SO_NODE_BIN-}" "$@"
+fi
+
 if lookup_program "${PATH-}" node; then
   run_hook "$program" "$@"
 fi
@@ -276,6 +297,9 @@ if command -v node >/dev/null 2>&1; then
   diagnostic="Node candidates on the hook PATH were rejected by the path rules (relative, working directory, project or node_modules)."
 else
   diagnostic="'node' not found on the hook PATH."
+fi
+if [ -n "${SO_NODE_BIN-}" ]; then
+  diagnostic="$diagnostic SO_NODE_BIN is set but was skipped: it must be the absolute path of an executable named node, nodejs, node<version> or bun, outside the project and node_modules."
 fi
 
 if [ "$fail_closed" = true ]; then

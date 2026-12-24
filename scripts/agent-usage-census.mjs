@@ -10,7 +10,7 @@
  * Exit:  0 measured · 1 bad argument · 2 root unreadable / measurement failed
  */
 
-import os from 'node:os';
+import { resolveClaudeConfigDir } from './lib/claude-config-dir.mjs';
 import path from 'node:path';
 import fs from 'node:fs';
 
@@ -21,7 +21,7 @@ import { isMainModule } from './lib/is-main-module.mjs';
 const USAGE = 'Usage: agent-usage-census.mjs [--days N] [--root DIR] [--json] [--top N] [--help]';
 
 export function parseArgs(argv) {
-  const out = { days: DEFAULT_DAYS, root: path.join(os.homedir(), '.claude', 'projects'), json: false, top: 25, help: false };
+  const out = { days: DEFAULT_DAYS, root: path.join(resolveClaudeConfigDir().dir, 'projects'), json: false, top: 25, help: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') out.json = true;
@@ -56,7 +56,7 @@ async function main() {
     console.log('  search / read / install / check / other (Bash commands after `cd … &&`).');
     console.log('');
     console.log(`  --days N   window in days (default ${DEFAULT_DAYS})`);
-    console.log('  --root D   transcript root (default ~/.claude/projects)');
+    console.log('  --root D   transcript root (projects under absolute CLAUDE_CONFIG_DIR or ~/.claude)');
     console.log('  --json     machine-readable envelope on stdout');
     console.log('  --top N    rows in the table (default 25)');
     console.log('');

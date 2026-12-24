@@ -608,8 +608,8 @@ export function readLockDetailed(opts = {}) {
 /**
  * Atomically acquire the session lock.
  *
- * Consults the P1.1 exclusivity-matrix when `activeSessions` is provided.
- * When omitted, falls back to the legacy local-lock-only logic (backward compat).
+ * Local-lock only. Exclusivity between sessions is decided by
+ * `scripts/session-mode-gate.mjs` (#2337, #2341), not here.
  *
  * @param {object} args
  * @param {string} args.sessionId
@@ -628,11 +628,6 @@ export function readLockDetailed(opts = {}) {
  *   lets callers opt into silent unknown-mode handling without duplicating the
  *   mode-mapping logic. PURELY ADDITIVE — default (warn) behaviour is unchanged,
  *   and the raw `mode` is still persisted on the lock body either way.
- * @param {Array<{mode:string,pid:number,host:string,sessionId:string}>} [args.activeSessions]
- *   Optional pre-computed array from discoverActiveSessions(repoRoot). When omitted,
- *   matrix consultation is skipped (legacy behavior). Callers (worktree-pipeline.mjs,
- *   hooks/on-session-start.mjs) call discoverActiveSessions() themselves and pass the
- *   result — this keeps acquire() synchronous.
  *
  * Returns one of:
  *   { ok: true, lock, exclusivityClass?, ownerProof }
@@ -678,16 +673,9 @@ export function readLockDetailed(opts = {}) {
  *   { ok: false, reason: 'busy' }
  *       — session.lock.write or its .acquire guard stayed held for the bounded
  *         retry budget; no primary owner/liveness conclusion can be drawn
- *   { ok: false, reason: 'active-incompatible-exclusive', allActiveSessions, blockingSession, exclusivityClass }
- *       — caller blocked by an active exclusive-class session (P1.2 #570)
- *   { ok: false, reason: 'active-compatible-parallel', allActiveSessions, exclusivityClass }
- *       — caller could create a parallel session; preamble offers Worktree-Auto-Promotion (P1.2 #570)
- *   { ok: false, reason: 'active-readonly-bypass', allActiveSessions, exclusivityClass: 'always-ok' }
- *       — caller is read-only-class; preamble passes through without AUQ (P1.2 #570).
- *       Callers for 'always-ok' modes SHOULD interpret this as "proceed without AUQ, no lock needed".
  *
- * The `exclusivityClass` field is optional (undefined when activeSessions is not passed)
- * and is added to ALL return shapes so callers can always observe the caller's class.
+ * `exclusivityClass` is the caller's own class, on every shape that got as far
+ * as classification.
  *
  * The caller (session-start) decides whether to invoke forceAcquire() after
  * obtaining user consent.
@@ -698,7 +686,7 @@ export function acquire(opts = {}) {
 }
 
 /** Caller holds the primary mutation mutex; also used by reclaim's fallback. */
-function acquireGuarded({ sessionId, mode, ttlHours = DEFAULT_TTL_HOURS, repoRoot, activeSessions, semanticSessionId, quiet = false } = {}) {
+function acquireGuarded({ sessionId, mode, ttlHours = DEFAULT_TTL_HOURS, repoRoot, semanticSessionId, quiet = false } = {}) {
   // -------------------------------------------------------------------------
   // Ownerless-lock guard. Measured 2026-09-11 in a tmp repoRoot:
   //   acquire({sessionId: undefined}) -> {ok:true}, lockfile written with NO
@@ -750,64 +738,7 @@ function acquireGuarded({ sessionId, mode, ttlHours = DEFAULT_TTL_HOURS, repoRoo
   }
 
   // -------------------------------------------------------------------------
-  // P1.2 exclusivity-matrix consultation — only when activeSessions is provided.
-  // Run BEFORE local-lock check so parallel-session conflicts surface first.
-  // -------------------------------------------------------------------------
-  if (Array.isArray(activeSessions) && activeSessions.length > 0) {
-    let hasCompatibleParallel = false;
-
-    for (const entry of activeSessions) {
-      // Safe classify for each active session's mode.
-      let entryClass;
-      try {
-        entryClass = classifyMode(entry.mode);
-      } catch {
-        // Unknown active session mode — treat as parallel-ok (most permissive default).
-        entryClass = 'parallel-ok';
-      }
-
-      if (entryClass === 'exclusive' && callerClass !== 'always-ok') {
-        // An exclusive active session blocks all non-always-ok callers.
-        return {
-          ok: false,
-          reason: 'active-incompatible-exclusive',
-          exclusivityClass: callerClass,
-          allActiveSessions: activeSessions,
-          blockingSession: entry,
-        };
-      }
-
-      if (entryClass === 'parallel-ok' && callerClass === 'parallel-ok') {
-        hasCompatibleParallel = true;
-      }
-    }
-
-    // After loop: handle always-ok bypass (read-only caller).
-    if (callerClass === 'always-ok') {
-      return {
-        ok: false,
-        reason: 'active-readonly-bypass',
-        exclusivityClass: 'always-ok',
-        allActiveSessions: activeSessions,
-      };
-    }
-
-    // Parallel-compatible situation: preamble should offer Worktree-Auto-Promotion.
-    if (hasCompatibleParallel) {
-      return {
-        ok: false,
-        reason: 'active-compatible-parallel',
-        exclusivityClass: callerClass,
-        allActiveSessions: activeSessions,
-      };
-    }
-
-    // All active sessions are 'always-ok' and caller is non-always-ok, or
-    // no blocking condition was found — fall through to local-lock check.
-  }
-
-  // -------------------------------------------------------------------------
-  // Local lock check — unchanged logic from original acquire().
+  // Local lock check.
   // -------------------------------------------------------------------------
   try {
     // Classify an existing lock into the correct failure result. Shared by the

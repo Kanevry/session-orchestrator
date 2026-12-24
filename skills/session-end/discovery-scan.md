@@ -34,6 +34,5 @@ Use the native delegation tools actually exposed by the current runtime, followi
 
 > **Parsing discovery output:** Search for the first ` ```json ` block in the discovery output. The JSON contains: (1) a **findings** array — objects with `probe`, `category`, `severity`, `confidence`, `file`, `line`, `description`, `recommendation` fields; (2) a **stats** object — with `probes_run`, `findings_raw`, `findings_verified`, `false_positives`, `user_dismissed`, `issues_created`, `by_category`. If JSON parsing fails, log a warning and skip Phase 1.5 — do NOT fail the session close. Store stats as `discovery_stats` in session metrics (Phase 1.7).
 - Incorporate findings into issue management:
-  - Findings with severity `critical` or `high` → create issues immediately (Phase 5)
-  - Findings with severity `medium` or `low` → list in the Final Report under "Discovery Findings (deferred)"
-- Report: "Discovery scan: [N] findings ([X] critical/high → issues, [Y] medium/low → deferred)"
+  - Every finding is a rest for Phase 1.85 (`plan-verification.md`), which decides whether it is fixed, filed or listed. File nothing here.
+- Report: "Discovery scan: [N] findings ([X] critical/high, [Y] medium/low) → Phase 1.85"

@@ -19,7 +19,8 @@
  *
  * The guards end through `emitAllow`/`emitDeny`, which call `process.exit`, so
  * each runs as its own child process (`spawnSync(process.execPath, …)`) with
- * the synthesized payload on stdin. The first deny envelope is forwarded with
+ * a Write on stdin. Only config-protection receives `content`. The other
+ * guards check the path. The first deny envelope is forwarded with
  * ` [apply_patch: <path>]` appended to its reason.
  *
  * ## Two routes (measured codex-cli 0.160.1, macOS, `codex exec`, 2026-11-02, #1914)
@@ -115,10 +116,10 @@ const HOOKS_DIR = path.dirname(fileURLToPath(import.meta.url));
 // Each registered child applies shouldRunHook to its file stem before stdin.
 // Config protection has its own reader and needs the entire file for its comparison.
 const EDIT_GUARD_STDIN_LIMITS = new Map([
-  ['enforce-scope.mjs', HOOK_STDIN_MAX_BYTES],
-  ['config-protection.mjs', null],
-  ['pre-edit-sessions-ledger-guard.mjs', HOOK_STDIN_MAX_BYTES],
-  ['pre-tool-state-md-path-guard.mjs', HOOK_STDIN_MAX_BYTES],
+  ['enforce-scope.mjs', { limit: HOOK_STDIN_MAX_BYTES, needsContent: false }],
+  ['config-protection.mjs', { limit: null, needsContent: true }],
+  ['pre-edit-sessions-ledger-guard.mjs', { limit: HOOK_STDIN_MAX_BYTES, needsContent: false }],
+  ['pre-tool-state-md-path-guard.mjs', { limit: HOOK_STDIN_MAX_BYTES, needsContent: false }],
 ]);
 export const EDIT_GUARDS = Object.freeze([...EDIT_GUARD_STDIN_LIMITS.keys()]);
 
@@ -364,10 +365,9 @@ function readTarget(cwd, rel) {
  * punctuation folded), while config-protection skips an Edit whose
  * `old_string` is not a verbatim substring of the file, so per-hunk Edits let a
  * loosening through. The adapter instead computes the file Codex would write
- * (`applyHunksToText`, same match passes) and hands each enabled guard that
- * content: a Write is compared against the full current file, so lenient
- * matching cannot hide a change. One shape for all four guards is the simpler
- * choice; the path-only guards read just `file_path`. A hunk whose context
+ * (`applyHunksToText`, same match passes). Config protection compares it
+ * against the full current file. `runGuard` omits the content for guards
+ * that only check the path. A hunk whose context
  * matches nowhere, or an Update/Move of an unreadable file, denies the patch.
  *
  * Codex applies a relative patch path against the session cwd, while the
@@ -398,7 +398,7 @@ export function toToolCalls(file, cwd, applyHunksToText) {
  * deny test; `deadline` is an absolute `performance.now()` value (#2458).
  *
  * @param {string} guard
- * @param {object} payload
+ * @param {{ tool_input?: Record<string, unknown>, [key: string]: unknown }} payload
  * @param {string} cwd
  * @param {number} deadline
  * @returns {{ verdict: 'allow', warning?: string } | { verdict: 'deny', envelope?: object, reason: string }}
@@ -406,11 +406,14 @@ export function toToolCalls(file, cwd, applyHunksToText) {
 export function runGuard(guard, payload, cwd, deadline) {
   const budget = `time budget of ${BUDGET_MS} ms since hook start exhausted`;
   if (performance.now() >= deadline) return { verdict: 'deny', reason: `${budget} before ${guard}${SPLIT_HINT}` };
-  const limit = EDIT_GUARD_STDIN_LIMITS.get(guard);
+  const policy = EDIT_GUARD_STDIN_LIMITS.get(guard);
   // A disabled child exits without reading. Check that deliberate skip here,
   // where it is still possible to distinguish it from a broken stdin pipe.
-  if (limit !== undefined && !shouldRunHook(path.basename(guard, '.mjs'), true, cwd)) return { verdict: 'allow' };
-  const input = JSON.stringify(payload);
+  if (policy && !shouldRunHook(path.basename(guard, '.mjs'), true, cwd)) return { verdict: 'allow' };
+  const input = JSON.stringify(policy?.needsContent === false && payload.tool_input
+    ? { ...payload, tool_input: { ...payload.tool_input, content: undefined } }
+    : payload);
+  const limit = policy?.limit;
   if (typeof limit === 'number' && Buffer.byteLength(input, 'utf8') > limit) {
     return { verdict: 'deny', reason: `${guard} cannot read payload: stdin limit of ${limit} bytes exceeded` };
   }

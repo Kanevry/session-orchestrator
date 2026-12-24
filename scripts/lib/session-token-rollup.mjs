@@ -120,17 +120,21 @@
  * @module session-token-rollup
  */
 
-import { readFileSync, statSync } from 'node:fs';
+import { accessSync, constants, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { readJsonlFile } from './io.mjs';
 import { costUsd } from './telemetry/pricing.mjs';
 import { resolveLedgerPath } from './ledger-path.mjs';
+import { extractTranscriptUsage, MAX_TRANSCRIPT_BYTES } from '../../hooks/subagent-telemetry.mjs';
 
 // ---------------------------------------------------------------------------
 // Default subagents.jsonl path (relative to cwd, mirroring the rest of the
 // metrics layer which uses process.cwd() + relative paths).
 // ---------------------------------------------------------------------------
 const DEFAULT_SUBAGENTS_PATH = '.orchestrator/metrics/subagents.jsonl';
+
+/** Agents this plugin dispatches for its own bookkeeping, not for the user's task (#2436). */
+const OVERHEAD_AGENT_TYPES = new Set(['eval-judge', 'skill-applied-judge', 'dialectic-deriver']);
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -250,34 +254,36 @@ function recordCostUsd(record) {
  * @property {number|null}  total_token_cache_read     - Sum of token_cache_read over the same one record per agent.
  * @property {number|null}  total_token_cache_creation - Sum of token_cache_creation over the same one record per agent.
  * @property {number|null}  total_cost_usd     - Σ cost over the agents counted in cost_records_priced; null when cost_records_priced < cost_records_total (#1475 — any unpriced candidate: unknown model, no model, no tokens, a started agent without a transcript, or a v1 agent, #1487 Pkt 1), null when there is nothing to price (cost_records_total 0), and null when no record with a non-zero bucket was priced (all-zero records alone never yield a fabricated $0). Never 0 for unknown — see telemetry/pricing.mjs.
+ * @property {number|null}  overhead_cost_usd  - The share of total_cost_usd spent by the plugin's own agents (OVERHEAD_AGENT_TYPES, #2436). Already INSIDE total_cost_usd, never to be added to it. 0 = every priced agent has a known type and none is the plugin's own; null when total_cost_usd is null or an agent with a cost has no type.
  * @property {number}       cost_records_priced - How many agents of cost_records_total carry a known cost on their last found v2 record: priced by the table (per model part when the record carries models_usage, #1470), or all four token buckets 0 (priced at $0 whatever the model, #1474).
  * @property {number}       cost_records_total  - How many agents were candidates for pricing, each counted once however often it stopped: every agent with a v2 record whose own transcript was found — priced on its LAST such record, so one whose last read yielded no tokens (transcript oversized, without usage turns, or unreadable, #1474) is unpriced — plus every started agent whose stops found no transcript of its own (`start_record_found: true`, `subagent_transcript_found: false`), plus every agent with a schema_version 1 own-transcript record (#1487 Pkt 1) — each of these two only when the agent has no v2 own-transcript record in the session. All three latter kinds have an unknown cost. Phantom stops (no start record, #939) are never candidates. priced < total nulls total_cost_usd.
  * @property {number}       legacy_v1_records  - Token-bearing records EXCLUDED from every token total above because their schema_version < 2 (their token_input is a different quantity). Their agents are unpriced cost candidates (cost_records_total, #1487 Pkt 1).
  * @property {2}            _token_schema      - The token contract these totals were computed under.
  */
 
+const time = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(value)
+  ? Date.parse(value) : NaN;
+const ambiguous = () => { throw new Error('ambiguous token window for a reused session ID'); };
+
 // A native session ID can survive /close. A second close with the same ID
 // establishes distinct windows. A replay of this exact close does not.
 // Use the raw history here: even a superseded row can supply a boundary.
-function recordsForClose(records, parentSessionId, close) {
-  const all = { matched: records };
-  if (!close || records.length === 0) return all;
+// Null: this is the only close, so nothing needs a boundary.
+function closeWindow(parentSessionId, close) {
+  if (!close) return null;
   const { file, sessionId, startedAt, completedAt } = close;
   const stat = statSync(file, { throwIfNoEntry: false });
-  if (!stat) return all;
+  if (!stat) return null;
   if (!stat.isFile()) throw new Error('sessions ledger is not a regular file');
 
   const other = readJsonlFile(file, { skipInvalid: true }).filter(row =>
     (row?.raw_session_id || row?.session_id) === parentSessionId &&
     !(row.session_id === sessionId && row.started_at === startedAt &&
       (row.completed_at ?? row.ended_at) === completedAt));
-  if (!other.length) return all;
+  if (!other.length) return null;
 
-  const time = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(value)
-    ? Date.parse(value) : NaN;
   const start = time(startedAt);
   const end = time(completedAt);
-  const ambiguous = () => { throw new Error('ambiguous token window for a reused session ID'); };
   if (!(start < end)) ambiguous();
   let after = -Infinity;
   for (const row of other) {
@@ -287,6 +293,13 @@ function recordsForClose(records, parentSessionId, close) {
     if (through <= start) after = Math.max(after, through);
     else if (!(from >= end && through > end)) ambiguous();
   }
+  return { start, end, after };
+}
+
+function recordsForClose(records, parentSessionId, close) {
+  const window = records.length === 0 ? null : closeWindow(parentSessionId, close);
+  if (!window) return { matched: records };
+  const { start, end, after } = window;
 
   // At a shared boundary the earlier close owns a stop, the next owns a
   // start. Order lifecycle evidence by time, even when hooks wrote it late.
@@ -328,6 +341,130 @@ function recordsForClose(records, parentSessionId, close) {
 }
 
 /**
+ * Why one main-session request has no known price, or null. The hook counts these
+ * at a default rate or as 0, which would make this figure too low without a word.
+ */
+function unpricedRequest(usage) {
+  const counts = ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens'];
+  const readable = (n) => n === undefined || n === null || (Number.isSafeInteger(n) && n >= 0);
+  if (!counts.every((key) => readable(usage[key]))) {
+    return 'a request with an unreadable token count';
+  }
+  if (usage.speed === 'fast') return 'a request in fast mode, which this price table does not cover';
+  if (usage.cache_creation_input_tokens > 0 && !usage.cache_creation) {
+    return 'a request without a clear model or cache split';
+  }
+  const steps = Array.isArray(usage.iterations) ? usage.iterations : [];
+  return steps.some((step) => step?.type === 'compaction') ? 'a request with server-side compaction' : null;
+}
+
+/**
+ * Price the main session (coordinator) from its own transcript (#2436), with the
+ * hook's request dedup, tiers and 1-hour cache share. Subagent turns are left out:
+ * `total_cost_usd` already holds them. With several closes under one native ID
+ * only requests inside this close count, by the same window as the subagents.
+ *
+ * Never a partial sum: anything that could hide a request gives null and a reason.
+ *
+ * Ceiling: the record is written during /close, so the turns after it (commit,
+ * push, final report) are in no record. Revisit if a writer runs after the report.
+ *
+ * @param {{ transcriptPath: string|null, parentSessionId: string,
+ *   close?: {file:string,sessionId:string,startedAt:string,completedAt:string} }} opts
+ * @returns {{ cost: number, reason: null } | { cost: null, reason: string }}
+ */
+export function coordinatorCost({ transcriptPath, parentSessionId, close }) {
+  const unknown = (reason) => ({ cost: null, reason });
+  if (!transcriptPath) return unknown('transcript not found');
+  try {
+    const stat = statSync(transcriptPath);
+    if (!stat.isFile()) return unknown('transcript not readable');
+    if (stat.size > MAX_TRANSCRIPT_BYTES) return unknown('transcript too large');
+    accessSync(transcriptPath, constants.R_OK);
+  } catch {
+    return unknown('transcript not readable');
+  }
+  let window;
+  try {
+    window = closeWindow(parentSessionId, close);
+  } catch {
+    return unknown('session boundaries unclear');
+  }
+
+  let invalidLine = false;
+  let unclear = false;
+  /** Request id -> inside this close? One on both sides belongs to neither. */
+  const sides = new Map();
+  /** Request id -> why it has no price; the last snapshot decides, as in the count. */
+  const problems = new Map();
+  const usage = extractTranscriptUsage(transcriptPath, {
+    onInvalidLine: () => { invalidLine = true; },
+    accept: (row) => {
+      if (row.isSidechain === true) return false;
+      const id = row.requestId || row.message.id;
+      if (window) {
+        const at = time(row.timestamp);
+        if (!Number.isFinite(at)) unclear = true;
+        const inside = at >= window.start && at !== window.after && at <= window.end;
+        if (id) {
+          if (sides.has(id) && sides.get(id) !== inside) unclear = true;
+          sides.set(id, inside);
+        }
+        if (!inside) return false;
+      }
+      problems.set(id || row, unpricedRequest(row.message.usage));
+      return true;
+    },
+  });
+  if (invalidLine) return unknown('transcript has an unreadable line');
+  if (unclear) return unknown('session boundaries unclear');
+  if (usage.tokenInputUncached === null) return unknown('no usage in this session');
+  const problem = [...problems.values()].find((reason) => reason !== null);
+  if (problem) return unknown(problem);
+  const cost = recordCostUsd({
+    model: usage.model,
+    models_usage: usage.modelsUsage,
+    token_input_uncached: usage.tokenInputUncached,
+    token_cache_read: usage.tokenCacheRead,
+    token_cache_creation: usage.tokenCacheCreation,
+    token_cache_creation_1h: usage.tokenCacheCreation1h,
+    token_output: usage.tokenOutput,
+  });
+  if (cost === null) {
+    const models = usage.model ?? [...new Set(usage.modelsUsage?.map((part) => part.model))].join(', ');
+    return unknown(models ? `no complete price for ${models}` : 'a request without a clear model or cache split');
+  }
+  return cost > 0 ? { cost, reason: null } : unknown('no usage in this session');
+}
+
+/**
+ * The cost line of the closing report, built from a session record (#2436). The
+ * total exists only when both parts are known; plugin overhead is part of the
+ * subagents and never added. The line names its cut-off: the report comes after
+ * the record, and an opt-in eval-judge runs in between.
+ * @param {object} record
+ * @returns {string}
+ */
+export function describeSessionCost(record) {
+  const main = record.coordinator_cost_usd;
+  const agents = record.total_cost_usd;
+  const overhead = record.overhead_cost_usd;
+  const usd = (value, why) => {
+    if (!Number.isFinite(value)) return `not measured (${why})`;
+    return value > 0 && value < 0.01 ? 'under $0.01' : `$${value.toFixed(2)}`;
+  };
+  const { cost_records_priced: priced, cost_records_total: total } = record;
+  // No counters: the rollup found no records of this session or could not tell them apart.
+  const noAgents = total === 0 ? 'no subagent usage recorded' : 'no subagent total for this session';
+  return [
+    `main session ${usd(main, record.coordinator_cost_reason ?? 'no transcript of this session')}`,
+    `subagents ${usd(agents, priced < total ? `price known for ${priced} of ${total}` : noAgents)}`,
+    `total ${usd(Number.isFinite(main) && Number.isFinite(agents) ? main + agents : null, 'a part is missing')}`,
+    `plugin overhead ${usd(overhead, 'unknown share')}, included in subagents`,
+  ].join(' · ') + ' (API list prices, not a bill; as of the session record, later turns and agents are not included)';
+}
+
+/**
  * Aggregate token usage from subagents.jsonl for a single session.
  *
  * @param {object} opts
@@ -356,6 +493,7 @@ export function rollupSessionTokens({
     total_token_cache_read: null,
     total_token_cache_creation: null,
     total_cost_usd: null,
+    overhead_cost_usd: null,
     cost_records_priced: 0,
     cost_records_total: 0,
     legacy_v1_records: 0,
@@ -417,6 +555,8 @@ export function rollupSessionTokens({
   let sumCacheRead = null;
   let sumCacheCreation = null;
   let sumCost = null;
+  let sumOverhead = 0;
+  let untypedCost = false;
   let costPriced = 0;
   let costTotal = 0;
   let legacyV1 = 0;
@@ -535,12 +675,19 @@ export function rollupSessionTokens({
       // An all-zero record adds nothing, so it must not be what turns
       // `sumCost` from null into a number: next to a token-less record it
       // would persist a fabricated $0 for a session whose real cost is unknown.
-      if (!allZero) sumCost = (sumCost ?? 0) + cost;
+      if (!allZero) {
+        sumCost = (sumCost ?? 0) + cost;
+        // The hook copies the start record's type onto the stop (#1617).
+        const type = String(last.agent_type ?? '').replace(/^session-orchestrator:/, '');
+        if (!type) untypedCost = true;
+        else if (OVERHEAD_AGENT_TYPES.has(type)) sumOverhead += cost;
+      }
     }
   }
   for (const id of maybeUnpriced) if (!agents.has(id)) costTotal += 1;
   costTotal += unkeyedUnpriced;
 
+  const totalCost = costPriced < costTotal ? null : sumCost;
   return {
     match_status: 'matched',
     ledger_records: ledgerRecords,
@@ -555,7 +702,8 @@ export function rollupSessionTokens({
     total_token_cache_read: sumCacheRead,
     total_token_cache_creation: sumCacheCreation,
     // #1475 — a cost that leaves out any candidate record is not persisted.
-    total_cost_usd: costPriced < costTotal ? null : sumCost,
+    total_cost_usd: totalCost,
+    overhead_cost_usd: totalCost === null || untypedCost ? null : sumOverhead,
     cost_records_priced: costPriced,
     cost_records_total: costTotal,
     legacy_v1_records: legacyV1,

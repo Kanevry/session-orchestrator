@@ -10,7 +10,8 @@
  * Spec: docs/prd/2026-09-12-ux-grill.md § 2 S2/S3 and § 4 Data Model.
  *
  * Exports:
- *   SCOPE, CHECK_IDS, SEVERITIES, SEVERITY_BY_CHECK, SKIP_REASONS,
+ *   SCOPE, CHECK_IDS, AXE_COLOR_CHECK_IDS, AXE_COLOR_SKIP_CALL, SEVERITIES,
+ *   SEVERITY_BY_CHECK, SKIP_REASONS,
  *   RUN_RECORD_SCHEMA_VERSION, UNMEASURED_EXIT_CODE, LOCATOR_MAX_LENGTH,
  *   severityForAxeImpact(), makeFinding(), countBySeverity(), makeRunRecord()
  */
@@ -40,9 +41,27 @@ export const CHECK_IDS = Object.freeze({
   JOURNEY_FAILED: 'journey-failed',
   TARGET_SIZE_FLOOR: 'target-size-floor',
   TARGET_SIZE_TARGET: 'target-size-target',
+  PRIMARY_ACTION_CUT_OFF: 'primary-action-cut-off',
   HORIZONTAL_OVERFLOW: 'horizontal-overflow',
   TITLE_MISMATCH: 'title-mismatch',
 });
+
+/**
+ * Emitted axe checks that read colours, so a running animation can change their
+ * verdict (#2357). Measured 2026-12-22 on axe-core 4.12.1 as shipped in
+ * agent-browser 0.43.0: the only rules tagged `cat.color` that also carry
+ * `wcag2a` or `wcag2aa`, the tags `collect.mjs` runs.
+ * @type {readonly string[]}
+ */
+export const AXE_COLOR_CHECK_IDS = Object.freeze(['axe-color-contrast', 'axe-link-in-text-block']);
+
+/**
+ * Last `what` segment of the `measure-failed` skip that leaves only
+ * {@link AXE_COLOR_CHECK_IDS} unmeasured. Written by `collect.mjs`, read by `compare.mjs`.
+ * @type {string}
+ */
+export const AXE_COLOR_SKIP_CALL = 'a11y:color';
+export const PRIMARY_ACTION_SKIP_CALL = 'eval:primary-action';
 
 /**
  * Severities ux-grill Stufe 1 emits, most severe first.
@@ -63,6 +82,7 @@ export const SEVERITIES = Object.freeze(['high', 'medium', 'low']);
 export const SEVERITY_BY_CHECK = Object.freeze({
   [CHECK_IDS.TARGET_SIZE_FLOOR]: 'high',
   [CHECK_IDS.TARGET_SIZE_TARGET]: 'medium',
+  [CHECK_IDS.PRIMARY_ACTION_CUT_OFF]: 'high',
   [CHECK_IDS.HORIZONTAL_OVERFLOW]: 'medium',
   [CHECK_IDS.JOURNEY_FAILED]: 'high',
   [CHECK_IDS.JOURNEY_STEP_COUNT]: 'medium',
@@ -73,6 +93,8 @@ export const SEVERITY_BY_CHECK = Object.freeze({
 /**
  * Reasons a Stufe-1 step may be recorded as skipped in the run-record.
  *
+ * - `already-satisfied` — journey success matched after the start page's
+ *   readiness waits, before any step could demonstrate a change.
  * - `apply-failed` — `set device` / `set viewport` failed.
  * - `device-mismatch` — the applied viewport has no expected width, its width
  *   differs from the expectation, or the viewport has no usable size or device.
@@ -93,6 +115,7 @@ export const SEVERITY_BY_CHECK = Object.freeze({
  * @type {Readonly<Record<string, string>>}
  */
 export const SKIP_REASONS = Object.freeze({
+  ALREADY_SATISFIED: 'already-satisfied',
   APPLY_FAILED: 'apply-failed',
   DEVICE_MISMATCH: 'device-mismatch',
   PENCIL_UNAVAILABLE: 'pencil-unavailable',
@@ -259,6 +282,8 @@ export function countBySeverity(findings) {
  * @param {string} [opts.timestamp] - ISO-8601 UTC; defaults to now.
  * @param {string[]} [opts.viewports] - viewport labels actually run.
  * @param {string[]} [opts.routes] - route paths actually run.
+ * @param {Array<{name: string, viewport: string, steps: number, result: 'passed'|'failed'|'skipped'}>} [opts.journeys] -
+ *   one outcome per journey and viewport, including skipped viewports. Older v1 records omit this field.
  * @param {Array<{severity: string}>} [opts.findings] - drives `counts_by_severity`
  *   and `provisional_count` when those are not passed explicitly.
  * @param {{high: number, medium: number, low: number}} [opts.countsBySeverity]
@@ -280,6 +305,7 @@ export function makeRunRecord({
   timestamp,
   viewports,
   routes,
+  journeys = [],
   findings,
   countsBySeverity,
   provisionalCount,
@@ -308,6 +334,14 @@ export function makeRunRecord({
   if (!Array.isArray(findingList)) {
     throw new TypeError('makeRunRecord: findings must be an array when provided');
   }
+  // Only persist scope labels, a count and a verdict. Reject step text and
+  // extra fields even when a caller passes a record directly to appendRunRecord.
+  if (!Array.isArray(journeys) || journeys.some((entry) =>
+    typeof entry?.name !== 'string' || typeof entry.viewport !== 'string' ||
+    !Number.isSafeInteger(entry.steps) || entry.steps < 0 ||
+    !['passed', 'failed', 'skipped'].includes(entry.result) || Object.keys(entry).length !== 4)) {
+    throw new TypeError('makeRunRecord: invalid journey outcome');
+  }
   for (const entry of skipped ?? []) {
     if (!Object.values(SKIP_REASONS).includes(entry?.reason)) {
       throw new TypeError(`makeRunRecord: unknown skip reason ${String(entry?.reason)}`);
@@ -323,6 +357,7 @@ export function makeRunRecord({
     build,
     viewports: viewports ?? [],
     routes: routes ?? [],
+    journeys,
     counts_by_severity: countsBySeverity ?? countBySeverity(findingList),
     ...(targetSizeExempt === undefined ? {} : { target_size_exempt: targetSizeExempt }),
     provisional_count: provisionalCount ?? findingList.filter((f) => f?.provisional).length,

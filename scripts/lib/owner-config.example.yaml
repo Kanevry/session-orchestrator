@@ -60,6 +60,15 @@ hardware-sharing:
 # quota-routing:
 #   agy-model: ''   # e.g. gemini-4-neon-high (`agy models` lists the ids)
 
+# Optional. Repositories whose review checks may send PAID requests (#2565).
+# A check with `channel: responses` sends the diff to the OpenAI API and is
+# billed per token. List each repo root, absolute or ~/... Every repo inside a
+# listed folder counts too, so never list a folder you clone into.
+# Absent = nothing is sent. Read only from ~/.config/session-orchestrator/owner.yaml.
+# review-checks:
+#   responses-repos:
+#     - ~/work/my-repo
+
 # Optional. Notification switches for THIS user/host (#1936).
 # stop: false = no desktop notification ("Session stopped — your turn",
 # OSC 9 + OSC 777) when a session stops. Useful when you run many sessions

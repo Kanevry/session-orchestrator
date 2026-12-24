@@ -37,14 +37,18 @@ Present to the user:
 - #R: [title] (priority: [X], status: ready)
 - #S: [title] (priority: [X], status: ready)
 - [Backlog-Sammel] #C: [N] LOW-Folgepunkte / zurückgestellte Punkte (one collector per session)
+- Rest-Welle: [N finished in session, M checklist lines (in #…), K filed — or skipped: <skipReason>] — Kontext: <context.state> [#2174]
+  - (the whole line, reasons included, in the report language defined under the next heading; a non-German report starts it with `Follow-up wave:` and writes `context:`; this line is not part of the report)
 
 ### Entscheidungen für dich [#1950]
+- (report language: `owner.language` in owner.yaml, without that file the language of the conversation. German keeps this heading, any other language uses `Decisions for you`; this line is not part of the report)
 - [decision taken on the owner's behalf: default chosen, scope cut, requirement reinterpreted where it contradicted] — [why] — [how to reverse]
-- up to five points; write `keine` when there were none — never omit the section
+- up to five points; write `keine` (`none` in a non-German report) when there were none — never omit the section
 
 ### Nicht geprüft [#1950]
+- (likewise: otherwise `Not checked`)
 - [what no check covers — a green gate proves one property, name the ones it does not]
-- up to five points; write `keine` when everything shipped is covered — never omit the section
+- up to five points; write `keine` (`none` in a non-German report) when everything shipped is covered — never omit the section
 
 ### Ergebnis gegen Erwartung [#1950]
 - [task id]: Erwartung „<sentence from the plan>“ — Ergebnis: <met | partly: … | missed: …>
@@ -59,6 +63,10 @@ Present to the user:
 - [MED] <finding> — <file:line> — <why deferred / fold decision>
 - [LOW] <finding> — <file:line>
 
+### Discovery Findings (deferred)
+- [MED|LOW] <finding> — <file:line>
+- omit the section when the § 1.85 plan marks no discovery finding `report`
+
 ### Metrics
 
 - Review-Checks: <verdict> @ <sha8> (<reason_codes>)
@@ -66,6 +74,7 @@ Present to the user:
 - Waves: [N completed]
 - Agents: [total dispatched] ([X complete, Y partial, Z failed])
 - Files changed: [N]
+- Costs: [`costs` from the JSON line `emit-session.mjs` printed in Phase 3.7, verbatim — main session, subagents, total, plugin overhead, and what was not measured] [#2436]
 - Per-wave breakdown:
   - Wave 1 (Discovery): [duration] — [N agents] — [K files]
   - Wave 2 (Impl-Core): [duration] — [N agents] — [K files]

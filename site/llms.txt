@@ -4,7 +4,7 @@
 
 Session Orchestrator is a free, open-source workflow plugin (MIT license) for Claude Code, Codex CLI, Cursor and Pi. It runs on your machine and needs no plugin account.
 
-Version: 5.28.0 · npm: session-orchestrator · requires Node.js >= 24 (package.json engines) · Codex CLI >= 0.160 (>= 0.177.1 with a ChatGPT account); no minimum pinned for Claude Code, Cursor, or Pi
+Version: 5.29.0 · npm: session-orchestrator · requires Node.js >= 24 (package.json engines) · Codex CLI >= 0.160 (>= 0.177.1 with a ChatGPT account); no minimum pinned for Claude Code, Cursor, or Pi
 
 ## Pages
 
@@ -34,6 +34,7 @@ The [standalone Codex package](https://session-orchestrator.com/commands#edition
 - Codex CLI: `git clone https://github.com/Kanevry/session-orchestrator.git ~/Projects/session-orchestrator && cd ~/Projects/session-orchestrator && npm install && node scripts/codex-install.mjs`
 - Cursor IDE: same clone, then `node scripts/cursor-install.mjs /path/to/your/project`
 - Pi: `pi install npm:session-orchestrator`
+- DeepSeek Harness (preview): install from a local checkout (https://github.com/Kanevry/session-orchestrator/blob/main/docs/install.md#deepseek-harness-local-checkout). The adapter runs `/session`, `/go` and `/close` without guard hooks or session-ID integration.
 - Codex usage: select `$session-orchestrator:bootstrap` (unattended: `$session-orchestrator:bootstrap --fast --no-interview`) once per project, then `$session-orchestrator:session feature`, `$session-orchestrator:go`, and `$session-orchestrator:close` in the skill picker or a message. Requires a fresh task after plugin installation; review and approve the hooks through `/hooks`. The installer never approves them, and unapproved hooks do not run. The installer changes only user-level state (packed copy in `~/.cache/session-orchestrator/plugin-package/`, plugin `session-orchestrator@kanevry` in Codex), never the project.
 - Codex refresh: a Git marketplace uses `codex plugin marketplace upgrade kanevry` then `codex plugin add session-orchestrator@kanevry`; a local clone uses `git pull`, `npm install`, and `node scripts/codex-install.mjs`. Start a fresh task afterwards.
 
@@ -55,7 +56,7 @@ Use `search` with `limit` set to 1, then `fetch` the relevant section. Try `chec
 
 - Know what to work on: /session reads git, open issues, recent commits and the last session record, recommends one scope and waits for your correction. /plan, /brainstorm and /grill help while an idea is still vague.
 - Errors stop at the next check: /go checks each implementation wave with your tests and typecheck and turns failures into fix tasks for the next wave; the full test, typecheck and lint gate runs after the Quality wave and before /close commits; /close checks every planned item against what happened; /debug looks for the root cause before a fix.
-- Agents keep to their files: declared per-agent file scopes are checked for overlap before dispatch; a destructive-command guard blocks 14 command patterns and warns on 4 (hooks on Claude Code, bridges on Cursor and Pi, a Bash hook on Codex). In Codex, approved hooks check apply_patch edits against the active wave's file list.
+- Agents keep to their files: declared per-agent file scopes are checked for overlap before dispatch; a destructive-command guard blocks 16 command patterns and warns on 5 (hooks on Claude Code, bridges on Cursor and Pi, a Bash hook on Codex). In Codex, approved hooks check apply_patch edits against the active wave's file list.
 - Pick up where you stopped: STATE.md records each finished wave so the next /session offers to resume; a heartbeat session lock keeps two sessions from colliding in one checkout; /close files unfinished work as GitLab or GitHub issues.
 - It improves with your sessions: every session appends a record; /evolve proposes learnings with confidence scores, /reconcile drafts rules from them, and the operator approves or deletes each one. Optional mirror into a Markdown notes vault.
 - Audit, test and review on demand: a discovery scan at /close turns confirmed findings into issues; /test drives web and macOS flows end to end; /ux-grill audits a running web app (accessibility, target size, overflow); /test-audit removes tests that catch nothing; /repo-audit and /harness-audit score a repository against a checklist; /persona-panel has several reviewer personas read the same output in parallel.
@@ -75,7 +76,7 @@ Read the repository and agree the scope. Assign independent work, combine the ch
 
 ## Platform limits and data
 
-Claude Code runs guard hooks directly. Cursor and Pi use bridges with documented event limits and execute tasks sequentially. Codex CLI offers selectable workflow skills and parallel agents. Its Bash hook can block destructive commands (verified with codex-cli 0.160.1 on 2026-10-20). Its approved apply_patch hook checks the active wave's file list. On all four tools, an active scope hook in strict mode blocks supported edits outside the list. In warn mode the hook reports these edits. Without a separate worktree, the planner changes warn to strict for that wave. The off setting skips the scope check. The separate destructive-command policy defines 14 blocking and 4 warning rules. It requires an active compatible hook.
+Claude Code runs guard hooks directly. Cursor and Pi use bridges with documented event limits and execute tasks sequentially. Codex CLI offers selectable workflow skills and parallel agents. Its Bash hook can block destructive commands (verified with codex-cli 0.160.1 on 2026-10-20). Its approved apply_patch hook checks the active wave's file list. On all four tools, an active scope hook in strict mode blocks supported edits outside the list. In warn mode the hook reports these edits. Without a separate worktree, the planner changes warn to strict for that wave. The off setting skips the scope check. The separate destructive-command policy defines 16 blocking and 5 warning rules. It requires an active compatible hook.
 
 macOS and Linux are checked before every release. Windows gets less testing. It runs and has a native smoke test in CI, but no native acceptance check before each release. Reported Windows bugs get fixed. Git for Windows provides the shell for hook scripts. Claude Code starts the local MCP server with Node. The default launcher in mcp/servers.json uses Bash.
 
@@ -85,12 +86,12 @@ Optional telemetry is off until consent. By default two background connections a
 
 The seven entry points are /session, /go, /close, /plan, /audit (code, repo, harness, tests, public), /test (e2e or ux) and /learn (analyze, rules, retro). All existing commands still work.
 
-The plugin has 36 commands. Its destructive-command guard has 18 rules. When its hook is active, 14 rules block a command and 4 issue a warning.
+The plugin has 36 commands. Its destructive-command guard has 21 rules. When its hook is active, 16 rules block a command and 5 issue a warning.
 
 ### Repository snapshot
 
 <!-- census:start -->
-Version 5.28.0 · counted 2026-12-22 at dc28bb654 · skills 57 · commands 36 · agents 14 · hooks 34 · test files 975 · sessions 346 · learnings 47 · npm downloads (30d) 2889 · GitHub stars 54
+Version 5.29.0 · counted 2026-12-23 at 613b836b1 · skills 57 · commands 36 · agents 14 · hooks 34 · test files 978 · sessions 346 · learnings 47 · npm downloads (30d) 3222 · GitHub stars 54
 <!-- census:end -->
 
 Session and learning counts use the latest snapshot from a checkout with local logs. Downloads and stars use the last online measurement. Generated by `scripts/site-numbers.mjs`. The machine-readable receipt is /_census.json. Facts outside the census, measured 2026-10-03 at d1af261a: 19 ADRs, 25 rule files under .claude/rules/, and 28 of the hook files plugin-wired across 10 event types. The GitHub mirror and npm package include .cursor-plugin/plugin.json and .agents/skills/ entries that point to instructions in skills/ or commands/.

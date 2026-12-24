@@ -67,6 +67,14 @@ evaluation_criteria:
 
 ---
 
+## Expert sources
+
+For `tier: domain-expert`, cite a target repository file in backticks in each
+`evaluation_criteria` string and list that path under **Context Files**. For example,
+``"Export latency meets the limit in `docs/slo.md`"`` points to a specific rule.
+The loader marks incomplete coverage **without source**. Vault notes alone do not
+qualify. User personas (`buyer-persona`) need no citations.
+
 ## Markdown Body
 
 The body contains four sections, in order. All headings are required even when a section has no

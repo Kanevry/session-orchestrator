@@ -16,7 +16,8 @@
 
 Vendor the canonical always-on rules from the plugin's `rules/` library into `$REPO_ROOT/.claude/rules/`. `rules/` is the single source of truth for every distributable rule — never `cp` a rule file from anywhere else (see "Why one writer" below).
 
-Idempotency is handled by the writer itself:
+For an archetype exclusion, the writer removes only previous plugin copies. Required basenames stay selected.
+The writer handles selected rules as follows.
 - Missing → create
 - Exists, plugin-owned (the `<!-- source: session-orchestrator plugin ... -->` header is on line 1, or is the first line after a line-1 frontmatter's closing `---` — `isPluginOwnedContent()`, #1449) and byte-identical → skip silently
 - Exists, plugin-owned and stale → overwrite (the plugin copy is canonical)
@@ -43,7 +44,7 @@ if [[ ! -e "$REPO_ROOT/.claude/loop.md" && ! -L "$REPO_ROOT/.claude/loop.md" ]];
 fi
 ```
 
-The command prints a JSON report (`written` / `skipped` / `preserved` / `errors` / `warnings` / `sanitizer`) and exits non-zero on any error. Surface `errors[]` to the operator; a non-empty `preserved[]` is normal and means a repo-private rule was left alone.
+The command prints a JSON report (`written` / `removed` / `skipped` / `preserved` / `errors` / `warnings` / `sanitizer`) and exits non-zero on any error. Report `removed[]` and `errors[]` to the operator. If `archetype.source` is `inferred` (detected, not declared), name the detected archetype (`archetype.id`) and the rules it leaves out (`archetype-excluded` in `skipped[]`), also when `removed[]` is empty; a wrong detection is fixed by setting the archetype in `.orchestrator/bootstrap.lock`. A non-empty `preserved[]` means a repo-private rule was left alone.
 
 Also surface `sanitizer[]` (issue #1098) — `{file, line, kind, text}` records for citations that read fine inside the plugin repo and dangle once vendored (`repo-local-path`, `unresolvable-see-also`). The CLI additionally prints each one to stderr as `rules-sync: sanitizer <kind> <file>:<line> — <text>`. **Report it to the operator; do not act on it automatically** — the sanitizer never rewrites content and never changes the exit code, because silently stripping a citation would change a rule's meaning at vendoring time. A human decides whether the citation is a leak.
 
@@ -82,9 +83,9 @@ This scaffolds 3 opinionated agents (`project-discovery`, `project-code-review`,
 
 ---
 
-## #vault-registration — Step: Vault-Registration Prompt (Product Repos) (#190)
+## #vault-registration — Step: Vault-Registration Hint (Product Repos) (#190)
 
-If this repo shows product-repo signals (framework dep + personas/content dir + product env vars), offer to register a vault entry in Session Config.
+If this repo shows product-repo signals (framework dep + personas/content dir + product env vars), say how to register a vault entry in Session Config.
 
 **Detection (via `scripts/lib/product-repo-detect.mjs`):**
 
@@ -95,26 +96,20 @@ const result = detectProductRepo({ repoRoot: process.cwd() });
 const already = hasVaultConfig('$REPO_ROOT/AGENTS.md') || hasVaultConfig('$REPO_ROOT/CLAUDE.md');
 if (!result.isProductRepo || already) process.exit(0);
 process.stdout.write(JSON.stringify(result, null, 2));
-process.exit(10);  // signal: prompt user
+process.exit(10);  // signal: show the hint
 "
 ```
 
-When the script exits 10 (product signals detected, no vault yet): prompt the user:
+When the script exits 10 (product signals detected, no vault yet): do **not** ask and write nothing (#2230). Add to the bootstrap summary:
 
-Under `--no-interview`: skip this block and note `vault registration skipped (--no-interview)` in the bootstrap summary (contract: SKILL.md § Invocation flag table).
-
-> Repo appears to carry product data (framework: \<detected>, signals: \<list>). Create vault registration in Session Config? [Y/n]
-
-**On Y (default):** Append the following block to the `## Session Config` section of AGENTS.md (legacy repo: its `CLAUDE.md`):
+> Repo appears to carry product data (framework: \<detected>, signals: \<list>). To register it in the vault, add this to `## Session Config`:
 
 ```yaml
 vault:
   path: ${VAULT_PATH:-$HOME/Projects/vault}
-  product-domain: <prompt user for a short domain tag, e.g. "buchhaltung", "lead-gen">
+  product-domain: <short domain tag, e.g. "buchhaltung", "lead-gen">
   persona-db: <optional: path to persona data file, blank if N/A>
 ```
-
-**On N:** skip silently. The detection may re-run on next bootstrap; idempotency comes from `hasVaultConfig` — once `vault:` exists in Session Config, the prompt is skipped.
 
 **Examples from real repos:**
 
@@ -124,7 +119,7 @@ vault:
 | ExampleLeadGen | Next.js | stripe, posthog | `product-domain: lead-gen` |
 | ExamplePortfolio | Nuxt | postgres, sentry | `product-domain: portfolio` |
 
-**Idempotent.** If the instruction file already has a `vault:` key inside Session Config, the prompt is skipped.
+**Idempotent.** If the instruction file already has a `vault:` key inside Session Config, the hint is skipped.
 
 ---
 

@@ -21,20 +21,21 @@ const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
 
 // Aliases per https://code.claude.com/docs/en/sub-agents § model resolution.
 // Full model IDs (claude-{opus|sonnet|haiku|fable}-N[-N][-YYYYMMDD], e.g.
-// "claude-opus-5-5", "claude-sonnet-5", "claude-fable-5-20260101") also
+// "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-20260101") also
 // accepted via MODEL_ID_RE. `fable` is a valid upstream model family
 // alongside opus/sonnet/haiku (#768) — the trailing numeric group is
 // optional so both the two-part ("claude-sonnet-5") and three-part
-// ("claude-opus-5-5") ID shapes validate.
+// ("claude-opus-5-6") ID shapes validate.
 // Exported so persona-panel modules (catalog-loader.mjs, persona-gate-wave.mjs) can
 // validate against the SSOT instead of re-declaring (W4 architect MED-1, 2026-05-19).
 export const ALLOWED_MODEL_ALIASES = new Set(['inherit', 'sonnet', 'opus', 'haiku', 'fable']);
 export const MODEL_ID_RE = /^claude-(opus|sonnet|haiku|fable)-\d+(-\d+)?(-\d{8})?$/;
 
 // Reasoning effort per https://code.claude.com/docs/en/sub-agents (#1614).
-// REQUIRED whenever `model` is not `inherit`: the per-model default differs
-// (Sonnet 5.5 defaults to `high`, Opus 5.5 to `medium`), so a pinned model
-// without an explicit effort silently thinks longer than the role needs.
+// REQUIRED whenever `model` is not `inherit`: the default is per model and
+// version (Claude Code 2.1.354 starts Opus 5.6 and Sonnet 5.6 at `medium`,
+// its changelog), so a pinned model without an explicit effort can silently
+// think longer than the role needs.
 // With `model: inherit` the agent follows the session, effort included.
 export const ALLOWED_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
@@ -223,7 +224,7 @@ export function validateAgentFrontmatter(frontmatter) {
     errors.push({
       path: 'model',
       rule: 'enum',
-      message: `model must be one of ${[...ALLOWED_MODEL_ALIASES].map((m) => JSON.stringify(m)).join('|')} or a full model ID like "claude-opus-5-5" or "claude-sonnet-5" (got ${JSON.stringify(model)})`,
+      message: `model must be one of ${[...ALLOWED_MODEL_ALIASES].map((m) => JSON.stringify(m)).join('|')} or a full model ID like "claude-opus-5-6" or "claude-sonnet-5-6" (got ${JSON.stringify(model)})`,
     });
   }
 

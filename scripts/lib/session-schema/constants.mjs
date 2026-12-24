@@ -289,11 +289,20 @@ export const OPTIONAL_FIELDS = Object.freeze([
   // #1470 Pkt 4/6 — what `total_cost_usd` is and which price table produced
   // the cost fields. Merged by scripts/emit-session.mjs from
   // scripts/lib/telemetry/pricing.mjs (`COST_BASIS`, `PRICING_TABLE_DATE`):
-  // `cost_basis` only beside a written `total_cost_usd`, `pricing_table_date`
-  // beside the cost counters. Absent on every record before #1470 — such a
+  // `cost_basis` only beside a written `total_cost_usd` or `coordinator_cost_usd`,
+  // `pricing_table_date` beside the cost counters or `coordinator_cost_usd`. Absent on every record before #1470 — such a
   // cost is not thereby a verified payment either.
   'cost_basis',
   'pricing_table_date',
+  // #2436 — `total_cost_usd` keeps its meaning: subagents only.
+  // `coordinator_cost_usd` is the main session, priced from its own transcript;
+  // null = tried and unknown, `coordinator_cost_reason` says why; absent = never
+  // tried (older record, backfill, no own session ID). It is NOT inside
+  // `total_cost_usd`. `overhead_cost_usd` IS inside it: the plugin's own agents.
+  // Session cost = coordinator_cost_usd + total_cost_usd, only when both exist.
+  'coordinator_cost_usd',
+  'coordinator_cost_reason',
+  'overhead_cost_usd',
   // #986 — shape-checked by `_validateOptionalFields` since before this list
   // existed, never declared until the census test made the gap visible.
   'discovery_stats',

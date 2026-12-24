@@ -664,10 +664,12 @@ export async function updateFrontmatterFieldsOnDisk(repoRoot, fields, opts = {})
  * write its STATE.md (fail-closed direction, refused loudly) unless a person
  * takes the plan over (`opts.takeover`); a lead-guided or headless session
  * works without an own STATE.md. Revisit if that refusal shows up in
- * transcripts of sessions whose predecessor had ended cleanly.
- * The same sweep opens the other direction: a live owner whose single turn runs
- * longer than 60 min loses its entry, and `heartbeat()` never recreates one, so
- * its plan counts as free until its next SessionStart. Cursor never registers.
+ * transcripts of sessions whose predecessor had ended cleanly. An entry whose
+ * `claude_pid` still runs survives the sweep up to the lock TTL (#2342).
+ * The same sweep opens the other direction: a live owner without `claude_pid`
+ * (Codex) whose single turn runs longer than 60 min loses its entry, as does any
+ * turn past the lock TTL; `heartbeat()` never recreates one, so its plan counts
+ * as free until its next SessionStart. Cursor never registers.
  * Revisit when the registry re-registers a live session.
  *
  * Lazy import: this module is in the hook import closure; the registry is

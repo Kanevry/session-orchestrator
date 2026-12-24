@@ -17,7 +17,7 @@ The third variant — **Always-OK Pass-Through** — fires no AUQ; documented he
 
 ## Exclusive-Conflict AUQ (PRD §3 P1 row 2)
 
-Fires when an `exclusive`-class session (`bootstrap`, `housekeeping`, `memory-cleanup`) is already active in the worktree-family AND the caller is NOT `always-ok`-class.
+Fires in both directions: a live `exclusive` peer (`bootstrap`, `housekeeping`, `memory-cleanup`) blocks a caller that is not `always-ok`, and an `exclusive` caller is blocked by a live `deep`/`feature` peer.
 
 ### Claude Code (AskUserQuestion)
 

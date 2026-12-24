@@ -6,7 +6,7 @@
  *
  * Before, `skills/close/SKILL.md` spelled this out as five prose steps the model
  * had to derive and chain itself (pre-check, `--record-without-plan`, a `jq` over
- * `~/.claude/sessions/*.json`, `handover-queue-check.mjs --apply`, the sentence
+ * `sessions/*.json` under the active Claude config directory, `handover-queue-check.mjs --apply`, the sentence
  * rules). Measured 2026-11-28: every one of 14 `closed-without-plan` records that
  * day carried `foreign` — this is the normal fleet close, not an edge case.
  *
@@ -27,7 +27,7 @@ import { spawnSync } from '../native-command.mjs';
 import { resolveEventsLedgerRoot } from '../platform.mjs';
 import { findRecordedSession, isUuid } from '../session-close-backfill.mjs';
 import { readProcessLocalSessionIds } from '../session-identity/own-session.mjs';
-import { activeDir, readRegistryStrict, registryEntryLiveness } from '../session-registry.mjs';
+import { activeDir, handBackSessionMode, readRegistryStrict, registryEntryLiveness } from '../session-registry.mjs';
 import { readRealEnd, recordCloseWithoutPlan } from './close-without-plan.mjs';
 
 export const SENTENCE_READY = 'Bereit zum Schließen.';
@@ -378,6 +378,12 @@ export async function closeWithoutPlan({
     return { skipped: 'misplaced-plan' };
   }
   if (legacyPlan && rec.reason === 'internal-error') return { skipped: 'internal-error' };
+
+  // This close ends the session's work without Phase 3.8, so the type goes back
+  // here (#2337). Contradicting inherited ids prove nothing: hand back neither.
+  const ownIds = readProcessLocalSessionIds({ env });
+  const modeProblem = ownIds.length === 1 ? await handBackSessionMode(ownIds[0]) : null;
+  if (modeProblem) process.stderr.write(`close-without-plan: WARN session mode not reset: ${modeProblem}\n`);
 
   const registry = readOwnClaudeRegistryEntry({ env });
   let queueCheck;

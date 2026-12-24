@@ -41,6 +41,7 @@ import { userInvocableSkills } from '../../scripts/lib/user-invocable-skills.mjs
 import { loadOwnerConfig } from '../../scripts/lib/owner-yaml.mjs';
 import { learningKeyOf } from '../../scripts/lib/learnings/kebab.mjs';
 import { resolveLedgerPath } from '../../scripts/lib/ledger-path.mjs';
+import { isPluginOwnedContent, readScopedRuleBasenames } from '../../scripts/lib/rules-sync.mjs';
 
 const FORWARD_HEADING_RE =
   /(?:^|\b)(what'?s?\s+next|backlog|open\s+issues?|offene\s+(?:issues?|themen)|todo|next\s+steps?|roadmap)(?:$|\b)/i;
@@ -556,7 +557,10 @@ function lookupIssueState(iid, repo, cache, vaultDir) {
 //      CLAUDE.md/AGENTS.md that don't exist on disk; (b) bare `<name>.md`
 //      tokens in a rule's own `## See Also` footer that don't exist on disk
 //      (tokens carrying a path separator are cross-directory references and
-//      out of scope).
+//      out of scope). Exception for (b): a plugin-owned copy that names a
+//      plugin rule some archetypes leave out (a tagged manifest entry) goes to
+//      notes[], also under strict — the next sync would overwrite any local
+//      edit of the citation (#1444). A missing untagged rule stays an error.
 //   3. zero-match-globs → warnings[]: a `globs:` pattern matching 0 tracked
 //      files (git ls-files). WARN, not error — library/exemplar repos may
 //      legitimately carry dead stack rules.
@@ -1293,6 +1297,8 @@ function main() {
         .filter((f) => f.endsWith('.md') && !f.startsWith('.'))
         .filter((f) => statSync(join(rulesDir, f)).isFile());
       const ruleFileSet = new Set(ruleFileNames);
+      // The manifest of the plugin this checker ships in, not of the checked repo.
+      const scopedNames = readScopedRuleBasenames(resolve(import.meta.dirname, '../..'));
 
       // Lazily computed — only needed once any rule declares ≥1 glob pattern.
       let trackedFiles = null;
@@ -1434,8 +1440,17 @@ function main() {
           const bodyLines = lines.slice(seeAlsoStart, seeAlsoEnd);
           for (const { token, lineOffset } of extractSeeAlsoTokens(bodyLines)) {
             if (!ruleFileSet.has(token)) {
+              const line = seeAlsoStart + lineOffset + 1;
+              if (isPluginOwnedContent(content) && scopedNames?.has(token)) {
+                notes.push({
+                  check: 'rule-scoping', probe: 'plugin-see-also', file: relPath, line,
+                  message: `'## See Also' cites the plugin rule '${token}', which is not in .claude/rules/`,
+                  extracted: token,
+                });
+                continue;
+              }
               errors.push({
-                check: 'rule-scoping', file: relPath, line: seeAlsoStart + lineOffset + 1,
+                check: 'rule-scoping', file: relPath, line,
                 message: `'## See Also' cites '${token}' which does not exist in .claude/rules/`,
                 extracted: token,
               });

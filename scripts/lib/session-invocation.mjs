@@ -11,13 +11,22 @@
  *
  * @param {string} [argumentsText] Complete text following /session.
  * @param {{hasHistory?: boolean}} [options]
- * @returns {{sessionType: string, context: string, profile?: string, invalidMode?: string, defaultReason?: string}}
+ * @returns {{sessionType: string, context: string, profile?: string, executionRequest?: {shape: string}, invalidMode?: string, defaultReason?: string}}
  */
 export function resolveSessionInvocation(argumentsText = '', { hasHistory } = {}) {
   if (typeof argumentsText !== 'string') {
     throw new TypeError('session invocation arguments must be a string');
   }
-  const [_, mode, context = ''] = argumentsText.trimStart().match(/^(\S+)(?:\s+([\s\S]*))?$/u) ?? [];
+  const input = argumentsText.trimStart();
+  // The context keeps the "+ <mode>" text: in "feature + deep dive" it belongs to the task.
+  const pair = input.match(/^(housekeeping|feature|deep|ultradeep)\s*\+\s*(housekeeping|feature|deep)(?=\s|[.,!?;:]|$)/u);
+  if (pair) {
+    const first = resolveSessionInvocation(pair[1]);
+    if (first.sessionType !== pair[2]) {
+      return { ...first, executionRequest: { shape: pair[2] }, context: input.slice(pair[1].length).trimStart() };
+    }
+  }
+  const [_, mode, context = ''] = input.match(/^(\S+)(?:\s+([\s\S]*))?$/u) ?? [];
   if (mode === undefined) {
     return hasHistory === false
       ? { sessionType: 'deep', context: '', defaultReason: 'no-session-history' }

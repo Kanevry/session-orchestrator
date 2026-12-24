@@ -9,7 +9,8 @@
  *
  *   node scripts/ux-grill-offload.mjs --repo <target repo> [--app-dir website]
  *        [--host m5] [--ref HEAD] [--out <dir>] [--build <cmd>|--no-build]
- *        [--start "<cmd with {port}>"] [--klasse gate] [--timeout 1800] [--keep]
+ *        [--start "<cmd with {port}>"] [--build-env KEY=VALUE]...
+ *        [--klasse gate] [--timeout 1800] [--keep]
  *
  * Steps:
  *   1. admission from `offload status --json` (offload's own verdict, no own threshold);
@@ -27,8 +28,8 @@
  *      the ledger only gains this run's lines;
  *   5. `offload clean --job … --apply` for both jobs, and the local image is removed.
  *
- * Exit: 0 measured · 1 usage · 2 offload missing or refused, missing host
- * agent-browser, or no measurements ·
+ * Exit: 0 measured · 1 usage · 2 offload missing or refused, host agent-browser
+ * missing, too old or version unreadable, or no measurements ·
  * 3 the host run failed · 4 artefacts could not be read back.
  * Issues are never filed here; `reconcileFindings()` stays with the operator (SKILL.md § Phase 4).
  */
@@ -51,6 +52,7 @@ import {
   decodeHostOutput,
   hostRunFailureExitCode,
   newLedgerLines,
+  parseBuildEnv,
   parseSyncWorktree,
   repoNameFromCommonDir,
 } from './lib/ux-grill/offload.mjs';
@@ -63,15 +65,16 @@ const SO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const HOST_SCRIPT = 'scripts/ux-grill-offload-host.mjs';
 
 const USAGE = `usage: node scripts/ux-grill-offload.mjs --repo <target repo> [--app-dir <dir>] [--host m5] [--ref HEAD]
-       [--out <dir>] [--build <cmd> | --no-build] [--start "<cmd with {port}>"] [--klasse gate] [--timeout 1800] [--keep]
-Exit 2 when offload is unavailable, admission is refused, agent-browser is missing on the host, or collection ends without measurements.`;
+       [--out <dir>] [--build <cmd> | --no-build] [--start "<cmd with {port}>"] [--build-env KEY=VALUE]...
+       [--klasse gate] [--timeout 1800] [--keep]
+Exit 2 when offload is unavailable, admission is refused, host agent-browser is missing, too old or version unreadable, or collection ends without measurements.`;
 
 /**
  * @param {string[]} argv
  * @returns {object}
  */
 export function parseArgs(argv) {
-  const out = { repo: null, appDir: '.', host: 'm5', ref: 'HEAD', out: null, build: undefined, start: undefined, klasse: 'gate', timeout: 1800, keep: false };
+  const out = { repo: null, appDir: '.', host: 'm5', ref: 'HEAD', out: null, build: undefined, start: undefined, buildEnv: [], klasse: 'gate', timeout: 1800, keep: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = () => {
@@ -89,11 +92,16 @@ export function parseArgs(argv) {
       case '--build': out.build = next(); break;
       case '--no-build': out.build = null; break;
       case '--start': out.start = next(); break;
+      case '--build-env': {
+        const [key, value] = parseBuildEnv(next());
+        out.buildEnv.push(`${key}=${value}`);
+        break;
+      }
       case '--klasse': out.klasse = next(); break;
       case '--timeout': out.timeout = Number(next()); break;
       case '--keep': out.keep = true; break;
       case '-h': case '--help': throw new OffloadGrillError('help', USAGE);
-      default: throw new OffloadGrillError('usage', `unknown argument ${arg}\n${USAGE}`);
+      default: throw new OffloadGrillError('usage', `unknown argument ${arg.split('=', 1)[0]}\n${USAGE}`);
     }
   }
   if (!out.repo) throw new OffloadGrillError('usage', `--repo is required\n${USAGE}`);
@@ -110,11 +118,12 @@ export function parseArgs(argv) {
  * @param {object} o
  * @returns {string[]}
  */
-export function buildRunArgv({ host, image, job, klasse, timeout, soWorktree, appDir, build, start }) {
+export function buildRunArgv({ host, image, job, klasse, timeout, soWorktree, appDir, build, start, buildEnv = [] }) {
   const hostArgs = ['--app-dir', appDir];
   if (build === null) hostArgs.push('--no-build');
   else if (typeof build === 'string') hostArgs.push('--build', build);
   if (typeof start === 'string') hostArgs.push('--start', start);
+  for (const entry of buildEnv) hostArgs.push('--build-env', entry);
   return ['run', '-H', host, image, '--job', job, '--klasse', klasse, '--timeout', String(timeout),
     '--', 'node', path.posix.join(soWorktree, HOST_SCRIPT), ...hostArgs];
 }
@@ -312,7 +321,7 @@ async function main() {
     const soWorktree = parseSyncWorktree(synced.stdout);
 
     jobs.push(imgJob);
-    const ran = await offload(buildRunArgv({ host: o.host, image: img.image, job: imgJob, klasse: o.klasse, timeout: o.timeout, soWorktree, appDir: o.appDir, build: o.build, start: o.start }));
+    const ran = await offload(buildRunArgv({ host: o.host, image: img.image, job: imgJob, klasse: o.klasse, timeout: o.timeout, soWorktree, appDir: o.appDir, build: o.build, start: o.start, buildEnv: o.buildEnv }));
     let decoded;
     try {
       decoded = decodeHostOutput(ran.stdout);

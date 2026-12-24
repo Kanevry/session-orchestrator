@@ -49,6 +49,7 @@
  * Part of Epic #643 → issue #647 (C2 auto-repair engine).
  */
 
+import { isUtf8 } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { atomicWriteWithBackup } from '../io.mjs';
@@ -226,6 +227,13 @@ function applyCommandCountSwap(content, claimedN, actualM) {
   return content.replace(swapRe, `${actualM}$1`);
 }
 
+/** Read a file that is written back whole. Decoding other bytes would lose them, so that throws (#2570). */
+function readUtf8(abs) {
+  const bytes = readFileSync(abs);
+  if (!isUtf8(bytes)) throw new Error('not UTF-8, left unchanged');
+  return bytes.toString('utf8');
+}
+
 /**
  * Default applyConfigRepair seam — the REAL autonomous mutator (issue #651).
  *
@@ -248,7 +256,7 @@ function applyCommandCountSwap(content, claimedN, actualM) {
  * @returns {Promise<{ ok: boolean, applied: boolean, reason?: string }>}
  */
 async function defaultApplyConfigRepair(candidate, repoRoot) {
-  // Step 1 — repo-escape guard (fail-closed; mirrors mr-opener.mjs L353-361).
+  // Step 1 — repo-escape guard (fail-closed; mirrors mr-opener.mjs).
   const abs = resolveInsideRepo(repoRoot, candidate?.target_path);
   if (abs === null) {
     return { ok: true, applied: false, reason: 'target escapes repo' };
@@ -271,7 +279,7 @@ async function defaultApplyConfigRepair(candidate, repoRoot) {
   // Step 4 — scoped, minimal, idempotent mutation (atomic write-back).
   let content;
   try {
-    content = readFileSync(abs, 'utf8');
+    content = readUtf8(abs);
   } catch (err) {
     return { ok: true, applied: false, reason: `read failed: ${err?.message ?? String(err)}` };
   }
@@ -294,15 +302,14 @@ async function defaultApplyConfigRepair(candidate, repoRoot) {
  * Default buildDiff seam — derive a {@link RepairDiff} from a candidate for the
  * MR-opener (issue #651). For the whitelisted `command-count` shape on a config
  * target it computes the FULL rewritten file content (same one-line swap as the
- * apply seam) so the MR-opener can write the change; otherwise — unsupported
- * prose shape, read error, or escape — it degrades to a `{ raw }`-only describe
- * MR (the MR-opener opens a description-only MR when `content` is absent).
+ * apply seam). Without a rewrite the opener returns advice. Preserve the
+ * reason when reading fails so the user knows why the file was skipped.
  *
  * Synchronous and NEVER throws.
  *
  * @param {RepairCandidate} candidate
  * @param {string} [repoRoot] — repo root for path resolution (engine injects it).
- * @returns {{ content?: string, raw?: string }}
+ * @returns {{ content?: string, raw?: string, reason?: string }}
  */
 function defaultBuildDiff(candidate, repoRoot) {
   const proposed =
@@ -317,9 +324,9 @@ function defaultBuildDiff(candidate, repoRoot) {
 
   let content;
   try {
-    content = readFileSync(abs, 'utf8');
-  } catch {
-    return { raw: proposed };
+    content = readUtf8(abs);
+  } catch (err) {
+    return { raw: proposed, reason: `read failed: ${err?.code ?? err?.message ?? String(err)}` };
   }
 
   const next = applyCommandCountSwap(content, claimedN, actualM);
@@ -328,8 +335,7 @@ function defaultBuildDiff(candidate, repoRoot) {
     return { raw: proposed };
   }
 
-  // Synthesise a minimal unified-diff preview of the one changed line. The
-  // describe path (`raw`) names the exact old/new narrative lines for the MR body.
+  // Preview the changed line.
   const oldLine = `${claimedN} commands`;
   const newLine = `${actualM} commands`;
   const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
@@ -561,7 +567,7 @@ async function finishOpenMr({ candidate, candidateId, targetPath, targetType, re
     return { candidateId, targetPath, targetType, decision: 'open-mr', detail: `${combined}${url}` };
   }
   if (action === 'advisory') {
-    return { candidateId, targetPath, targetType, decision: 'open-mr', detail: combined };
+    return finishAdvisory({ candidateId, targetPath, targetType, detail: combined });
   }
   // action === 'blocked' (gate failure inside the opener) → no-op.
   return { candidateId, targetPath, targetType, decision: 'no-op', detail: `blocked: ${combined}` };
@@ -591,7 +597,7 @@ async function finishOpenMr({ candidate, candidateId, targetPath, targetType, re
  * @param {typeof realRunConfigValidationGate} [opts.runConfigValidationGate]
  * @param {typeof realOpenRepairMr} [opts.openRepairMr]
  * @param {(candidate: RepairCandidate, repoRoot?: string) => Promise<{ok:boolean, applied:boolean, reason?:string}>} [opts.applyConfigRepair]
- * @param {(candidate: RepairCandidate, repoRoot?: string) => { content?: string, raw?: string }} [opts.buildDiff]
+ * @param {(candidate: RepairCandidate, repoRoot?: string) => { content?: string, raw?: string, reason?: string }} [opts.buildDiff]
  * @param {(level: string, msg: string) => void} [opts.log]
  * @returns {Promise<RepairEngineResult>}
  */

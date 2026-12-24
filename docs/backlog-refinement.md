@@ -98,9 +98,12 @@ Every check is advisory. `severity` is `warn` (act on it) or `info` (look at it)
 | `label.type-missing` | the type check is measurable and the issue lacks a type label. A declared type label or a `type:`/`type::` label qualifies under the rule. The heuristic counts labels in the type family, including recognized bare labels such as `bug`. | warn |
 | `label.status-missing` | no label of the `status` family and the issue is older than 7 days | warn |
 | `label.status-multiple` | more than one label of the `status` family | warn |
-| `label.duplicate-spelling` | the issue carries the **minority** spelling of a label that the repository has under two spellings of the same family and value (`bug` where most issues say `type:bug`). The prevailing spelling is the one more issues carry, open and closed-in-window together. Flagging both sides fired on 102 of 196 issues here; the minority side fires on 9. | info |
+| `label.duplicate-spelling` | For family variants such as `bug` and `type:bug`, flag the minority across open and closed-in-window issues. For `scope:x` and `scope::x`, count open issues only. Flag the rarer form for that pair, breaking ties by separator usage across all open issues. If still tied, report both forms without recommending either. | info |
 
 ### Readiness — only issues labelled `status:ready`
+
+Renovate's "Dependency Dashboard" (matched by its exact title) is left out here and under Size: the bot
+keeps it, so nobody works or splits it.
 
 | id | Fires when | Severity |
 |---|---|---|
@@ -113,7 +116,8 @@ Every check is advisory. `severity` is `warn` (act on it) or `info` (look at it)
 
 An issue is **probably too big** when at least two of these signals hold: 8 or more unchecked
 task-list items; a title marker (`[Plan]`, `Sammel`, `collector`, `Epic` in the title without an epic
-label); a description longer than 6000 characters; an `appetite` label of `2w` or `6w`.
+label); a description longer than 6000 characters; an `appetite` label of `2w` or `6w`. `[Plan]` and the
+`appetite` label together count as one signal, because `/plan` sets both on the parts it has already split.
 
 | id | Fires when | Severity |
 |---|---|---|
@@ -133,7 +137,7 @@ the newest iid retain the loaded-only bound. "Not open" means: not in the open l
 | id | Fires when | Severity |
 |---|---|---|
 | `link.dependency-closed` | a dependency phrase points at a local issue that is not open | warn |
-| `status.blocked-refs-closed` | `status:blocked`, the description has at least one local reference, and none of them is open | info |
+| `status.blocked-refs-closed` | `status:blocked`, the description has at least one local reference, and none of them is open. A hint only: the blocker may stand in the notes, which are not read | info |
 | `status.review-mr-merged` | The issue has `status:review` or `status:in-review`, and either a merged MR appears in `closed_by` or a merged related MR has a title that identifies the issue | warn |
 | `status.review-no-mr` | The issue has `status:review` or `status:in-review` and has neither a related merge request nor a merged closing MR | info |
 

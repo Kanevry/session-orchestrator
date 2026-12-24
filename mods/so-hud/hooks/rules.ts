@@ -625,6 +625,9 @@ export const KIND_LABEL: Record<OutwardKind, string> = {
   release: 'Release',
 }
 
+const KIND_LABEL_EN: Record<OutwardKind, string> = { push: 'Push', merge: 'Merge', publish: 'Package publish', deploy: 'Production deploy', release: 'Release' }
+export const kindLabel = (kind: OutwardKind, lang: Lang): string => (lang === 'en' ? KIND_LABEL_EN : KIND_LABEL)[kind]
+
 export type Outward = {
   kind: OutwardKind
   /** The detected action. */
@@ -1029,6 +1032,8 @@ function quoteOpeners(line: string, spawns: boolean): Int32Array {
 // ---- Shapes this parser does not read (fail-closed) --------------------------
 
 const UNREADABLE_LABEL = 'nicht lesbare Befehlsform'
+/** A detected action's label as shown: the one German label is spelled in English too. */
+export const actionLabel = (label: string, lang: Lang): string => lang === 'en' && label === UNREADABLE_LABEL ? 'unreadable command form' : label
 
 // Constructs whose effect the word reader above cannot see. Each is judged on the segment it sits in.
 const UNREAD_CONSTRUCTS = [
@@ -2197,7 +2202,10 @@ export function pushNeedsConfirm(hit: Outward, facts: PushFacts): boolean {
 
 // ---- Traps the rules name ---------------------------------------------------
 
-export type Trap = { id: string; klasse: 'sec008' | 'regel'; title: string; why: string; fix: string }
+/** The language of every text the mod shows (GH#102): the `language` setting of so-hud, `de` by default. */
+export type Lang = 'de' | 'en'
+/** `why`/`fix` are German, `whyEn`/`fixEn` the English spelling; `fixEn` is left out where `fix` is a bare command. */
+export type Trap = { id: string; klasse: 'sec008' | 'regel'; title: string; why: string; whyEn: string; fix: string; fixEn?: string }
 
 // `$NAME`, `${NAME…}`, and zsh's parameter flags in front of the name that still expand the value: `${(U)NAME}`,
 // `${=NAME}`, `${~NAME}`, `${^NAME}` (#1699). Not `${#NAME}` (the length) or `${+NAME}` (set or not).
@@ -2643,6 +2651,7 @@ function collectTraps(line: string, depth: number, root: string, inherited: Read
         klasse: 'regel',
         title: 'claude -p ohne env -u ANTHROPIC_API_KEY',
         why: 'claude -p erbt sonst den ANTHROPIC_API_KEY aus älteren Shells und rechnet über die bezahlte API ab statt über OAuth (Memory "claude -p nur über OAuth").',
+        whyEn: 'Otherwise claude -p inherits ANTHROPIC_API_KEY from older shells and bills the paid API instead of OAuth.',
         fix: `env -u ANTHROPIC_API_KEY ${segment.trim()}`,
       })
     }
@@ -2657,7 +2666,9 @@ function collectTraps(line: string, depth: number, root: string, inherited: Read
         klasse: 'sec008',
         title: `${cmd} ${file}`,
         why: 'Gibt Secret-Werte in Transkript und Log aus (SEC-008: never emit, do not mask).',
+        whyEn: 'Prints secret values into the transcript and the log (SEC-008: never emit, do not mask).',
         fix: `sed -n 's/^\\([A-Z_][A-Z0-9_]*\\)=.*/\\1/p' ${file}   # nur die Schlüssel`,
+        fixEn: `sed -n 's/^\\([A-Z_][A-Z0-9_]*\\)=.*/\\1/p' ${file}   # key names only`,
       })
     }
 
@@ -2675,7 +2686,9 @@ function collectTraps(line: string, depth: number, root: string, inherited: Read
         klasse: 'sec008',
         title: `${first} ${args.join(' ')}`,
         why: 'Das Env:-Laufwerk druckt die Werte der Umgebungsvariablen ins Transkript (SEC-008).',
+        whyEn: 'The Env: drive prints the values of the environment variables into the transcript (SEC-008).',
         fix: 'Get-ChildItem Env: -Name   # Schlüssel; Einzelwert: if ($env:VAR) { "VAR: set" }',
+        fixEn: 'Get-ChildItem Env: -Name   # key names; one value: if ($env:VAR) { "VAR: set" }',
       })
     }
 
@@ -2687,7 +2700,9 @@ function collectTraps(line: string, depth: number, root: string, inherited: Read
           klasse: 'sec008',
           title: 'docker inspect ohne --format',
           why: 'docker inspect druckt Config.Env im Klartext (SEC-008).',
+          whyEn: 'docker inspect prints Config.Env in clear text (SEC-008).',
           fix: "docker exec <container> printenv | cut -s -d= -f1 | sort   # oder: docker inspect -f '{{.State.Status}}' <container>",
+          fixEn: "docker exec <container> printenv | cut -s -d= -f1 | sort   # or: docker inspect -f '{{.State.Status}}' <container>",
         })
       }
     }
@@ -2698,7 +2713,9 @@ function collectTraps(line: string, depth: number, root: string, inherited: Read
         klasse: 'regel',
         title: 'git add . / -A / --all',
         why: 'Pauschales Stagen nimmt die Arbeit paralleler Sessions mit (commit-discipline, PSA-004).',
+        whyEn: 'Blanket staging takes the work of parallel sessions along (commit-discipline, PSA-004).',
         fix: 'git add <datei> <datei> …   # einzeln nach Namen, dann git diff --cached prüfen',
+        fixEn: 'git add <file> <file> …   # one by one by name, then check git diff --cached',
       })
     }
 
@@ -2709,6 +2726,7 @@ function collectTraps(line: string, depth: number, root: string, inherited: Read
           klasse: 'sec008',
           title: 'Token in curl-Argumenten',
           why: 'Argumente sind für jeden lokalen User in ps lesbar und landen in Shell-History und Logs (SEC-008).',
+          whyEn: 'Every local user can read arguments in ps, and they end up in shell history and logs (SEC-008).',
           fix: `printf 'header = "Authorization: Bearer %s"' "$TOKEN" | curl --config - <url>`,
         })
       }
@@ -2718,7 +2736,9 @@ function collectTraps(line: string, depth: number, root: string, inherited: Read
           klasse: 'sec008',
           title: 'Token in der URL',
           why: 'Query-Strings landen in Server-, Proxy- und Referer-Logs (SEC-008).',
+          whyEn: 'Query strings end up in server, proxy and referer logs (SEC-008).',
           fix: 'Token als Header über curl --config - übergeben, nie in der URL.',
+          fixEn: 'Pass the token as a header through curl --config -, never in the URL.',
         })
       }
     }
@@ -2730,6 +2750,7 @@ function collectTraps(line: string, depth: number, root: string, inherited: Read
       klasse: 'regel',
       title: '${PIPESTATUS[0]} in zsh',
       why: 'Die Shell hier ist zsh: ${PIPESTATUS[0]} ist leer, und ein leeres EXIT= liest sich wie Erfolg (bash-harness-pitfalls §6).',
+      whyEn: 'In zsh ${PIPESTATUS[0]} is empty, and an empty EXIT= reads like success.',
       fix: 'cmd > /tmp/out.log 2>&1; rc=$?; tail -5 /tmp/out.log; echo "EXIT=$rc"',
     })
   }
@@ -2740,7 +2761,9 @@ function collectTraps(line: string, depth: number, root: string, inherited: Read
       klasse: 'regel',
       title: 'grep -c … || echo 0',
       why: 'grep -c druckt bei keinem Treffer selbst 0 und endet mit 1: das Ergebnis ist "0\\n0" und bricht jeden Zahlenvergleich (bash-harness-pitfalls §1).',
+      whyEn: 'grep -c already prints 0 when nothing matches and exits 1: the result is "0\\n0", which breaks every numeric comparison.',
       fix: 'count=$(grep -c "MUSTER" datei || true)',
+      fixEn: 'count=$(grep -c "PATTERN" file || true)',
     })
   }
 
@@ -2752,7 +2775,9 @@ function collectTraps(line: string, depth: number, root: string, inherited: Read
       klasse: 'sec008',
       title: `[Environment]::GetEnvironmentVariable${m[1]}(${m[2] ?? ''})`,
       why: 'Gibt Werte von Umgebungsvariablen ins Transkript aus (SEC-008).',
+      whyEn: 'Prints values of environment variables into the transcript (SEC-008).',
       fix: 'if ($env:VAR) { "VAR: set" }   # gesetzt? ohne Wert',
+      fixEn: 'if ($env:VAR) { "VAR: set" }   # set or not, without the value',
     })
     break
   }
@@ -2776,7 +2801,9 @@ function collectTraps(line: string, depth: number, root: string, inherited: Read
         klasse: 'sec008',
         title: `${head.join(' ')} ohne Filter`,
         why: 'Ein Umgebungs-Dump druckt jeden Token-Wert ins Transkript (SEC-008).',
+        whyEn: 'An environment dump prints every token value into the transcript (SEC-008).',
         fix: 'env | cut -s -d= -f1 | sort   # Schlüssel; Einzelwert: test -n "${VAR:-}" && echo "VAR: set"',
+        fixEn: 'env | cut -s -d= -f1 | sort   # key names; one value: test -n "${VAR:-}" && echo "VAR: set"',
       })
     }
     found.push(...echoedSecrets(stages, tainted))
@@ -2956,7 +2983,11 @@ function heredocTrap(text: string, tainted: ReadonlySet<string>): Trap | null {
     why: finding.kind === 'body'
       ? 'Ein Heredoc mit ungequotetem Delimiter setzt den Wert ein und druckt ihn ins Transkript (SEC-008).'
       : 'Quotes oder Heredocs sind nicht sicher lesbar, und eine Secret-Variable kommt vor (SEC-008, fail-closed).',
+      whyEn: finding.kind === 'body'
+        ? 'A heredoc with an unquoted delimiter expands the value and prints it into the transcript (SEC-008).'
+        : 'Quotes or heredocs cannot be read safely, and a secret variable occurs (SEC-008, fail-closed).',
     fix: `test -n "\${${name}:-}" && echo "${name}: set"; echo "\${#${name}}"   # gesetzt? Länge?`,
+    fixEn: `test -n "\${${name}:-}" && echo "${name}: set"; echo "\${#${name}}"   # set? length?`,
   }
 }
 
@@ -3039,7 +3070,9 @@ function echoedSecrets(stages: readonly string[], tainted: Set<string>): Trap[] 
         klasse: 'sec008',
         title: echoed !== undefined ? `echo $${name}` : `<<< $${name}`,
         why: 'Druckt den Wert ins Transkript (SEC-008). Prüfen geht ohne Ausgabe.',
+        whyEn: 'Prints the value into the transcript (SEC-008). Checking it needs no output.',
         fix: `test -n "\${${name}:-}" && echo "${name}: set"; echo "\${#${name}}"   # gesetzt? Länge?`,
+        fixEn: `test -n "\${${name}:-}" && echo "${name}: set"; echo "\${#${name}}"   # set? length?`,
       })
     }
   }
@@ -3054,9 +3087,11 @@ export type Verdict = { aktion: 'laufen' } | { aktion: 'warnen'; text: string } 
  * What the gate does with the traps of one command. A SEC-008 trap refuses on every profile; rule
  * traps only warn on `locker` and refuse otherwise. Any profile not exactly `locker` refuses (fail-closed).
  */
-export function trapVerdict(traps: readonly Trap[], profil: Profil): Verdict {
+export function trapVerdict(traps: readonly Trap[], profil: Profil, lang: Lang = 'de'): Verdict {
   if (traps.length === 0) return { aktion: 'laufen' }
-  const text = traps.map(trap => `[so-hud · Regel-Falle ${trap.id}] ${trap.why}\nStattdessen: ${trap.fix}`).join('\n')
+  const text = traps.map(trap => lang === 'en'
+    ? `[so-hud · rule trap ${trap.id}] ${trap.whyEn}\nInstead: ${trap.fixEn ?? trap.fix}`
+    : `[so-hud · Regel-Falle ${trap.id}] ${trap.why}\nStattdessen: ${trap.fix}`).join('\n')
   return profil === 'locker' && traps.every(trap => trap.klasse === 'regel') ? { aktion: 'warnen', text } : { aktion: 'ablehnen', text }
 }
 
@@ -3128,20 +3163,27 @@ export function findCollisions(input: {
 }
 
 export const COLLISION_OPTIONS = ['Trotzdem', 'Worktree vorschlagen', 'Abbrechen'] as const
+/** Same order as {@link COLLISION_OPTIONS}: the gate reads an answer by its position. */
+const COLLISION_OPTIONS_EN = ['Write anyway', 'Suggest a worktree', 'Abort'] as const
 
 export type CollisionVerdict =
   | { aktion: 'laufen' }
   | { aktion: 'warnen'; text: string }
-  | { aktion: 'fragen'; text: string; optionen: typeof COLLISION_OPTIONS }
+  | { aktion: 'fragen'; text: string; optionen: typeof COLLISION_OPTIONS | typeof COLLISION_OPTIONS_EN }
   | { aktion: 'ablehnen'; text: string }
 
 /** What the collision guard does per profile: locker warns, ausgewogen asks, streng (and any unknown profile) refuses. */
-export function collisionVerdict(hits: readonly Collision[], profil: Profil): CollisionVerdict {
+export function collisionVerdict(hits: readonly Collision[], profil: Profil, lang: Lang = 'de'): CollisionVerdict {
   if (hits.length === 0) return { aktion: 'laufen' }
-  const text = hits.map(hit => `[so-hud · Kollision] Peer-Session ${hit.session_id} hat ${hit.pattern} im Wellen-Scope.`).join('\n')
+  const en = lang === 'en'
+  const text = hits.map(hit => en
+    ? `[so-hud · collision] Peer session ${hit.session_id} has ${hit.pattern} in its wave scope.`
+    : `[so-hud · Kollision] Peer-Session ${hit.session_id} hat ${hit.pattern} im Wellen-Scope.`).join('\n')
   if (profil === 'locker') return { aktion: 'warnen', text }
-  if (profil === 'ausgewogen') return { aktion: 'fragen', text, optionen: COLLISION_OPTIONS }
-  return { aktion: 'ablehnen', text: `${text}\nStattdessen: in einem eigenen Worktree weiterarbeiten (git worktree add <pfad> -b <branch>).` }
+  if (profil === 'ausgewogen') return { aktion: 'fragen', text, optionen: en ? COLLISION_OPTIONS_EN : COLLISION_OPTIONS }
+  return { aktion: 'ablehnen', text: en
+    ? `${text}\nInstead: keep working in your own worktree (git worktree add <path> -b <branch>).`
+    : `${text}\nStattdessen: in einem eigenen Worktree weiterarbeiten (git worktree add <pfad> -b <branch>).` }
 }
 
 // ---- Secrets in output ------------------------------------------------------
@@ -3179,31 +3221,31 @@ async function fingerprint(secret: string): Promise<string> {
 }
 
 /** The text with every secret replaced by its kind and a sha256 fingerprint. */
-export async function redactText(text: string, hits: SecretHit[]): Promise<string> {
+export async function redactText(text: string, hits: SecretHit[], lang: Lang = 'de'): Promise<string> {
   let out = text
   for (const { name, re } of SECRET_PATTERNS) {
     for (const secret of new Set(out.match(re) ?? [])) {
       const fp = await fingerprint(secret)
       if (!hits.some(hit => hit.fp === fp)) hits.push({ name, fp })
-      out = out.split(secret).join(`[${name} entfernt · sha256:${fp}]`)
+      out = out.split(secret).join(`[${name} ${lang === 'en' ? 'removed' : 'entfernt'} · sha256:${fp}]`)
     }
   }
   return out
 }
 
 /** A copy of any JSON-like value with every string redacted. */
-export async function redactDeep(value: unknown, hits: SecretHit[]): Promise<unknown> {
+export async function redactDeep(value: unknown, hits: SecretHit[], lang: Lang = 'de'): Promise<unknown> {
   if (typeof value === 'string') {
-    return hasSecret(value) ? redactText(value, hits) : value
+    return hasSecret(value) ? redactText(value, hits, lang) : value
   }
   if (Array.isArray(value)) {
     const out: unknown[] = []
-    for (const item of value) out.push(await redactDeep(item, hits))
+    for (const item of value) out.push(await redactDeep(item, hits, lang))
     return out
   }
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = {}
-    for (const [key, item] of Object.entries(value)) out[key] = await redactDeep(item, hits)
+    for (const [key, item] of Object.entries(value)) out[key] = await redactDeep(item, hits, lang)
     return out
   }
   return value

@@ -114,6 +114,24 @@ export function hasSufficientSessionEvidence(entry) {
 /** A masking error must stop a rewrite, never demote a valid line to malformed. */
 export class SessionMaskError extends RangeError {}
 
+// Marks the placeholder row an ordinary read returns past the masking limit.
+// A symbol: it survives object spread and never reaches the JSON on disk.
+const WITHHELD = Symbol('learnings.withheld');
+
+/**
+ * Refuse a destructive write of placeholder rows: the text on disk is the only
+ * copy (#2535). Ceiling: one such row stops every rewrite of its store until it
+ * is shortened by hand. Revisit if a real store ever hits the limit.
+ */
+export function assertNoWithheldRows(rows) {
+  const row = rows.find((entry) => entry?.[WITHHELD]);
+  if (row) {
+    throw new SessionMaskError(
+      `Learning ${row.id} exceeds the session masking limit; refusing to overwrite it with a placeholder`
+    );
+  }
+}
+
 // Only use identifiers attached to this learning. A historical public twin
 // may have lost its provenance, while the private row still supplies it.
 export function sessionMask(rows) {
@@ -935,6 +953,7 @@ export function normalizeLearning(entry, { redactDiagnostics = false, strictHard
           // A generic reader must not lose the row or publish unmasked text.
           const { id, type, scope, confidence, created_at, expires_at, schema_version, anonymized, anonymization_version } = normalized;
           return {
+            [WITHHELD]: true,
             id, type, scope, confidence, created_at, expires_at, schema_version, anonymized, anonymization_version,
             host_class: '<redacted>', subject: '<redacted>', insight: '<redacted>', evidence: '<redacted>',
             source_session: '<redacted>', evidence_sessions: [],

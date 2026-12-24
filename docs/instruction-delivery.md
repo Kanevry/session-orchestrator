@@ -9,9 +9,18 @@
 rule-loader should be wired into a second delivery path. The measurement says it
 should not. The reasoning is in [§5](#5-recommendation).
 
+> **Update 2026-12-22 (#2309).** §1–§5 are the 2026-07-30 record. The injected block
+> is now capped at 30,000 bytes of rule text, and `--native-rules` leaves out what the
+> recipient loads itself. The upstream docs settle part of §4.2: subagents load the
+> project rules at startup, while the built-in `Explore` and `Plan` and agents with
+> `omitClaudeMd: true` do not (https://code.claude.com/docs/en/sub-agents § What loads
+> at startup). For those three the block is the only delivery at startup.
+
 ---
 
 ## 1. The measured status quo
+
+> Dated 2026-07-30. Current state: the update note at the top of this file (#2309).
 
 `.claude/rules/` holds **26 files, 169,961 bytes**:
 
@@ -260,6 +269,8 @@ that depends on them must verify them against upstream documentation first.
 ---
 
 ## 5. Recommendation
+
+> Dated 2026-07-30. The block is now capped and deduplicated, see the update note at the top (#2309).
 
 > ## RECOMMENDATION: Do **not** build a second delivery path. Shrink the corpus instead.
 >

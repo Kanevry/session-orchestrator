@@ -78,7 +78,7 @@ import {
   withLearningsLock,
 } from './io.mjs';
 import { redactHomeDir } from '../common.mjs';
-import { hasSufficientSessionEvidence } from './schema.mjs';
+import { assertNoWithheldRows, hasSufficientSessionEvidence } from './schema.mjs';
 import { assertStoreRoleUsable, isCanonicalStore, resolveStoreRole } from './store-role.mjs';
 
 /**
@@ -560,6 +560,8 @@ async function sweepExpiredLearningsUnlocked({
     (Number.isFinite(graceDays) && graceDays >= 0 ? graceDays : DEFAULT_GRACE_DAYS) * MS_PER_DAY;
 
   const { entries, malformed, malformedLineNumbers } = await readLearnings(filePath);
+  // Before the archive append: an expired placeholder row would be archived.
+  assertNoWithheldRows(entries);
 
   const keep = [];
   const archiveBatch = [];
@@ -720,6 +722,8 @@ async function pruneLearningsUnlocked({
   if (expectedGeneration !== undefined && generation !== expectedGeneration) {
     throw new StoreGenerationMismatchError(filePath, expectedGeneration, generation);
   }
+  // Also when the caller passes its own copies: the store row is the original.
+  assertNoWithheldRows(current);
   const next = entries ?? current;
 
   if (next.length === 0 && current.length === 0) {

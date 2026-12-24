@@ -133,6 +133,20 @@ const QUALITY_GATE_EVENTS = new Set([
 ]);
 
 /**
+ * Why a window holds no gate verdict although gates were started (#2230, #2569):
+ * a `.skipped` run checked nothing. It stays outside QUALITY_GATE_EVENTS, because
+ * its `exit_code: 0` would score it as a pass. '' when none was skipped.
+ *
+ * @param {object} ctx
+ * @param {(e: object) => boolean} [filter]
+ * @returns {string}
+ */
+function skippedGateNote(ctx, filter = () => true) {
+  const n = eventsInWindow(ctx.events, ctx.window, (e) => e.event === 'orchestrator.quality_gate.skipped' && filter(e)).length;
+  return n > 0 ? ` ${n} gate run(s) ended as skipped: no check ran, so nothing was verified.` : '';
+}
+
+/**
  * rubric-v3 § 1 "Failed gate event" (#1487): a quality_gate event is failed
  * when its exit code is non-zero, when its timeout ladder killed it
  * (`timed_out: true`), or when the gate itself recorded the run as
@@ -286,7 +300,7 @@ export function scoreVerificationEvidence(ctx) {
       id,
       method,
       status: 'cannot-determine',
-      evidence: `attribution: time-window. 0 quality_gate events in window but total_files_changed=${filesChanged ?? 'n/a'} — verification evidence unavailable.`,
+      evidence: `attribution: time-window. 0 quality_gate events in window but total_files_changed=${filesChanged ?? 'n/a'} — verification evidence unavailable.${skippedGateNote(ctx)}`,
     };
   }
 
@@ -412,7 +426,7 @@ export function scoreGateHealth(ctx) {
       id,
       method,
       status: 'cannot-determine',
-      evidence: `attribution: time-window. ${totalWaves ?? 'n/a'} wave(s) ran but 0 full-gate events in window — gate health unknown.`,
+      evidence: `attribution: time-window. ${totalWaves ?? 'n/a'} wave(s) ran but 0 full-gate events in window — gate health unknown.${skippedGateNote(ctx, (e) => e.variant === 'full-gate')}`,
     };
   }
 

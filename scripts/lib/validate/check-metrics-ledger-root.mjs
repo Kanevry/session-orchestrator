@@ -105,6 +105,7 @@ export const ALLOWLIST = Object.freeze({
   'scripts/lib/quality-gates-cache.mjs':
     'INTENDED-LOCAL: cache keyed to this tree\'s session start ref and dependency hash',
   'scripts/lib/scope-baseline.mjs': 'NOT-A-SINK: an exclusion glob for drift counting',
+  'scripts/lib/setup-precheck.mjs': 'NOT-A-SINK: the .gitignore patterns stage 0 of /session appends',
   'scripts/lib/ux-grill/manifest.mjs': 'NOT-A-SINK: a .gitignore line for the run-artifact dir',
   'scripts/lib/vault-mirror/retention.mjs': 'NOT-A-SINK: text inside a generated note body',
   'scripts/lib/wave-transcript-tail.mjs': 'NOT-A-SINK: help text',

@@ -55,7 +55,7 @@ The coordinator determines each agent's status after the wave completes:
 3. **Recovery protocol**:
    - FAILED agent → log in STATE.md, add fix task to next wave with corrected instructions, AND auto-create a carryover issue (see "Carryover Auto-Create" below) the first time this task is marked FAILED (check STATE.md Wave History for a prior `→ issue #NNN` on this task before filing).
    - PARTIAL agent → carry forward remaining work with context
-   - SPIRAL agent → revert the agent's changes (`git checkout -- <affected-files>` or `git stash` the agent's worktree), narrow scope to a single file or function, re-dispatch in next wave. If the task spiraled twice, escalate to the user AND auto-create a carryover issue (see "Carryover Auto-Create" below).
+   - SPIRAL agent → revert the agent's changes (`git checkout -- <affected-files>` or `git -C <agent-worktree> stash push -- <affected-files>`), narrow scope to a single file or function, re-dispatch in next wave. If the task spiraled twice, escalate to the user AND auto-create a carryover issue (see "Carryover Auto-Create" below).
 
 ### Carryover Auto-Create (#261)
 

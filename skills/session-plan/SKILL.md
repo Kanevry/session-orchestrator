@@ -27,7 +27,7 @@ description: >
 Before any Phase 1 work, run the parallel-aware preamble per `skills/_shared/parallel-aware-preamble.md`. The preamble detects other active sessions in the worktree-family via `findPeers(repoRoot, { mySessionId })`, classifies the caller's mode via `classifyMode(callerMode)` against the exclusivity-matrix, and either:
 
 - Returns `PASS_THROUGH` (no other session / `always-ok` mode) → continue to Phase 1
-- Returns `EXCLUSIVE_BLOCKED` → fires Exclusive-Conflict AUQ from `skills/_shared/parallel-aware-auq.md`
+- Also run `node "${CLAUDE_PLUGIN_ROOT}/scripts/session-mode-gate.mjs" --mode <type> --repo-root <project root> --running`. `<type>` is THIS session's type from session-start or the agreed plan; take it from STATE.md only when this session resumes exactly that plan (`status: active` or `paused`), and skip the call when neither applies: a foreign or finished plan would record a type that blocks others. `EXCLUSIVE_BLOCKED` → print one line naming `blockingSession` and continue; non-zero exit → one WARN line and continue
 - Returns `PROMOTION_OFFER` → fires Worktree-Promotion AUQ (via `enterWorktree()` from `scripts/lib/autopilot/worktree-pipeline.mjs` — see `parallel-aware-auq.md` outcome-handling)
 
 On any non-PASS_THROUGH outcome that does not result in immediate exit, append a Deviation to STATE.md via `appendDeviationOnDisk(repoRoot, isoTimestamp, message)` from `scripts/lib/state-md.mjs`.
@@ -178,7 +178,7 @@ Before assigning tasks to waves, discover available agents for this session:
    - For plugin agents: check the agent is registered (contains `:` separator)
    - `cursor:<model>` still parses, but the channel is closed (#2558). Treat it as unavailable: warn the user and use the fallback below.
    - For `agy:<model>`: macOS, `agy` 1.6.0 or later on `PATH` (`agy --version`; an older one ends as `exit-nonzero`, #2549) and the model listed by `agy models` (the listing only answers for a logged-in account). Read `agy usage` before and after the wave; the quota is shared by every session on the account.
-   - For `codex:<model>`: `codex --version` answers. Login, quota and model ID show only at dispatch; the plugin never picks or switches the account.
+   - For `codex:<model>`: `codex --version` answers. The channel is measured with codex-cli 0.179.0; an older version that does not know one of its switches ends every run as `exit-nonzero`. Login, quota and model ID show only at dispatch; the plugin never picks or switches the account.
    - If the agent doesn't exist — or the foreign channel is unavailable (binary missing / not logged in) — warn the user and fall back to auto-discovery for that role (same fallback shape in both cases; never hard-fail the plan)
    - **Two constraints the plan must carry into the wave, both owned by `skills/wave-executor/wave-loop.md` § Third branch: foreign-model dispatch** (one place owns the contract — do not restate it here): an `agy:<model>` or `codex:<model>` mapping is INERT for any `never_foreign` role (impl-core, security-review, migration, release, secrets, incident, refactor-crosscut, plus the agent-mapping keys security, db, compliance — the adapter refuses it), and every foreign run requires a MANDATORY Claude semantic diff-review before merge-back. Plan the review as work, not as a formality.
 

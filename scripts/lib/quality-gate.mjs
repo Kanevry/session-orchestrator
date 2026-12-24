@@ -86,6 +86,7 @@ export { redactDiagnosticsBundle } from './quality-gate/diagnostics.mjs';
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
+import { resolveStage0Skips } from './setup-precheck.mjs';
 
 /** Gate execution order — fail-fast on the first non-zero exit. */
 const GATE_ORDER = /** @type {const} */ (['lint', 'typecheck', 'test']);
@@ -273,7 +274,7 @@ export function loadCommandsFromSessionConfig(repoRoot) {
  * @returns {{lint: string, typecheck: string, test: string}}
  */
 function resolveCommands(override, repoRoot) {
-  const sessionCfg = loadCommandsFromSessionConfig(repoRoot);
+  const sessionCfg = resolveStage0Skips({ repoRoot, commands: loadCommandsFromSessionConfig(repoRoot) });
   const pick = (key) => {
     if (override && typeof override[key] === 'string' && override[key].trim()) {
       return override[key];
@@ -949,11 +950,11 @@ export function admitRerunSkipped(value) {
  *   (`spawnInGroup` only starts its kill ladder on timeout or overflow, and
  *   both force a non-zero exit code).
  */
-async function emitGateEvent(repoRoot, ok, attempts, gate, counts, killRun = null, startedMs = null) {
+async function emitGateEvent(repoRoot, ok, attempts, gate, counts, killRun = null, startedMs = null, verdict = null) {
   try {
     const waveNumber = resolveWaveNumber(repoRoot);
     await emitEvent(
-      `orchestrator.quality_gate.${ok ? 'passed' : 'failed'}`,
+      `orchestrator.quality_gate.${verdict ?? (ok ? 'passed' : 'failed')}`,
       {
         variant: 'auto-fix-loop',
         exit_code: ok ? 0 : 1,
@@ -1004,6 +1005,7 @@ async function emitGateEvent(repoRoot, ok, attempts, gate, counts, killRun = nul
  * @returns {Promise<{
  *   ok: boolean,
  *   attempts: number,
+ *   skipped?: true,       — every command is `skip`: nothing was verified
  *   finalFailure?: { gate: string, exitCode: number, output: string, changedFiles: string[] },
  *   diagnosticsBundlePath?: string,
  * }>}
@@ -1075,6 +1077,11 @@ export async function runQualityGateWithRetry(opts) {
 
     for (const gate of GATE_ORDER) {
       const cmd = commands[gate];
+      // "No check" is a value, not a command to run (#2230).
+      if (cmd === 'skip') {
+        process.stderr.write(`🔁 quality-gate attempt ${attempt}/${totalAttempts} (gate=${gate}): skipped (no check configured)\n`);
+        continue;
+      }
       // `await` inside `for…of` is deliberate: the gates are fail-fast and
       // SEQUENTIAL (lint → typecheck → test), exactly as the synchronous path
       // ran them. Parallelising them would change the contract, not the plumbing.
@@ -1108,6 +1115,12 @@ export async function runQualityGateWithRetry(opts) {
     // Non-fatal by construction: an unmeasured, unparseable or inconsistent
     // run yields null, which the emitter omits rather than zero-fills.
     testCounts = suiteCountsFromOutput(testOutput);
+
+    if (gateFailure === null && GATE_ORDER.every((gate) => commands[gate] === 'skip')) {
+      // Nothing ran: no green SHA and no `.passed` record (#2230).
+      await emitGateEvent(repoRoot, true, attempt, null, null, null, startedMs, 'skipped');
+      return { ok: true, skipped: true, attempts: attempt };
+    }
 
     if (gateFailure === null) {
       // All gates passed this attempt.

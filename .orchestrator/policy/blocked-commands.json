@@ -57,6 +57,33 @@
       "rationale": "Force-clean including directories amplifies the blast radius of git-clean-force, removing entire untracked directory trees. Blocked per PSA-003."
     },
     {
+      "id": "git-stash-whole-tree",
+      "type": "stash-whole-tree",
+      "pattern": "git stash [push|save] without a path",
+      "severity": "block",
+      "class": "recoverable",
+      "rationale": "A stash without a path takes every uncommitted change in the tree, also those of a parallel session, which then looks at files without its work. The guard reads `git status`, not who made a change. Name your own files: `git stash push -- <path> …`; to compare with the committed state without a stash, `git show HEAD:<path>`. If the tree is not measurable, write the directory literally (`git -C <dir> stash push -- <path>`).",
+      "sources": ["#2414", "PSA-003"]
+    },
+    {
+      "id": "git-add-all",
+      "type": "add-whole-tree",
+      "pattern": "git add -A|--all|.|:/ or git commit -a",
+      "severity": "warn",
+      "class": "recoverable",
+      "rationale": "This stages whatever the tree holds, also files of a parallel session. Stage your own files by name (`git add <path> …`) or read `git diff --cached` before the commit.",
+      "sources": ["#2414", "PSA-004"]
+    },
+    {
+      "id": "git-no-verify",
+      "type": "hooks-skipped",
+      "pattern": "git commit|push that skips the git hooks",
+      "severity": "block",
+      "class": "recoverable",
+      "rationale": "The hooks hold the secret scan, the commit checks and the pre-push gate; a skipped hook destroys no file, but nothing checked the commit. Run the same command without the skip, read the hook output and fix what it names. If the hook itself is broken, report its output and let the operator decide.",
+      "sources": ["#2414"]
+    },
+    {
       "id": "git-stash-any",
       "pattern": "git stash",
       "severity": "warn",

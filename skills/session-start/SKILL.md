@@ -28,7 +28,13 @@ Before anything else, read and internalize `soul.md` in this skill directory. It
 
 ## Phase 0: Bootstrap Gate
 
-Read `skills/_shared/bootstrap-gate.md` and execute the gate check. If the gate is CLOSED, invoke `skills/bootstrap/SKILL.md` and wait for completion before proceeding. If the gate is OPEN, evaluate the Operations route below. When that route does not apply, continue to Phase 0.5 and then Phase 1.
+Read `skills/_shared/bootstrap-gate.md` and execute the gate check. If the gate is CLOSED, run the exclusivity gate of Phase 0.5 first (`EXCLUSIVE_BLOCKED` → handle it as there; nothing is written beside a running `/bootstrap`), then **stage 0** (#2230) instead of an interview. It asks nothing, also under `claude -p`:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/setup-precheck.mjs" --apply --repo-root "$PWD"
+```
+
+Show its lines in the operator's language, the first one first (what was created and committed, and how to undo it), re-run the gate check and continue into the session. Do not ask to confirm the defaults. Exit 1 (`refused`) → run the exclusivity gate again with `--release`, report the reason and stop; do not bootstrap around it. Owner profile, stack scaffold and tiers stay available through `/bootstrap`. If the gate is OPEN, evaluate the Operations route below. When that route does not apply, continue to Phase 0.5 and then Phase 1.
 
 <HARD-GATE>
 Do NOT proceed past Phase 0 if GATE_CLOSED. There is no bypass. Refer to `skills/_shared/bootstrap-gate.md` for the full HARD-GATE constraints.
@@ -55,6 +61,8 @@ When its conditions are absent, continue to Phase 0.5 unchanged.
 > Skip silently when `persistence: false` in Session Config.
 
 Before Phase 1, run the parallel-aware preamble per `skills/_shared/parallel-aware-preamble.md`. The preamble detects other active sessions in the worktree-family, classifies the caller mode against the exclusivity-matrix, and fires the appropriate AUQ on conflict.
+
+**Exclusivity gate first (#2337).** In the coordinator, never in a subagent, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/session-mode-gate.mjs" --mode <sessionType> --repo-root <project root>` (`sessionType` from `scripts/resolve-session-invocation.mjs`). It records the type, so peers see it, and prints JSON. `indeterminate` or a non-zero exit → one WARN line with the reasons, continue. `EXCLUSIVE_BLOCKED` → fire the Exclusive-Conflict AUQ with its `blockingSession`. With no operator who can answer (headless `claude -p` / `codex exec`, or a lead-run session that may not ask): report the blocking session id, mode and folder, and end the session. Never force past it, never release or edit the peer's records. This verdict replaces any exclusivity verdict of the preamble; the preamble still decides the promotion offer. **Every way out before a plan is agreed** (a promotion answered with "Abbrechen", no work scope, the operations route after stage 0) runs the same command with `--release`, or the open window keeps its type and blocks others.
 
 This runs BEFORE the local session-lock acquire in Phase 1.2 — the preamble's cross-worktree detection is broader than `acquire()`'s single-worktree check. When the preamble returns `PROMOTION_OFFER` and the user picks "Worktree anlegen + starten", Phase 1.2 will be skipped entirely (the new worktree's own session-start performs it).
 
@@ -228,6 +236,8 @@ If `.orchestrator/steering/` is absent or all three files are empty, proceed dir
 
 ## Phase 3: VCS Deep Dive (parallel)
 
+> **No remote (#2230).** First run `node "${CLAUDE_PLUGIN_ROOT}/scripts/setup-precheck.mjs" --repo-root "$PWD" --json`. When its `vcs` item has `value: "none"` (no git remote; `status: unknown` is not that), skip this phase and every `glab`/`gh` call with one line: `No git remote: issues, MRs and CI skipped.` A `*-command: skip` item is "no check", not a missing binary.
+
 > **VCS Reference:** Detect the VCS platform per the "VCS Auto-Detection" section of the gitlab-ops skill.
 > Use CLI commands per the "Common CLI Commands" section. For cross-project queries, see "Dynamic Project Resolution."
 
@@ -246,7 +256,7 @@ Group issues by:
 
 ## Phase 4: SSOT & Environment Check
 
-> Always runs; every finding is a NON-BLOCKING banner in the Session Overview (never a gate — the Full Gate is the Quality wave's job). Covers SSOT freshness, the Baseline quality commands (resolved `.orchestrator/policy/quality-gates.json` → Session Config → defaults, each availability-checked with `command -v`), Pencil design status, plugin freshness, and the banner-probe family registered in `scripts/lib/session-start-probes.mjs` (bootstrap-lock-freshness, vault-staleness, telemetry-flush-health, ci-status, qg-command-drift, peer-cards, loop-readiness, instruction-budget, maintenance-due, sessions-staleness, sessions-integrity, owner-config, runtime-readiness, moc-staleness, context-coverage, claude-md-budget-lint, tests:src-ratio, project-hygiene, mirror-issues, git-config-drift, events-retention, security-pulse, instruction-file — 23 total). Per-probe module path, return contract and exact banner wording: [`references/phase-4-ssot-environment-check.md`](references/phase-4-ssot-environment-check.md).
+> Always runs; every finding is a NON-BLOCKING banner in the Session Overview (never a gate — the Full Gate is the Quality wave's job). Covers SSOT freshness, the Baseline quality commands (resolved `.orchestrator/policy/quality-gates.json` → Session Config → defaults, each availability-checked with `command -v`), Pencil design status, plugin freshness, and the banner-probe family registered in `scripts/lib/session-start-probes.mjs` (bootstrap-lock-freshness, vault-staleness, telemetry-flush-health, ci-status, qg-command-drift, peer-cards, loop-readiness, instruction-budget, maintenance-due, sessions-staleness, sessions-integrity, owner-config, runtime-readiness, moc-staleness, context-coverage, claude-md-budget-lint, tests:src-ratio, project-hygiene, mirror-issues, git-config-drift, bypass-rm-variable, events-retention, security-pulse, instruction-file — 24 total). Per-probe module path, return contract and exact banner wording: [`references/phase-4-ssot-environment-check.md`](references/phase-4-ssot-environment-check.md).
 
 ## Phase 4.5: Resource Health (v3.1.0)
 

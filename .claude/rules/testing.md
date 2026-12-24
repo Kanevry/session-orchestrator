@@ -46,6 +46,7 @@ Fixtures for producer/consumer formats (`sessions.jsonl`, `learnings.jsonl`, on-
 
 - Keep the golden record's exact field set, ordering, and optional-field presence; strip only secrets/PII.
 - When the writer's schema changes, re-harvest the golden record instead of patching the fixture by hand.
+- A fixture that runs git uses only options the CI image knows (Debian bookworm, git 2.39.5, measured 2026-11-08). A newer option such as `git worktree add --orphan` (2.42) is green locally and red in CI.
 
 ## Integration Test Patterns
 - Use `supertest` for HTTP endpoint testing in Express services.
@@ -350,7 +351,7 @@ See `rules/opt-in-stack/backend.md` BE-012 for the wrapper contract the test mus
 
 ### Negative-Assertion Fake-Regression Check
 
-For any "X is NOT present" assertion (drift guard, absence check), run a fake-regression in the quality gate: temporarily reintroduce X, confirm the test goes RED, then revert to green. A green test alone NEVER proves the guard bites — only a red-on-drift observation does. Critical for drift guards added in the SAME session that fixes the drift.
+For any "X is NOT present" assertion (drift guard, absence check), run a fake-regression in the quality gate: temporarily reintroduce X, confirm the test goes RED, then revert to green. A green test alone NEVER proves the guard bites — only a red-on-drift observation does. Red alone does not say why: switch off exactly the new branch and read the failure message. Critical for drift guards added in the SAME session that fixes the drift.
 
 ### Security Tests Must Not Encode the Vulnerability
 

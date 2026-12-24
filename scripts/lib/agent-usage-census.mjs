@@ -45,7 +45,7 @@
  * ## Unreadable lines
  *
  * Every line is parsed; a line that does not parse is skipped AND counted in
- * `malformed_lines` (measurement-discipline.md § Unlesbare JSONL-Zeilen). A
+ * `malformed_lines`, so a damaged file does not look like an empty one. A
  * meta.json that is missing or unreadable puts the run under `(no-meta)` /
  * `(unreadable-meta)` rather than dropping it.
  *

@@ -76,6 +76,15 @@ const CLI_REF_RE = /^[A-Za-z0-9._-]{1,100}[!#][1-9]\d{0,8}$/;
  * @property {boolean} info    unmarked evidence line, see isInfoLine (#1794)
  */
 
+/**
+ * The two mandatory sections (#1950), each with its German title (reported when
+ * missing) and the English one a session writes for a non-German operator.
+ */
+const REQUIRED_SECTIONS = [
+  ['Entscheidungen für dich', 'Decisions for you'],
+  ['Nicht geprüft', 'Not checked'],
+];
+
 /** Missing mandatory handover headings (#1950); fenced examples are not body sections. */
 export function missingHandoverSections(content) {
   const titles = [];
@@ -86,9 +95,9 @@ export function missingHandoverSections(content) {
     const heading = HEADING_RE.exec(line);
     if (heading) titles.push(heading[2].trim());
   }
-  return ['Entscheidungen für dich', 'Nicht geprüft'].filter(
-    (title) => !titles.some((heading) => new RegExp(`^${title}(?:$|\\s|:)`, 'i').test(heading)),
-  );
+  return REQUIRED_SECTIONS.filter(
+    (spellings) => !titles.some((heading) => new RegExp(`^(?:${spellings.join('|')})(?:$|\\s|:)`, 'i').test(heading)),
+  ).map(([title]) => title);
 }
 
 /**

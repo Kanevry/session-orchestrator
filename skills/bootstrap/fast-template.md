@@ -201,7 +201,8 @@ Vendor the canonical always-on rules from the plugin's `rules/` library into `$R
 Standalone Fast uses ordinary plugin rules without private archetype selection;
 inherited Fast passes the confirmed contract ID and records all created paths.
 
-Idempotency is handled by the writer itself:
+For an archetype exclusion, the writer removes only previous plugin copies. Required basenames stay selected.
+The writer handles selected rules as follows.
 - Missing → create
 - Exists, plugin-owned (the `<!-- source: session-orchestrator plugin ... -->` header is on line 1, or is the first line after a line-1 frontmatter's closing `---` — `isPluginOwnedContent()`, #1449) and byte-identical → skip silently
 - Exists, plugin-owned and stale → overwrite (the plugin copy is canonical)
@@ -230,7 +231,15 @@ fi
 ```
 
 The command prints a JSON report and exits non-zero on any error. At standalone
-Fast tier the lock and selected ID are absent, so scoped rules are skipped.
+Fast tier the lock and selected ID are absent. The writer infers `docs-vault`
+only if all three Session Config gate commands are each a lone `echo` of one
+word or one quoted text. With an
+unknown archetype, only allowlisted rules are skipped by the filter.
+Report excluded plugin copies in `removed[]` to the operator. If
+`archetype.source` is `inferred`, name the detected archetype (`archetype.id`)
+and the rules it leaves out (`archetype-excluded` in `skipped[]`), also when
+`removed[]` is empty; a wrong detection is fixed by setting the archetype in
+`.orchestrator/bootstrap.lock`.
 Inherited Fast delivers private required targets through the same writer.
 
 Surface `errors[]` and `sanitizer[]` to the operator. `sanitizer[]` (issue #1098) carries `{file, line, kind, text}` records for citations that read fine inside the plugin repo and dangle once vendored (`repo-local-path`, `unresolvable-see-also`); the CLI also prints each to stderr as `rules-sync: sanitizer <kind> <file>:<line> — <text>`. **Report it, do not act on it automatically** — it never rewrites content and never changes the exit code, so a human decides whether the citation is a leak.
@@ -282,6 +291,29 @@ if [[ "$_LOCK_CREATED" = true ]]; then BOOTSTRAP_FILES+=(.orchestrator/bootstrap
 Set `source`:
 - `claude-init` if the instruction file contained `## Session Config` before Step 2b's sentinel check (i.e., `claude init` populated it)
 - `plugin-template` if the sentinel was absent and the fallback path wrote the block
+
+## Step 5b: Dispatcher Autonomy `off` (no question)
+
+Write the committed block before the commit (#2230). A block that exists stays as it is.
+
+```bash
+export PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" REPO_ROOT
+node --input-type=module <<'NODE' || exit 2
+import { pathToFileURL } from 'node:url';
+const from = (rel) => import(pathToFileURL(`${process.env.PLUGIN_ROOT}/scripts/lib/${rel}`).href);
+const { writeDispatcherAutonomyBlock } = await from('config/dispatcher-autonomy-capture.mjs');
+const { resolveInstructionFile } = await from('common.mjs');
+const { detectPlatform, resolveConfigFile } = await from('platform.mjs');
+const root = process.env.REPO_ROOT;
+const prefer = resolveConfigFile(detectPlatform(root)) === 'AGENTS.md' ? 'agents' : 'claude';
+const file = resolveInstructionFile(root, { prefer })?.path;
+if (file) {
+  const result = writeDispatcherAutonomyBlock({ claudeMdPath: file, autonomy: 'off' });
+  process.stdout.write(`${JSON.stringify(result)}\n`);
+  if (result.error) process.exitCode = 1;
+}
+NODE
+```
 
 ## Step 6: Initial Git Commit
 

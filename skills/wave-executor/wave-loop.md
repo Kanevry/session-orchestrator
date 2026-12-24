@@ -32,6 +32,14 @@ After each wave, provide a brief status:
 - Design: [aligned/drift/mismatch — or N/A if not Impl-Core/Impl-Polish or no pencil config]
 - Scaling: [unchanged / reduced to N / increased to N] — [reason]
 - Adaptations for Wave [N+1] ([NextRole]): [none / list changes]
+- [line printed by issue-balance, verbatim]
+```
+
+The last line is the issue balance so far (#2174); it never blocks a wave:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/issue-balance.mjs" --no-repo --session-id <session-id> --raw-session-id <rawSessionId> \
+  --done <issues finished so far> --followups <follow-ups filed so far> [--finding-session]
 ```
 
 Use the absolute path from the Plugin root line of the loading SKILL.md for `${CLAUDE_PLUGIN_ROOT}`.

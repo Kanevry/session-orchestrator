@@ -92,6 +92,13 @@
  *                            any other key drops ONLY this section)
  *   quota-routing:          (optional host default for quota routing — #2485)
  *     agy-model: string     (used when agent-mapping has no agy entry)
+ *   review-checks:          (optional; host-local consent to paid review checks — #2565)
+ *     responses-repos: string[]  (repo roots or folders above them, each absolute or
+ *                            `~/`-prefixed, for which scripts/review-checks.mjs may send paid
+ *                            requests over `channel: responses`. No env and no Session Config
+ *                            tier, and read only from the account's own ~/.config: a cloned repo
+ *                            must not agree for its reader. Absent = no
+ *                            request. An invalid entry or any other key drops ONLY this section)
  *   quality:                (optional; host-local quality-sweep autonomy — #2391)
  *     autonomy: string      (resolver enum report | propose | act; precedence env
  *                            SO_QUALITY_AUTONOMY > this > propose, see
@@ -113,7 +120,8 @@
  *   validateOwnerConfig(obj)   — pure validation, no I/O; thin wrapper over validateOwnerSections
  *   loadOwnerConfig({path?})   — reads file; per-section tolerance for OPTIONAL
  *                                sections (paths/dispatcher/vault-integration/drift-check/learnings/hooks/
- *                                notifications/agent-caps/quality/quota-routing/vaults/baselines/vault-dirs) — #820
+ *                                notifications/agent-caps/quality/quota-routing/review-checks/
+ *                                vaults/baselines/vault-dirs) — #820
  *   writeOwnerConfig(config, {path?}) — validates, writes YAML, creates dir
  *   getDefaults()              — returns sensible default config object
  *   parseSwitch(value)         — on/off reader for SO_STOP_NOTIFICATION + notifications.stop (#1936)
@@ -310,9 +318,10 @@ const REQUIRED_SECTIONS = /** @type {const} */ (['owner', 'tone', 'efficiency', 
  * here so a valid `quality.autonomy: report` survives a whole-file discard
  * caused by another section instead of silently widening to `propose`.
  * `quota-routing` (#2485) has none. Without it only agent-mapping can supply an agy model.
+ * `review-checks` (#2565) has none: absent or dropped means no paid request.
  */
 export const OPTIONAL_OBJECT_SECTIONS = /** @type {const} */ (
-  Object.freeze(['paths', 'dispatcher', 'vault-integration', 'drift-check', 'learnings', 'hooks', 'notifications', 'agent-caps', 'quality', 'quota-routing'])
+  Object.freeze(['paths', 'dispatcher', 'vault-integration', 'drift-check', 'learnings', 'hooks', 'notifications', 'agent-caps', 'quality', 'quota-routing', 'review-checks'])
 );
 
 /**
@@ -395,6 +404,26 @@ const SECTION_ORDER = /** @type {const} */ ([
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+/** Validate an optional list of repo paths, each absolute or `~/`-prefixed. Null is absent. */
+function validateRepoPaths(label, repos, errors) {
+  if (repos === undefined || repos === null) return;
+  if (!Array.isArray(repos)) {
+    errors.push(`${label} must be a list of repo-root paths`);
+    return;
+  }
+  repos.forEach((entry, i) => {
+    if (typeof entry !== 'string' || entry.trim() === '') {
+      errors.push(`${label}[${i}] must be a non-empty string`);
+    } else if (/[\0\r\n]/.test(entry)) {
+      errors.push(`${label}[${i}] must not contain NUL, CR or LF`);
+    } else if (entry !== entry.trim()) {
+      errors.push(`${label}[${i}] must not contain leading or trailing whitespace`);
+    } else if (!isAbsolute(entry) && !entry.startsWith('~/')) {
+      errors.push(`${label}[${i}] must be absolute or start with ~/, got: ${JSON.stringify(entry)}`);
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -674,26 +703,7 @@ export function validateOwnerSections(obj) {
         // Every entry must be absolute or `~/`-prefixed — a relative entry
         // would resolve against whatever cwd the writer runs in. A bad entry
         // invalidates the whole section (fail-closed), never just that entry.
-        const repos = lr['inbox-repos'];
-        if (repos !== undefined && repos !== null) {
-          if (!Array.isArray(repos)) {
-            errors.push('learnings.inbox-repos must be a list of repo-root paths');
-          } else {
-            repos.forEach((entry, i) => {
-              if (typeof entry !== 'string' || entry.trim() === '') {
-                errors.push(`learnings.inbox-repos[${i}] must be a non-empty string`);
-              } else if (/[\0\r\n]/.test(entry)) {
-                errors.push(`learnings.inbox-repos[${i}] must not contain NUL, CR or LF`);
-              } else if (entry !== entry.trim()) {
-                errors.push(`learnings.inbox-repos[${i}] must not contain leading or trailing whitespace`);
-              } else if (!isAbsolute(entry) && !entry.startsWith('~/')) {
-                errors.push(
-                  `learnings.inbox-repos[${i}] must be absolute or start with ~/, got: ${JSON.stringify(entry)}`,
-                );
-              }
-            });
-          }
-        }
+        validateRepoPaths('learnings.inbox-repos', lr['inbox-repos'], errors);
         if (
           lr['store-role'] !== undefined &&
           lr['store-role'] !== null &&
@@ -806,6 +816,27 @@ export function validateOwnerSections(obj) {
       }
     }
     sections['quota-routing'] = { valid: errors.length === 0, errors };
+  }
+
+  // ── review-checks (optional; consent to paid review checks — #2565) ────────
+  // STRICT like learnings: one bad entry or a misspelt key drops the section,
+  // and without it scripts/review-checks.mjs sends nothing.
+  {
+    const errors = [];
+    const rc = obj['review-checks'];
+    if (rc !== undefined && rc !== null) {
+      if (!isPlainObject(rc)) {
+        errors.push('review-checks must be an object when present');
+      } else {
+        for (const key of Object.keys(rc)) {
+          if (key !== 'responses-repos') {
+            errors.push(`review-checks has unknown key ${JSON.stringify(key)} (only responses-repos is allowed)`);
+          }
+        }
+        validateRepoPaths('review-checks.responses-repos', rc['responses-repos'], errors);
+      }
+    }
+    sections['review-checks'] = { valid: errors.length === 0, errors };
   }
 
   // ── quality (optional; host-local quality-sweep autonomy — #2391) ─────────

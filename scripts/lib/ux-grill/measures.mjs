@@ -711,3 +711,57 @@ export function parseEvalOutput(stdout) {
   }
   return { ok: true, value };
 }
+
+// BV-004: CSS selectors only. Add role and accessible name when a page lacks stable selectors.
+export function primaryActionEval(selectors) {
+  return `Promise.all(${JSON.stringify(selectors)}.map(selector => new Promise(resolve => {
+    const missing = { selector, found: false, ratio: null, cut: null, covered: null };
+    function visible(element) {
+      for (let node = element; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden' ||
+            style.visibility === 'collapse' || Number(style.opacity) === 0) return false;
+      }
+      // Only its own box: a parent of height 0 can hold a visible positioned child.
+      const box = element.getBoundingClientRect();
+      return box.width > 0 && box.height > 0;
+    }
+    let element;
+    try {
+      element = Array.from(document.querySelectorAll(selector)).find(visible);
+    } catch {
+      return resolve(missing);
+    }
+    if (!element) return resolve(missing);
+    const observer = new IntersectionObserver(([entry]) => {
+      const box = entry.boundingClientRect;
+      // A fully offscreen target can have an empty intersection at (0, 0).
+      // Use the viewport edges in that case to avoid reporting a second cut.
+      const root = entry.rootBounds;
+      const outside = root && (box.right <= root.left || box.left >= root.right ||
+        box.bottom <= root.top || box.top >= root.bottom);
+      const rect = outside ? root : entry.intersectionRect;
+      const cut = {
+        top: Math.min(box.height, Math.max(0, rect.top - box.top)),
+        right: Math.min(box.width, Math.max(0, box.right - rect.right)),
+        bottom: Math.min(box.height, Math.max(0, box.bottom - rect.bottom)),
+        left: Math.min(box.width, Math.max(0, rect.left - box.left))
+      };
+      let covered = false;
+      if (getComputedStyle(element).pointerEvents === 'none') {
+        covered = null; // the hit test never returns such an element: not measurable
+      } else if (!outside && rect.width && rect.height) {
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        covered = !element.contains(hit) && !Array.from(element.labels || []).some(label => label.contains(hit));
+      }
+      clearTimeout(timer);
+      observer.disconnect();
+      resolve({ selector, found: true, ratio: entry.intersectionRatio, cut, covered });
+    });
+    const timer = setTimeout(() => {
+      observer.disconnect();
+      resolve(missing);
+    }, 2000);
+    observer.observe(element);
+  })))`;
+}

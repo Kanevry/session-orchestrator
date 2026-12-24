@@ -297,7 +297,8 @@ export function isForeignReceiptStore(storeRoot, repoRoot) {
 
 /**
  * May this Full Gate envelope become a receipt? Only a full-gate run whose three
- * checks each passed or were skipped, none of them killed, and no stub ran (an
+ * checks each passed or were skipped (at least one passed), none of them killed,
+ * and no stub ran (an
  * echo stub is a failed gate, session-end Phase 2.0a). Any other status — also
  * an unknown one — refuses.
  *
@@ -311,6 +312,8 @@ export function receiptWorthy(envelope) {
     const check = envelope[name];
     if (!isObj(check) || !['pass', 'skip'].includes(check.status) || check.timed_out === true) return false;
   }
+  // A run in which every check was skipped verified nothing (#2230).
+  if (['typecheck', 'test', 'lint'].every((name) => envelope[name].status === 'skip')) return false;
   return isObj(envelope.stubbed) && Object.keys(envelope.stubbed).length === 0;
 }
 

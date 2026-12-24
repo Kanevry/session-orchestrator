@@ -46,6 +46,7 @@ Read the complete /session argument text from UTF-8 stdin.
 Resolve the leading housekeeping, feature, deep or ultradeep token; preserve
 the rest as task context. Empty input defaults to deep. An invalid mode emits
 a warning and resolves to deep, as the session command has always specified.
+A leading pair such as housekeeping + deep sets executionRequest.shape to deep.
 A bare /session in a repo whose .orchestrator/metrics/sessions.jsonl holds no
 measured session adds defaultReason "no-session-history": ask for task and mode
 before starting. A linked git worktree reads its main checkout's ledger; an
@@ -103,6 +104,6 @@ if (options.help) {
   process.stdout.write(
     options.json
       ? `${JSON.stringify(resolved)}\n`
-      : `Session type: ${resolved.sessionType}${resolved.profile ? ` (profile: ${resolved.profile})` : ''}${resolved.defaultReason ? ` (default: ${resolved.defaultReason})` : ''}\nTask context: ${resolved.context}\n`,
+      : `Session type: ${resolved.sessionType}${resolved.profile ? ` (profile: ${resolved.profile})` : ''}${resolved.defaultReason ? ` (default: ${resolved.defaultReason})` : ''}${resolved.executionRequest ? `\nExecution shape: ${resolved.executionRequest.shape}` : ''}\nTask context: ${resolved.context}\n`,
   );
 }

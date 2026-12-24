@@ -343,6 +343,9 @@ export function _parseKV(lines) {
   return kv;
 }
 
+/** A blank line, a `# note`, an HTML comment or a quote: no content of a block, at any indent. */
+export const BLOCK_NOTE_RE = /^\s*(?:$|#(?!#)|<!--.*-->\s*$|>)/;
+
 /**
  * Render the YAML block form of an object-valued key in the inline form
  * `{ a: b, c: d }` that `_coerceObject` / `_coerceBoolObject` parse (#2422).
@@ -357,7 +360,7 @@ export function _parseKV(lines) {
  *
  * Reads only `lines`, the output of `_extractConfigSection`, so a block under
  * another `##` heading or inside an HTML comment stays inert. Children end at
- * the first non-blank line without indent. A child is read with `_matchKVLine`,
+ * the first line without indent that is no {@link BLOCK_NOTE_RE} line. A child is read with `_matchKVLine`,
  * the grammar `_parseKV` uses: plain, `- key:` and `- **key:**` forms, trailing
  * ` # …` comments and surrounding double quotes dropped, split at the FIRST
  * colon so channel values like `agy:gemini-4-neon-high` survive. A comment-only
@@ -383,7 +386,7 @@ export function _readBlockObject(lines, key) {
       inBlock = true;
       continue;
     }
-    if (!inBlock || line.trim() === '') continue;
+    if (!inBlock || BLOCK_NOTE_RE.test(line)) continue;
     if (!/^\s/.test(line)) {
       inBlock = false;
       continue;
@@ -467,6 +470,34 @@ export function collectUnparsableLines(content) {
   }
 
   return unparsable;
+}
+
+/**
+ * Indented gate-command lines that belong to no block: `_parseKV` skips them
+ * (#2515), so the gate silently runs another command (#2534). A line indented
+ * below a header (a key without a value) is that block's child and not listed.
+ *
+ * @param {string} content — full markdown document
+ * @returns {Array<{ line: number, key: string }>} 1-based document line numbers
+ */
+export function collectIgnoredGateLines(content) {
+  if (typeof content !== 'string' || content === '') return [];
+
+  const ignored = [];
+  const headerIndents = [];
+  for (const { lineNo, line } of liveBlockLines(content)) {
+    const indent = line.length - line.trimStart().length;
+    while (headerIndents.length > 0 && headerIndents.at(-1) >= indent) headerIndents.pop();
+    if (NESTED_BLOCK_HEADER_RE.test(line.replace(/\s+#.*$/, ''))) {
+      headerIndents.push(indent);
+      continue;
+    }
+    const key = _matchKVLine(line)?.key;
+    if (indent > 0 && headerIndents.length === 0 && GATE_COMMAND_KEYS.includes(key)) {
+      ignored.push({ line: lineNo, key });
+    }
+  }
+  return ignored;
 }
 
 /**

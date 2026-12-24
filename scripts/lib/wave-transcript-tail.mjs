@@ -9,7 +9,7 @@
  * wave completes — not during the agent's execution"*).
  *
  * Substrate (measured 2026-08-25):
- *   ~/.claude/projects/<encoded-repo-path>/<session-uuid>/subagents/
+ *   <Claude config dir>/projects/<encoded-repo-path>/<session-uuid>/subagents/
  *     agent-<id>.jsonl        — append-only NDJSON, flushed PER TURN
  *     agent-<id>.meta.json    — {"agentType","description","toolUseId",…}
  *   The `subagents/` directory does not exist until the first spawn, so the
@@ -53,7 +53,7 @@ import {
   readFileSync,
   readdirSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
+import { resolveClaudeConfigDir } from './claude-config-dir.mjs';
 import { join, relative, isAbsolute, sep } from 'node:path';
 
 import { emitEvent, eventsFilePath, sessionAttribution } from './events.mjs';
@@ -826,7 +826,7 @@ async function tailLoop({ intervalS }) {
   }
   process.on('exit', () => releaseSingleton(repoRoot));
 
-  const projectsDir = join(homedir(), '.claude', 'projects', encodeProjectDir(repoRoot));
+  const projectsDir = join(resolveClaudeConfigDir().dir, 'projects', encodeProjectDir(repoRoot));
   const resolved = resolveSessionId({ repoRoot, projectsDir });
   if (!resolved) {
     note('cannot resolve session UUID (env, session.lock, mtime probe all empty) — exiting fail-open');

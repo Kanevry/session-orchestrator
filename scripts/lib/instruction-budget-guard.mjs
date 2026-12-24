@@ -1669,7 +1669,7 @@ export function formatCalibrateInstruction(where = {}) {
  * that names measured vs. default and the calibrate CLI. Both kinds can appear
  * in the same message, each in its own wording.
  *
- * @returns {{ severity: 'warn', message: string } | null}
+ * @returns {{ severity: 'warn', message: string, facts: Array<{key: string, amount?: number}> } | null}
  *   null when disabled / off / every axis comfortably under its ceiling OR on
  *   any read failure. Since #1316 each of the four axes — directives, bytes,
  *   generated, path-scoped — raises the banner on its own (see
@@ -1679,8 +1679,7 @@ export function formatCalibrateInstruction(where = {}) {
  *   inside `writeApprovedRules` — after the operator had approved rules it
  *   refused to write. Since #1449 a rule whose frontmatter is not on line 1
  *   raises it too (one line naming the files), whether or not any axis is
- *   close. The RETURN SHAPE is unchanged (`{severity:'warn', message}` |
- *   null), so `session-start-probes.mjs` needs no new vocabulary.
+ *   close. The weekly gate uses the individual facts behind the message.
  */
 export function checkInstructionBudget(opts = {}) {
   let cfg;
@@ -1808,6 +1807,19 @@ export function checkInstructionBudget(opts = {}) {
 
   if (!anyOver && !nearCalibrated && !uncalibratedLine && !defectLine) return null;
 
+  // #2196: calibration changes the remedy, and crossing from near to over is news.
+  const facts = budget.defects.map(file => ({ key: `frontmatter:${file}` }));
+  // `axis` is a key of `calibrated`.
+  function addAxis(axis, amount, stage = 'over') {
+    facts.push({ key: `${axis}:${stage}${calibrated[axis] ? '' : ':uncalibrated'}`, amount });
+  }
+  if (budget.overDirectiveBudget) addAxis('directives', budget.totalDirectives);
+  if (budget.overByteBudget) addAxis('bytes', budget.totalBytes);
+  if (budget.overGeneratedBudget) addAxis('generated', budget.bySurface.generated.bytes);
+  if (budget.overPathScopedBudget || nearPathScoped) {
+    addAxis('pathScoped', budget.bySurface.pathScoped.bytes, nearPathScoped ? 'near' : 'over');
+  }
+
   const nearLine = nearCalibrated ? formatNearPathScopedLine(budget, opts.repoRoot) : null;
 
   // No calibrated breach: one block per finding — the near-threshold line
@@ -1815,6 +1827,7 @@ export function checkInstructionBudget(opts = {}) {
   if (!anyOver) {
     return {
       severity: 'warn',
+      facts,
       message: [
         ...(nearLine
           ? [
@@ -1883,5 +1896,5 @@ export function checkInstructionBudget(opts = {}) {
     ...(defectLine ? [defectLine] : []),
   ].join('\n');
 
-  return { severity: 'warn', message };
+  return { severity: 'warn', message, facts };
 }

@@ -91,7 +91,7 @@
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/de"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.28.0</span></span></a>
+    <a class="brand" href="/de"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.29.0</span></span></a>
     <nav class="nav" aria-label="Hauptnavigation">
       <a href="/guide#how-it-works" hreflang="en">Ablauf</a>
       <a href="/de/commands" aria-current="page">Befehle</a>
@@ -197,7 +197,7 @@
       <dt>Wann</dt><dd>Du nutzt session-orchestrator zum ersten Mal in einem Repository.</dd>
       <dt>Du bekommst</dt><dd>Eine CLAUDE.md (auf Codex und Pi AGENTS.md) mit einer Session Config und der Mindeststruktur für das Repository, committet. Du siehst die angelegten Dateien und den Commit-Hash.</dd>
       <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:bootstrap [--upgrade &lt;tier&gt;]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:bootstrap</code></dd><dt>Cursor</dt><dd><code>/bootstrap</code></dd><dt>Pi</dt><dd><code>/bootstrap</code></dd></dl></dd>
-      <dt>Wirkung</dt><dd><span class="touch touch-commits">Committet</span> <span class="asks">fragt vorher</span> <span class="touch-note">7 bis 9 Fragen zur Einrichtung; <code>/bootstrap --fast --no-interview</code> überspringt sie und nimmt sinnvolle Standardwerte</span></dd>
+      <dt>Wirkung</dt><dd><span class="touch touch-commits">Committet</span> <span class="asks">fragt vorher</span> <span class="touch-note">höchstens 2 Fragen zur Einrichtung; <code>/bootstrap --fast --no-interview</code> überspringt sie und nimmt sinnvolle Standardwerte</span></dd>
       <dt>Braucht</dt><dd>Ein Git-Repository.</dd>
       <dt>Danach</dt><dd>Starte mit <code>/session-orchestrator:session feature</code> deine erste Session.</dd>
       </dl>
@@ -771,7 +771,7 @@ expires-at: 2027-01-12</code></pre></li>
     </details>
     <details class="bg-detail">
       <summary>10 Hook-Ereignisse</summary>
-      <p>Zeitpunkte in Claude Code, an denen die Guards und die Session-Aufzeichnungen laufen. Codex nutzt sechs davon; Pi bildet fünf über eine Brücke ab. Der Schutz vor destruktiven Shell-Befehlen hat 18 Regeln. Bei aktivem Hook sperren 14 Regeln einen Befehl und 4 warnen.</p>
+      <p>Zeitpunkte in Claude Code, an denen die Guards und die Session-Aufzeichnungen laufen. Codex nutzt sieben davon; Pi bildet fünf über eine Brücke ab. Der Schutz vor destruktiven Shell-Befehlen hat 21 Regeln. Bei aktivem Hook sperren 16 Regeln einen Befehl und 5 warnen.</p>
       <ul class="chips"><li><code>SessionStart</code></li><li><code>SessionEnd</code></li><li><code>PreToolUse</code></li><li><code>PostToolUse</code></li><li><code>Stop</code></li><li><code>SubagentStop</code></li><li><code>PostToolUseFailure</code></li><li><code>PostToolBatch</code></li><li><code>SubagentStart</code></li><li><code>CwdChanged</code></li></ul>
     </details>
     <details class="bg-detail">

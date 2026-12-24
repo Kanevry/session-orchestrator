@@ -27,7 +27,7 @@ const SHARED_REFERENCES = new Set([
 
 // Group one-page guides without adding files to the directory edition.
 // Prefix each anchor with the skill name to distinguish identically named guides.
-const sharedGuides = /^skills\/(?:(?:brainstorm|debug|grill|peekaboo-driver|playwright-driver)\/soul|write-executable-plan\/plan-template)\.md$/;
+const sharedGuides = /^skills\/(?:(?:brainstorm|debug|grill|peekaboo-driver|playwright-driver)\/soul|write-executable-plan\/plan-template|ecosystem-health\/wizard|test-audit\/references\/campaign)\.md$/;
 
 function referenceSection(skill, file) {
   const path = posix.relative(sharedGuides.test(file) ? 'skills' : skill, file);

@@ -95,6 +95,7 @@ const execFileAsync = promisify(execFile);
 // ONE systemMessage. Adding a sixth banner in future therefore cannot
 // re-introduce the bug.
 const bannerLines = [];
+let commitRepeatState;
 
 /**
  * Coordinator-directed context for the single end-of-hook flush (#1138).
@@ -148,6 +149,25 @@ export function navigatorBannerLine(verdict) {
 function pushBanner(line) {
   if (typeof line !== 'string' || line.length === 0) return;
   bannerLines.push(line);
+}
+
+/**
+ * The one-line start hint of an unconfigured repo, with what the shared setup
+ * pre-check measured (#2230). Never throws; without a measurement it is the
+ * bare hint.
+ */
+async function newRepoHint(repoRoot, prefix, measure) {
+  let found = '';
+  if (measure) {
+    try {
+      const { runSetupPrecheck } = await import('../scripts/lib/setup-precheck.mjs');
+      const by = Object.fromEntries(runSetupPrecheck({ repoRoot }).items.map((i) => [i.key, i]));
+      const checks = ['test', 'typecheck', 'lint'].filter((key) => by[key]?.status === 'detected');
+      const remote = by.vcs?.status === 'detected' ? by.vcs.value.split(' ')[0] : (by.vcs?.value ?? 'unknown');
+      found = ` (remote: ${remote}, checks: ${checks.join(', ') || 'none found'})`;
+    } catch { /* the hint must never fail the start */ }
+  }
+  return `ℹ New here? Start with ${prefix}session — it sets up local defaults without asking${found}.`;
 }
 
 /** Oldest Bun release the plugin hooks support as their runtime (#2516). */
@@ -299,7 +319,15 @@ function flushBanner() {
   pendingAdditionalContext = null;
   try {
     writeSync(1, `${JSON.stringify(envelope)}\n`);
-  } catch { /* stdout closed — the hook is informational and never blocks */ }
+  } catch { commitRepeatState = undefined; } // Closed stdout consumed no weekly warning.
+}
+
+async function flushBannerAndCommit() {
+  flushBanner();
+  try {
+    await commitRepeatState?.();
+  } catch { /* repeat tracking must never block session start */ }
+  commitRepeatState = undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -1100,7 +1128,7 @@ async function main() {
   let bannerData = null;
   // #1559: a git repository with no bootstrap.lock — neither at its toplevel
   // nor under projectRoot (a bootstrapped sub-project) — has one first step,
-  // /bootstrap; /go and /close do not work before it. Judged at the toplevel
+  // /session, whose stage 0 sets it up without a question (#2230). Judged at the toplevel
   // too, so a session started in a subdirectory of a bootstrapped repo is not
   // told to bootstrap again; outside a git repository there is nothing to set up.
   const needsBootstrap = Boolean(topLevel)
@@ -1113,9 +1141,13 @@ async function main() {
     // only when blocked — then with the question tool, never as a prose list.
     // Before bootstrap, the setup step replaces it as the first action.
     const prefix = platform === 'codex' ? '$session-orchestrator:' : '/';
-    pushBanner(needsBootstrap
-      ? `ℹ New here? Start with ${prefix}bootstrap — it sets up this repo for session-orchestrator.`
-      : `🎯 Next step: name the command (${prefix}go, ${prefix}close) when nothing is blocked; read answers from config, STATE.md or git; when blocked, ask with the question tool, never as a prose list.`);
+    const setupHint = needsBootstrap
+      ? await newRepoHint(topLevel, prefix, !overBudget('setup_precheck', 0))
+      : null;
+    // Cursor forwards only model context from this hook, never systemMessage.
+    if (setupHint && platform === 'cursor') setAdditionalContext(setupHint);
+    pushBanner(setupHint
+      ?? `🎯 Next step: name the command (${prefix}go, ${prefix}close) when nothing is blocked; read answers from config, STATE.md or git; when blocked, ask with the question tool, never as a prose list.`);
   }
 
   // F1.3 cold-start abandonment fix (PRD 2026-05-21). Emit a one-shot
@@ -1273,6 +1305,8 @@ async function main() {
         branch,
         platform,
         mode,
+        keepRecordedMode: true,    // #2337 — resume/compaction keep the recorded type
+        claudePid,                 // #2342 — liveness witness for turns over 15 min
         hostClass: bannerData?.host?.host_class ?? null,
         // #1605 — the pointer the readers (Stop, PostToolBatch, SessionEnd, the
         // current-session.json side writers) follow to THIS session's lock,
@@ -1508,9 +1542,9 @@ async function main() {
 
   // Phase 4 measurement probes — the mechanical caller (#1128).
   //
-  // `skills/session-start/SKILL.md` § Phase 4 names 22 probes with module paths
-  // and entry functions (2026-11-27; the `PROBES` registry in
-  // `scripts/lib/session-start-probes.mjs` is the count's source of truth).
+  // `skills/session-start/SKILL.md` § Phase 4 names the probes with module paths
+  // and entry functions (the `PROBES` registry in
+  // `scripts/lib/session-start-probes.mjs` is the source of truth for the count).
   // Measured 2026-08-23 at `4f6404e` (a smaller family then), not one of them had
   // a caller anywhere in hooks/, npm scripts, .gitlab-ci.yml or .husky/ — the
   // only caller was the prose itself, and across 336 recorded session starts
@@ -1558,9 +1592,11 @@ async function main() {
           sessionId,
           semanticSessionId,
           display: Boolean(bannerData) && interactive && !headlessStart,
+          deferRepeatState: true,
         });
         if (bannerData) {
           for (const line of probeRun.bannerLines) pushBanner(line);
+          commitRepeatState = probeRun.commitRepeatState;
         }
       }
     } catch { /* hook must remain non-blocking */ }
@@ -1789,7 +1825,7 @@ async function main() {
   // Single flush — see the bannerLines docstring for why this must stay the
   // only stdout write in the hook. Flush before config reads and rotation so
   // the harness can receive the banner even if rotation exceeds its timeout.
-  flushBanner();
+  await flushBannerAndCommit();
 
   // #1229 — refresh the session-lock heartbeat at the END of this hook's run.
   //
@@ -1870,8 +1906,8 @@ if (isMainModule(import.meta.url)) {
   // #1393: the profile gate sits INSIDE the entry guard — at module top level
   // its `process.exit(0)` exited every process that merely imported this hook.
   if (!shouldRunHook('on-session-start')) process.exit(0);
-  main().catch(() => {}).finally(() => {
-    flushBanner();
+  main().catch(() => {}).finally(async () => {
+    await flushBannerAndCommit();
     process.exit(0);
   });
 }
