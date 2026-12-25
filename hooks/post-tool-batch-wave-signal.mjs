@@ -203,8 +203,8 @@ async function ownsSessionFile(input, sessionFile) {
  * Resolve the current wave number from the wave-scope manifest's `.wave`.
  * Returns 0 when the file is absent or unparseable, mirroring the
  * pre-bash-memory-propose-audit.mjs G5 precedent ("wave defaults to 0 when
- * wave-scope.json absent"). The file is deleted mid-session at Quality phase
- * transitions and final cleanup, so absence is an expected, non-error state.
+ * wave-scope.json absent"). The file is deleted by the cleanup after
+ * the final wave, so absence is an expected, non-error state.
  *
  * The manifest is located via `findOwnScopeFile()` (#1504), the same precedence
  * every other consumer uses — `.pi` > `.cursor` > `.codex` > `.claude`. The
@@ -473,9 +473,8 @@ async function main() {
     // is absent (backward-compatible).
     //
     // Only a STRICT INCREASE (wave > last_wave AND wave > 0) is a real wave
-    // boundary. wave-scope.json is deleted mid-session at Quality phase
-    // transitions and final cleanup, so resolveWaveNumber() returns 0 in
-    // those windows — a drop to 0 (or any non-increase) is NOT a wave change
+    // boundary. wave-scope.json is deleted by the cleanup after the
+    // final wave, so resolveWaveNumber() returns 0 from then on — a drop to 0 (or any non-increase) is NOT a wave change
     // and is ignored, preventing spurious emissions on every batch.
     //
     // Final wave (#1193): no N+1 transition exists for the LAST wave, so its

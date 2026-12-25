@@ -1,6 +1,6 @@
 {
   "name": "session-orchestrator",
-  "version": "5.29.0",
+  "version": "5.30.0",
   "description": "Your AI coding agent, with a plan, a check and a memory. Free and open source (MIT license). For Claude Code, Codex CLI, Cursor and Pi.",
   "author": "Bernhard Götzendorfer",
   "type": "module",

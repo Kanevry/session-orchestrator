@@ -17,7 +17,7 @@
  *   -h, --help         Show usage and exit 0
  *
  * Exit codes (per cli-design.md):
- *   0  Success (or enabled: false / mode: off / no-repos)
+ *   0  Success (or enabled: false / mode: off / no-repos / skipped-fetch-failed)
  *   1  User / input error (bad args, --repo names no discovered repo)
  *   2  System error (Session Config unreadable, vault-dir not configured or
  *      outside the home directory, repo discovery or write failed, repo fetch
@@ -168,7 +168,7 @@ FLAGS
   -h, --help          Show this help text and exit.
 
 EXIT CODES
-  0  Success (or enabled: false / mode: off / no repos configured)
+  0  Success (or enabled: false / mode: off / no repos / skipped-fetch-failed)
   1  User / input error (bad args, repo filter matched nothing)
   2  System error (vault-dir not configured, strict-mode repo failures)
 `);
@@ -353,6 +353,15 @@ EXIT CODES
     process.stderr.write(`gitlab-portfolio: ${reposFailed} repo(s) failed to fetch and mode is strict → exit 2\n`);
     if (flagJson) process.stdout.write(JSON.stringify(failure) + '\n');
     return { exitCode: 2, ...failure };
+  }
+
+  // #2536: a refresh without a single result would replace the last good counts
+  // with an empty table. Previews write nothing and keep their partial output.
+  if (reposFailed === reposScanned && !flagDryRun && optRepo === null) {
+    const failure = { action: 'skipped-fetch-failed', reposScanned, reposFailed };
+    process.stderr.write(`gitlab-portfolio: WARN: all ${reposFailed} repo(s) failed to fetch, dashboard not written\n`);
+    process.stdout.write(flagJson ? JSON.stringify(failure) + '\n' : `gitlab-portfolio: ${failure.action}\n`);
+    return { exitCode: 0, ...failure };
   }
 
   // ── Render markdown ────────────────────────────────────────────────────────

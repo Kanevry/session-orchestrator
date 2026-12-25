@@ -1,5 +1,5 @@
 {
-  "$comment": "Messaging SSOT (#2472). Every public one-liner, title and author field is checked against `canon` by scripts/lib/validate/check-messaging-parity.mjs. Rules are per surface, not blanket equality: titles are intentionally shorter than the tagline. Rule kinds: equals | startsWith | contains (canon = dotted canon key), mentionsAll (canon = canon list key), maxLength (value = N). Locators: a JSON pointer for JSON files, or one of html:title, html:meta-description, md:first-bold-line, llms:blockquote. Canon decided 2026-12-14 in #2472 (the decision record is internal and not shipped). Composition: manifest description = tagline + ' ' + platformsLine; Codex longDescription = subline + ' ' + codexFlow + ' ' + platformsLine; site meta description = subline; llms blockquote = tagline + ' ' + subline. platformsShort exists because the German title has to drop 'CLI' to stay within 70 characters.",
+  "$comment": "Messaging SSOT (#2472). Every public one-liner, title and author field is checked against `canon` by scripts/lib/validate/check-messaging-parity.mjs. Rules are per surface, not blanket equality: titles are intentionally shorter than the tagline. Rule kinds: equals | startsWith | contains (canon = dotted canon key), mentionsAll (canon = canon list key), maxLength (value = N). Locators: a JSON pointer for JSON files, or one of html:title, html:meta-description, md:first-bold-line, llms:blockquote. Canon decided 2026-12-14 in #2472 (the decision record is internal and not shipped). Composition: manifest description = tagline + ' ' + platformsLine; Codex longDescription = subline + ' ' + codexFlow + ' ' + platformsLine; site meta description = metaDescription in English, subline in German; llms blockquote = tagline + ' ' + subline. platformsShort exists because the German title has to drop 'CLI' to stay within 70 characters.",
   "version": 1,
   "mode": "strict",
   "canon": {
@@ -13,6 +13,9 @@
     "subline": {
       "en": "It agrees on a plan with you, runs your tests after each round of changes, and writes notes in your repo so the next session can continue.",
       "de": "Er stimmt den Plan mit dir ab, lässt nach jeder Runde deine Tests laufen und schreibt Notizen ins Repo, damit die nächste Session weitermachen kann."
+    },
+    "metaDescription": {
+      "en": "Workflow plugin for Claude Code, Codex CLI, Cursor and Pi. Agree on a plan, test after each round, continue where you stopped. Free, MIT license."
     },
     "platformsLine": {
       "en": "Free and open source (MIT license). For Claude Code, Codex CLI, Cursor and Pi.",
@@ -352,7 +355,7 @@
       "locator": "html:meta-description",
       "rule": {
         "kind": "equals",
-        "canon": "subline.en"
+        "canon": "metaDescription.en"
       }
     },
     {

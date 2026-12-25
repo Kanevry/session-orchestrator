@@ -125,19 +125,20 @@ function dropSubsection(lines, heading) {
 
 /**
  * Resets a `status: completed` STATE.md to idle (Phase 1.5 § Idle Reset,
- * Rules 1-7). Pure: string in, result out, no file I/O.
+ * Rules 1-9). Pure: string in, result out, no file I/O.
  *
  * 1. `status: idle`. 2. `current-wave: 0`. 3. Every `## Wave History` body moves
  * into a new `## Previous Session` section (appended at the end of the body,
  * replacing any earlier one) under `### Wave History (<session>)`; the original
  * section is removed. 4. `## Deviations` keeps its heading with an empty body;
  * `## What Not To Retry` and `## Open Questions` stay byte-for-byte. 5. Other
- * frontmatter keys are untouched. 6. The five recommendation keys STAY in the
+ * frontmatter keys are untouched, except the per-session `files-touched` ledger
+ * which is deleted (#868). 6. The five recommendation keys STAY in the
  * frontmatter (Phase 7.5 reads them); a readable copy heads `## Previous Session`.
  * 7. The five `scope-baseline-*` keys are deleted. 8. The three `outcome-*`
  * keys are deleted (#1824): the closed session's outcome is not the next one's.
- * 9. The per-session `files-touched` ledger is deleted (#868). 10. `## Predictions`
- * is removed (#2291): a kept section would be marked and counted for the next session.
+ * 9. `## Predictions` is removed (#2291): a kept section would be marked and
+ * counted for the next session.
  *
  * When neither a Wave History section nor a recommendation exists, an existing
  * `## Previous Session` is left as it is — there is nothing to replace it with.

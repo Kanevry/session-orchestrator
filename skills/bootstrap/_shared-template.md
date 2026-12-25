@@ -406,6 +406,7 @@ The patterns also cover runtime state and per-run artifacts that a `git add -A` 
 | `.orchestrator/metrics/proposals-summary-*.json` | the per-wave memory-proposals summary sidecars (`scripts/lib/memory-proposals/sink.mjs`) |
 | `.orchestrator/metrics/.backfilled-*.marker` | the session-close-backfill idempotency markers (`scripts/lib/session-close-backfill.mjs`) |
 | `.orchestrator/*.log`, `.orchestrator/metrics/*.log` | the append-only diagnostic logs: the declined-proposal archives `reconcile.rejected.log` (`scripts/lib/reconcile/writer.mjs`) and `proposals.rejected.log` (`scripts/lib/memory-proposals/sink.mjs`), and `metrics/session-close-backfill.log`, whose `error` text carries fs error messages with absolute paths (`scripts/lib/session-close-backfill.mjs`) |
+| `.claude/wave-scope.json`, `.claude/filescopes/` and the same two under `.codex/`, `.cursor/`, `.pi/` | the wave scope manifest and the per-agent scope files (`scripts/materialize-wave-scope.mjs`), left behind when a session stops before `scripts/wave-scope-binding.mjs --clean` runs (#2584) |
 
 Append the missing patterns:
 
@@ -449,6 +450,10 @@ _GI_PATTERNS=(
   '.orchestrator/metrics/proposals-summary-*.json'
   '.orchestrator/metrics/.backfilled-*.marker'
   '.orchestrator/*.log' '.orchestrator/metrics/*.log'
+  '.claude/wave-scope.json' '.claude/filescopes/'
+  '.codex/wave-scope.json' '.codex/filescopes/'
+  '.cursor/wave-scope.json' '.cursor/filescopes/'
+  '.pi/wave-scope.json' '.pi/filescopes/'
 )
 if [[ -z "$_GI_ROOT" ]]; then
   # No repo root: never fall back to "/.gitignore" (a stray file at / when run as root).

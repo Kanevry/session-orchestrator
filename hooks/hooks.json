@@ -2,13 +2,18 @@
   "hooks": {
     "SessionStart": [
       {
-        "matcher": "startup|resume|clear|compact",
+        "matcher": "startup|resume",
         "hooks": [
           {
             "type": "command",
-            "command": "echo '🎯 Session Orchestrator v5.29.0 — Set up once with /bootstrap · /session-orchestrator:session [housekeeping|feature|deep] · /go · /close'",
+            "command": "echo '🎯 Session Orchestrator v5.30.0 — Set up once with /bootstrap · /session-orchestrator:session [housekeeping|feature|deep] · /go · /close'",
             "async": false
-          },
+          }
+        ]
+      },
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
           {
             "type": "command",
             "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" \"$CLAUDE_PLUGIN_ROOT/hooks/on-session-start.mjs\"",

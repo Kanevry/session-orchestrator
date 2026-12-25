@@ -4951,7 +4951,9 @@ function shellReadsStdin(words) {
  * @returns {boolean}
  */
 function pipesEncodedData(text) {
-  return /\||<<</.test(text) && /[\\%]/.test(text) && /(?:sh|script)\b/.test(text);
+  // The shell name may be split by quotes or a backslash (`s"h"`, #2576).
+  return /\||<<</.test(text) && /[\\%]/.test(text)
+    && (/(?:sh|script)\b/.test(text) || /(?:sh|script)\b/.test(text.replace(/[\\'"]/g, '')));
 }
 
 /** A script-file operand that is the shell's own stdin. */
@@ -10779,8 +10781,13 @@ export function commandMatchesBlocked(command, pattern, { restore = true, onBudg
   // newline onto the next stdin source (`printf 're' | xargs git <<< 'set
   // …'` reads `reset …`), removing the text between two pattern characters:
   // a line with a stdin here-source and a second source skips it too.
-  const sources = (command.match(/<<|<\(/g) ?? []).length;
-  if (!/[$`]/.test(command) && !pipesEncodedData(command) && !/\{[^}]*(?:,|\.\.)/.test(command)
+  // #2576: a line continuation can split `..`, `<<` or `sh`. The shell removes
+  // it before it reads the line, so these tests read the joined text. The pipe
+  // test reads the raw text too: its backslash may be the escape itself.
+  const joined = command.replace(/\\\n/g, '');
+  const sources = (joined.match(/<<|<\(/g) ?? []).length;
+  if (!/[$`]/.test(command) && !pipesEncodedData(command) && !pipesEncodedData(joined)
+    && !/\{[^}]*(?:,|\.\.)/.test(joined)
     && !(sources > 0 && (sources > 1 || command.includes('|')))
     && !mayMatch(normalizedCommand) && !mayMatch(payloadNormalizedCommand)) return false;
 

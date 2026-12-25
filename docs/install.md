@@ -82,7 +82,7 @@ Cursor / Pi on native Windows. WSL counts as Linux.
 | **Codex CLI version** | Feature requirement for the Codex route: **0.160 or later**, **0.177.1 or later with a ChatGPT account**, as documented in its setup guide. | Use the documented marketplace installation route. <!-- source: docs/codex-setup.md:7-8,37-56 --> |
 | **Claude Code plugin support** | Required for the Claude Code route; **no minimum version is declared** in `package.json` or `.claude-plugin/plugin.json`. | Use `/plugin` installation and the Claude Code hooks. <!-- sources: package.json:25-27; .claude-plugin/plugin.json:1-19; hooks/hooks.json:6-18 --> |
 | **POSIX sh** | Required for shell-wrapped hooks; Claude Code on Windows uses `sh` from Git for Windows. | Launch the configured hook wrappers, including scope and destructive-command guards. <!-- sources: hooks/hooks.json:14,49,69; hooks/run-node.sh:1-29 --> |
-| **npm** | Required for clone-based dependency setup and manual dependency repair; expose it on the harness PATH. | Install missing packages, run npm scripts or update a local clone. <!-- sources: package.json:64-78; scripts/self-update.mjs:200,299; mcp/servers.json:8 --> |
+| **npm** | Required for the Cursor install, for clone-based dependency setup and manual dependency repair; expose it on the harness PATH. | Install missing packages, run npm scripts or update a local clone. <!-- sources: package.json:64-78; scripts/self-update.mjs:200,299; mcp/servers.json:8 --> |
 | **Runtime Node packages** | Required, installed from `package.json`: `@babel/parser`, `ajv`, `js-yaml`, `mdast-util-to-string`, `remark-parse`, `unified`, `yaml`, `zod`, `zx`. | Load scripts importing these parsers, validators and utilities. No separate global installation is needed. <!-- source: package.json:94-104 --> |
 | **Development Node packages** | Contributor requirement: `@commitlint/cli`, `@commitlint/config-conventional`, `@eslint/js`, `@vitest/coverage-v8`, `esbuild`, `eslint`, `husky`, `lint-staged`, `prettier`, `remark`, `vite`, `vitest`. | Run the build, lint, test, coverage, formatting and git-hook tools from the checkout. Runtime-only installs can omit them. <!-- sources: package.json:76-93,105-118 --> |
 | **pnpm** | Optional, for consumer projects whose quality commands use it; this plugin checkout is npm-canonical. | Run those consumer quality commands. It is not required to install this plugin. <!-- sources: scripts/check-package-manager.mjs:140-158,193-235; .claude/rules/development.md:36-37 --> |
@@ -215,22 +215,24 @@ a new Claude Code session or run `/reload-plugins` to load the plugin.
 
 Windows package staging launches npm through its JavaScript entrypoint, so Node
 and npm must be installed together or npm must be on an absolute PATH.
-In Windows PowerShell 5.1, run the clone commands below one at a time and
-stop on any error. [PowerShell 7](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_pipeline_chain_operators)
+In Windows PowerShell 5.1, run the commands joined with `&&` below one at a
+time and stop on any error. If your shell does not expand `~` in a path, write
+`$HOME` instead. [PowerShell 7](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_pipeline_chain_operators)
 and Git Bash support the `&&` chains as written.
 
 What you install by hand depends on the harness. All of them need Node.js 24 or
 later with npm. In Claude Code there is no further install step: current
 versions fetch the plugin's Node packages themselves (older ones did not, so
 [check once](#claude-code-check-the-node-dependencies)). Pi installs the plugin
-from npm with one command. The Codex CLI and Cursor IDE paths run from a clone
-and include an `npm install` step, the DeepSeek Harness preview an `npm ci` step.
+from npm with one command. Cursor IDE takes one npm command and one setup
+command per project. The Codex CLI path runs from a clone and includes an
+`npm install` step, the DeepSeek Harness preview an `npm ci` step.
 
 | Platform | Install |
 |---|---|
 | **Claude Code** | `/plugin marketplace add Kanevry/session-orchestrator` then `/plugin install session-orchestrator@kanevry` (run both inside Claude Code). [Start your first session](#first-session-in-claude-code). |
 | **Codex CLI** | `git clone https://github.com/Kanevry/session-orchestrator.git ~/Projects/session-orchestrator && cd ~/Projects/session-orchestrator && npm install && node scripts/codex-install.mjs` |
-| **Cursor IDE** | `git clone https://github.com/Kanevry/session-orchestrator.git ~/Projects/session-orchestrator && cd ~/Projects/session-orchestrator && npm install && node scripts/cursor-install.mjs /path/to/your/project` |
+| **Cursor IDE** | `mkdir ~/.so-cursor && npm i --prefix ~/.so-cursor --ignore-scripts session-orchestrator`, then once per project `node ~/.so-cursor/node_modules/session-orchestrator/scripts/cursor-install.mjs /path/to/your/project`. Keep `~/.so-cursor` in place. From a clone instead: [Cursor setup](cursor-setup.md#from-a-clone) |
 | **Pi** | `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`, then `pi install npm:session-orchestrator` ; dev fallback: `git clone https://github.com/Kanevry/session-orchestrator.git ~/Projects/session-orchestrator && cd ~/Projects/session-orchestrator && npm install && node scripts/pi-install.mjs /path/to/your/project --settings-only` |
 
 Open the run for your version and look for **Verify public npm install** to see the clean Node.js 24 install and Bash guard result. [Public check runs](https://github.com/Kanevry/session-orchestrator/actions/workflows/publish.yml)
@@ -706,9 +708,11 @@ says so and goes on without this check. The refusal prints the exact `claude plu
 `claude plugin marketplace add ~/.cache/session-orchestrator/plugin-package`
 commands. GitHub and npm sources update as before.
 `--dry-run` shows the refusal too. Old cache folders are never deleted,
-because the running session still uses them until the restart. On Cursor and the Pi clone fallback, upgrade
-with `git pull` in your clone followed by the same install script you originally
-ran. Manage npm-installed Pi packages through Pi's package manager. For Codex,
+because the running session still uses them until the restart. On Cursor, run
+`npm i --prefix ~/.so-cursor --ignore-scripts session-orchestrator@latest`,
+then the setup command again in each project. For a Cursor clone and the Pi clone
+fallback, upgrade with `git pull` and `npm install` in your clone followed by the
+same install script you originally ran. Manage npm-installed Pi packages through Pi's package manager. For Codex,
 follow the [refresh instructions](codex-setup.md#refresh-and-explicit-cache-invalidation)
 for your marketplace source, then reload the skill picker or restart Codex.
 
@@ -748,7 +752,8 @@ Remove the plugin through your harness's own plugin manager: `/plugin` in Claude
 Code (marketplace entry `session-orchestrator@kanevry`), `codex plugin remove`
 on Codex CLI ([codex-setup.md](codex-setup.md)), or Pi's package manager for an
 npm-installed Pi package. On Cursor and the Pi clone fallback, delete the files
-the installer wrote into your project.
+the installer wrote into your project. On Cursor, delete `~/.so-cursor` last: the
+links in every project point into it.
 
 ### What stays behind in your repo
 

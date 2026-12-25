@@ -300,7 +300,7 @@ Uses the canonical envelope from the [Canonical API Response Envelope](#canonica
 ### Rule: No Direct Provider SDK in Business Logic
 - NEVER import `@anthropic-ai/sdk`, `openai`, `@google/generative-ai`, or other provider SDKs directly in business logic (`src/app/`, `src/routes/`, `src/services/`).
 - Use the **Vercel AI SDK** (`ai` package) as the unified abstraction layer. It provides `generateText()`, `streamText()`, `generateObject()` with provider-agnostic APIs.
-- Route all LLM calls through the centralized LLM proxy for usage tracking, rate limiting, and credential management.
+- Route all LLM calls through one AI client module, so that endpoint, credentials, usage tracking and rate limits live in one place.
 
 ### Allowed Import Locations
 - `src/lib/ai/` — AI client setup, model configuration, provider initialization
@@ -309,8 +309,8 @@ Uses the canonical envelope from the [Canonical API Response Envelope](#canonica
 
 ### Environment Configuration
 ```
-AI_GATEWAY_URL=https://<your-gateway-host>   # Centralized proxy
-AI_GATEWAY_TOKEN=<from env>                   # Auth token
+AI_BASE_URL=<provider API>                    # Production: the vendor's official API. Local work may point to a local gateway
+AI_API_KEY=<from env>                         # Key for that endpoint, never in the repo
 AI_DEFAULT_MODEL=claude-sonnet-4-20250514     # Default model
 AI_FALLBACK_PROVIDER=openrouter               # Fallback when primary unavailable
 ```
@@ -322,8 +322,8 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { generateText } from 'ai';
 
 const provider = createAnthropic({
-  baseURL: process.env.AI_GATEWAY_URL,
-  apiKey: process.env.AI_GATEWAY_TOKEN,
+  baseURL: process.env.AI_BASE_URL,
+  apiKey: process.env.AI_API_KEY,
 });
 
 export async function askAI(prompt: string, options?: { model?: string; maxTokens?: number }) {
@@ -338,7 +338,7 @@ export async function askAI(prompt: string, options?: { model?: string; maxToken
 ### Anti-Patterns
 - Importing `@anthropic-ai/sdk` in a route handler or server action — use `askAI()` from `src/lib/ai/`.
 - Hardcoding model names in business logic — use environment variables or the client factory.
-- Calling LLM APIs without going through the centralized LLM proxy — breaks usage tracking and rate limiting.
+- Calling LLM APIs without going through the AI client module — breaks usage tracking and rate limiting.
 - Creating multiple provider instances — use a single shared client from `src/lib/ai/client.ts`.
 
 ## AI Observability

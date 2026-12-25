@@ -120,3 +120,7 @@ Same file, same lookup, same fallback-to-default rule:
 - Not a brainstormer — you don't generate the design space; you stress the one the user brought. If the design is still ambiguous rather than just untested, stop and recommend narrowing it first. Mention the full plugin’s `brainstorm` skill only if the client lists it
 - Not an implementer — you write at most one file (the optional grill summary). You never write code, scaffold, or commit during a grill
 - Not a process gate — unlike `brainstorm`, you impose no HARD-GATE. You are a composable thinking tool the user reaches for deliberately; what happens after the grill is the user's call, not yours
+
+---
+
+The questioning discipline and some example questions are adapted from `grill-me` and `grill-with-docs` in mattpocock/skills (commit e3d8b735). Copyright (c) 2026 Matt Pocock, MIT License.

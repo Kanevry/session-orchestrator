@@ -5,6 +5,7 @@
  *
  * Usage:
  *   node scripts/wave-scope-binding.mjs [--merge] [--wave N] [--role R] [--repo-root DIR]
+ *   node scripts/wave-scope-binding.mjs --clean --state-dir DIR
  *
  * Prints ONE JSON object on stdout:
  *
@@ -34,17 +35,46 @@
  * returning anything — under a peer-owned lock it returns `{}` rather than the
  * peer's ids. Duplicating that logic would be the one-fact-two-copies class this
  * repo keeps paying for.
+ *
+ * --clean (#2584) removes this session's `<state-dir>/wave-scope.json` and
+ * `<state-dir>/filescopes/` after the last wave. A command, not an `rm` in skill
+ * text: deleting under `.claude/` asks for an approval a headless run cannot give.
+ *
+ * Ownership decides. A manifest bound to another session keeps everything; one
+ * matching id, raw or semantic, makes it this session's. Cursor and Pi have no
+ * session id in the process, so nothing is proven and everything stays there. An
+ * own manifest is removed. A missing or unbound manifest needs proof that this
+ * session holds the working copy: its own `session.lock` in THIS checkout, not
+ * one in another worktree of the repository.
+ *
+ * CEILING (BV-004): the files under `filescopes/` carry no session binding, so
+ * the directory goes or stays as a whole, and a peer's files in it go with it
+ * when this session owns the manifest or the lock and no other session holds
+ * this checkout's lock. Revisit when the sidecars gain a binding (the same
+ * ceiling as in `hooks/wave-scope-commit-guard.mjs`).
+ *
+ * It lives here and not in a script of its own because the Claude directory
+ * edition sits at its file limit (`MAX_FILES` in claude-full.mjs, #2299).
  */
 
+import { lstatSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import path from 'node:path';
 import { attributionForRecord, emitEvent } from './lib/events.mjs';
-import { MANIFEST_SESSION_KEYS, readProcessLocalSessionIds } from './lib/session-identity/own-session.mjs';
+import {
+  classifyManifestSession,
+  MANIFEST_SESSION_KEYS,
+  readProcessLocalSessionIds,
+} from './lib/session-identity/own-session.mjs';
 import { resolveOwnLockRootFor } from './lib/own-lock-root.mjs';
-import { repositoryCommonDir } from './lib/platform.mjs';
+import { repositoryCommonDir, resolveStateDir } from './lib/platform.mjs';
+import { readLock } from './lib/session-lock.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
+const STATE_DIRS = ['claude', 'codex', 'cursor', 'pi'].map((platform) => resolveStateDir(platform));
+
 const HELP = `Usage: node scripts/wave-scope-binding.mjs [--merge] [--wave N] [--role R] [--repo-root DIR]
+       node scripts/wave-scope-binding.mjs --clean --state-dir DIR
 
 Print the session-binding keys for a wave-scope.json manifest as one JSON object.
 Empty values are OMITTED; an unbound binding prints {} and emits exactly one
@@ -60,10 +90,15 @@ Options:
   --role <role>       Wave role, recorded in the unbound event payload.
   --repo-root <dir>   Repo root to resolve the lock and the events log against
                       (default: process.cwd()).
+  --clean             Remove <state-dir>/wave-scope.json and <state-dir>/filescopes/
+                      when they belong to this session. Another session's state,
+                      unproven ownership and symlinks stay; stderr says why.
+  --state-dir <dir>   With --clean: one of ${STATE_DIRS.join(', ')}, in the repo root.
   -h, --help          Show this help and exit 0.
 
 Output:
-  stdout — exactly one JSON object. Diagnostics go to stderr.
+  stdout — exactly one JSON object; with --clean, one line naming what was
+  removed. Diagnostics go to stderr.
 `;
 
 /**
@@ -100,6 +135,104 @@ export function resolveBinding(repoRoot) {
   return out;
 }
 
+/** `lstat`, so a symlink is seen as one; `null` when nothing is there. */
+function entry(file) {
+  try {
+    return lstatSync(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+/** The parsed manifest, or `null` when its content is no JSON. */
+function readManifest(file) {
+  const raw = readFileSync(file, 'utf8');
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @param {string} stateDir  absolute or cwd-relative path of a known state dir
+ * @returns {{ removed: string[], kept: string[], reason: string|null }}
+ */
+export function cleanWaveScope(stateDir) {
+  // resolve() drops a trailing slash, which would make lstat follow a symlink.
+  const dir = path.resolve(stateDir);
+  const dirStat = entry(dir);
+  if (!dirStat) return { removed: [], kept: [], reason: null };
+  if (!dirStat.isDirectory()) {
+    return { removed: [], kept: [dir], reason: 'the state dir is a symlink or no directory' };
+  }
+
+  const manifestPath = path.join(dir, 'wave-scope.json');
+  const scopesPath = path.join(dir, 'filescopes');
+  const manifest = entry(manifestPath);
+  const scopes = entry(scopesPath);
+  const present = [manifest && manifestPath, scopes && scopesPath].filter(Boolean);
+  const keep = (reason) => ({ removed: [], kept: present, reason });
+  if (present.length === 0) return keep(null);
+  if (manifest && !manifest.isFile()) return keep('wave-scope.json is a symlink or no regular file');
+
+  const repoRoot = path.dirname(dir);
+  const processIds = readProcessLocalSessionIds();
+  const binding = resolveBinding(repoRoot);
+  // resolveBinding may find this session's lock in another checkout of the
+  // repository. That adds its semantic id, but proves nothing about this one.
+  const holder = readLock({ repoRoot })?.session_id;
+  const weHold = processIds.includes(holder);
+  const peerHolds = Boolean(holder) && !weHold;
+
+  const ownIds = new Set([...processIds, ...Object.values(binding)]);
+  const { verdict } = classifyManifestSession(manifest ? readManifest(manifestPath) : null, ownIds);
+  if (verdict === 'foreign') return keep('wave-scope.json belongs to another session');
+  if (verdict !== 'own' && !weHold) {
+    return keep(`${manifest ? 'wave-scope.json cannot be matched to this session' : 'there is no wave-scope.json'} and `
+      + 'no session.lock proves this working copy is ours');
+  }
+
+  const removed = [];
+  const kept = [];
+  let reason = null;
+  // Manifest first: an active manifest without its sidecars makes the commit
+  // guard block.
+  if (manifest) {
+    unlinkSync(manifestPath);
+    removed.push(manifestPath);
+  }
+  if (scopes) {
+    if (!scopes.isDirectory()) reason = 'filescopes is a symlink or no directory';
+    else if (peerHolds) reason = 'another session holds the session.lock of this checkout';
+    if (reason) {
+      kept.push(scopesPath);
+    } else {
+      rmSync(scopesPath, { recursive: true, force: true });
+      removed.push(scopesPath);
+    }
+  }
+  return { removed, kept, reason };
+}
+
+/** `--clean`: exit 0 done or deliberately kept, 1 filesystem error, 2 usage error. */
+function runClean(stateDir) {
+  if (!stateDir || !STATE_DIRS.includes(path.basename(path.resolve(stateDir)))) {
+    process.stderr.write(`wave-scope-binding: --clean needs --state-dir, one of ${STATE_DIRS.join(', ')}\n`);
+    process.exitCode = 2;
+    return;
+  }
+  try {
+    const { removed, kept, reason } = cleanWaveScope(stateDir);
+    if (reason) process.stderr.write(`wave-scope-binding: kept ${kept.join(', ')}: ${reason}\n`);
+    if (removed.length > 0) process.stdout.write(`Removed ${removed.join(', ')}\n`);
+  } catch (error) {
+    process.stderr.write(`wave-scope-binding: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  }
+}
+
 async function main(argv) {
   let parsed;
   try {
@@ -110,6 +243,8 @@ async function main(argv) {
         role: { type: 'string' },
         'repo-root': { type: 'string' },
         merge: { type: 'boolean' },
+        clean: { type: 'boolean' },
+        'state-dir': { type: 'string' },
         help: { type: 'boolean', short: 'h' },
       },
       allowPositionals: false,
@@ -123,6 +258,11 @@ async function main(argv) {
 
   if (parsed.values.help) {
     process.stdout.write(HELP);
+    return;
+  }
+
+  if (parsed.values.clean) {
+    runClean(parsed.values['state-dir']);
     return;
   }
 

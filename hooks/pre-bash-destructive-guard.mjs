@@ -2252,6 +2252,25 @@ function budgetLeft(budget) {
   return Math.min(3000, Math.floor(budget.deadline - performance.now()));
 }
 
+/**
+ * Whether `dir` lies in a repository, read without git. A directory the same
+ * line only creates (`git clone u r && cd r && …`) does not: a failed read there
+ * says nothing about git. An unreadable directory counts as one.
+ *
+ * @param {string} dir
+ * @returns {boolean}
+ */
+function holdsRepository(dir) {
+  try {
+    for (let at = fs.realpathSync(dir); ; at = path.dirname(at)) {
+      if (fs.existsSync(path.join(at, '.git'))) return true;
+      if (at === path.dirname(at)) return false;
+    }
+  } catch (err) {
+    return err?.code !== 'ENOENT';
+  }
+}
+
 /** `HEAD`/`@` with reflog or peel suffixes: `HEAD@{0}`, `HEAD^{commit}`, `@^{tree}` (#1834 review). */
 const HEAD_SPELLING = /^(HEAD|@)(@\{[^{}]*\}|\^\{[^{}]*\})+$/;
 
@@ -2287,6 +2306,8 @@ function headRefKind(ref, dir, budget) {
   // An empty ref (a value option at the end of the words, `-s` with nothing
   // after it) names no commit git would use: never `foreign`, which only warns.
   if (ref === '') return 'unknown';
+  // git accepts no ref name with a leading `-`; rev-parse would read it as an option.
+  if (ref.startsWith('-')) return 'unknown';
   const headSpelling = HEAD_SPELLING.test(ref);
   if (!headSpelling && NON_LITERAL_WORD.test(ref)) return 'unknown';
   // An unknown directory (a redirected git, a `source`, a payload) cannot tell
@@ -2307,10 +2328,16 @@ function headRefKind(ref, dir, budget) {
     }
   };
   const head = read(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
-  const other = read(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
+  // rev-parse knows `--end-of-options` only since git 2.30. An older git failed on it,
+  // which read as `foreign` and only warned while the reset discarded the edit (#2581).
+  // A ref with a leading `-` is refused above instead. A HEAD spelling keeps the option:
+  // there the failure reads as `unknown`, and denying `HEAD@{1}` must not become a warning.
+  const other = read(['rev-parse', '--verify', '--quiet', ...(headSpelling ? ['--end-of-options'] : []), `${ref}^{commit}`]);
   if (spent) return 'spent';
   if (budgetLeft(budget) <= 0 && (head === null || other === null)) return 'spent';
   if (head !== null && head === other) return 'same';
+  // No answer to either read in a repository: nothing was measured.
+  if (head === null && other === null && holdsRepository(dir)) return 'unknown';
   return headSpelling && (head === null || other === null) ? 'unknown' : 'foreign';
 }
 
@@ -2409,28 +2436,38 @@ const CHECKOUT_BRANCH_OPTION = /^(?:-[^-]*[bBtdl]|--(?:orphan|track|detach)(?:=|
  * or the guard cannot tell. As in git, the first operand is a ref when it
  * resolves to one, otherwise every operand is a path.
  *
- * NAMED CEILING (BV-004): an unknown directory (a payload, `cd "$X"`) or an
- * operand the shell still expands is not judged — the word may as well be a
- * branch, and `cd "$X" && git checkout main` must pass. REVISIT TRIGGER: a
- * measured discard through either form.
+ * With two operands git never switches a branch (git 2.56.1, 2026-12-24):
+ * `namesPath` is then true, and a call that cannot be measured is judged like
+ * the `--` form. One operand may be a branch: `cd "$X" && git checkout main`
+ * must pass. NAMED CEILING (BV-004): a word that starts with an expansion may be
+ * an option or nothing at all, so it does not count as an operand here. REVISIT
+ * TRIGGER: a decision to judge such words.
+ *
+ * `extraRead`: git is asked although a word is not literal (pathResetVerdict).
  *
  * @param {Array<{ text: string }>} words - argv after `checkout`
  * @param {string|null} dir
  * @param {{ deadline: number }} budget
- * @returns {Array<{ text: string }>|null}
+ * @returns {{ spelled: Array<{ text: string }>, namesPath: boolean, extraRead: boolean }|null}
  */
 function withPathSeparator(words, dir, budget) {
-  if (dir === null || words.some((t) => t.text === '--' || CHECKOUT_BRANCH_OPTION.test(t.text))) return null;
+  if (words.some((t) => t.text === '--' || CHECKOUT_BRANCH_OPTION.test(t.text))) return null;
   const isOption = (t) => t !== undefined && t.text.startsWith('-') && t.text !== '-';
   // The word behind `--conflict` or `-U` is its value, neither ref nor path.
   const operands = words.flatMap((t, i) => (isOption(t) || (isOption(words[i - 1]) && blocker.takesNextWord(words[i - 1].text)) ? [] : [i]));
-  if (operands.length === 0 || operands.some((i) => UNREADABLE_PATHSPEC.test(words[i].text))) return null;
+  // An abbreviated `--orphan` takes a new branch name, so its two words are no path.
+  const namesPath = operands.filter((i) => !/^[$`]/.test(words[i].text)).length > 1 && !words.some((t) => /^--orp?h?a?$/.test(t.text));
+  const literal = !operands.some((i) => UNREADABLE_PATHSPEC.test(words[i].text));
+  if (operands.length === 0 || (!namesPath && (dir === null || !literal))) return null;
   const left = budgetLeft(budget);
-  if (left <= 0) return null;
   const first = words[operands[0]].text;
-  const isRef = first === '-' || gitRead(dir, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${first}^{tree}`], left) !== null;
+  // git before 2.30 rejects `--end-of-options`: the ref then counts as a path, and a changed file is
+  // denied. Without the option another branch would only warn there (#2581).
+  const isRef = first === '-' || (dir !== null && left > 0
+    && gitRead(dir, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${first}^{tree}`], left) !== null);
   const at = operands[isRef ? 1 : 0];
-  return at === undefined ? null : [...words.slice(0, at), { text: '--' }, ...words.slice(at)];
+  if (at === undefined) return null;
+  return { spelled: [...words.slice(0, at), { text: '--' }, ...words.slice(at)], namesPath, extraRead: !literal && dir !== null };
 }
 
 /**
@@ -2499,13 +2536,10 @@ function findPathResets(command, cwd, budget, depth = 0) {
     // kept as `touchesWorktree` only to tell which restore resets the
     // manifest rule itself matches (pathResetVerdict, review cycle 2).
     let read = blocker.readPathReset(sub, words);
-    let noSeparator = false;
+    let separated = null;
     if (read === null && forced === null && sub === 'checkout') {
-      const spelled = withPathSeparator(words, gitDir, budget);
-      if (spelled !== null) {
-        read = blocker.readPathReset(sub, spelled);
-        noSeparator = true;
-      }
+      separated = withPathSeparator(words, gitDir, budget);
+      if (separated !== null) read = blocker.readPathReset(sub, separated.spelled);
     }
     if (read === null) {
       if (forced !== null) resets.push({ ...forced, kind: 'same-ref', dir: gitDir, touchesWorktree: true, refUnreadable: false, refSpent: false });
@@ -2526,7 +2560,7 @@ function findPathResets(command, cwd, budget, depth = 0) {
       : conflict === 'spent' || conflict === 'unknown' ? conflict
         : headRefKind(reset.ref, gitDir, budget);
     const kind = refKind === 'foreign' ? 'foreign-ref' : 'same-ref';
-    resets.push({ ...reset, kind, dir: gitDir, touchesWorktree, noSeparator, refUnreadable: refKind === 'unknown' || refKind === 'spent', refSpent: refKind === 'spent' });
+    resets.push({ ...reset, kind, dir: gitDir, touchesWorktree, noSeparator: separated !== null, namesPath: separated?.namesPath, extraRead: separated?.extraRead, refUnreadable: refKind === 'unknown' || refKind === 'spent', refSpent: refKind === 'spent' });
   }
   for (const payload of payloads) {
     if (depth >= MAX_PAYLOAD_DEPTH) {
@@ -2545,6 +2579,9 @@ function findPathResets(command, cwd, budget, depth = 0) {
   return resets;
 }
 
+/** The `git status --porcelain=v1` XY codes of an unmerged path (git-status(1)). */
+const UNMERGED_STATUS = /^(?:DD|AU|UD|UA|DU|AA|UU)$/;
+
 /**
  * Measure, read-only, whether a same-ref path reset would discard work
  * (#1834): `git status --porcelain=v1 -z -- <paths>` in the call's directory.
@@ -2556,7 +2593,8 @@ function findPathResets(command, cwd, budget, depth = 0) {
  *
  * @param {object} reset - one entry of findPathResets
  * @param {{ deadline: number }} budget - the line's shared measurement budget
- * @returns {{ dirty: string[] } | { unmeasurable: string } | { clean: true }}
+ * @returns {{ dirty: string[], conflictsOnly: boolean } | { unmeasurable: string } | { clean: true }}
+ *   `conflictsOnly` (#2580): every dirty entry is unmerged, staged deletions aside.
  */
 function measurePathReset(reset, budget) {
   if (reset.dir === null) {
@@ -2582,19 +2620,38 @@ function measurePathReset(reset, budget) {
   }
   const fields = out.split('\0');
   const dirty = [];
+  let conflicts = 0;
+  let others = 0;
   for (let i = 0; i < fields.length; i++) {
     const entry = fields[i];
     if (entry.length < 4) continue;
     if (/[RC]/.test(entry.slice(0, 2))) i++; // rename/copy: the next field is the origin
+    if (UNMERGED_STATUS.test(entry.slice(0, 2))) conflicts++;
+    else if (entry.slice(0, 2) !== 'D ') others++; // a staged deletion has nothing left to lose
     dirty.push(`${entry.slice(3)} (${entry.slice(0, 2).trim()})`);
   }
-  return dirty.length > 0 ? { dirty } : { clean: true };
+  return dirty.length > 0 ? { dirty, conflictsOnly: conflicts > 0 && others === 0 } : { clean: true };
 }
+
+/**
+ * The deny reason of an index-only `git restore --staged` (#2389). It leaves the
+ * working tree alone, so this must not name a form that overwrites it.
+ */
+const UNSTAGE_SAFE_WAY =
+  'The command would only take the path(s) out of the index, but the guard cannot tell whose staging that is (PSA-003). To commit some files and leave the rest staged, name them instead: `git commit -m <message> -- <path>` takes these files as they are on disk. Do not copy the HEAD version over the file: that discards the changes. Or let the operator unstage them.';
 
 /** The deny reason of a same-ref path reset, naming the safe way (#1834). */
 const PATH_RESET_SAFE_WAY =
   'The path carries uncommitted changes another session may be building, or the guard cannot measure it (PSA-003, #1834). ' +
   'Save what you need first, then restore one file explicitly with `git show HEAD:<path> > <path>` (denied for targets of rule redirect-truncate-protected: ask the operator there), or let the operator commit or stash the changes in their own terminal.';
+
+/**
+ * The deny reason of a forced `git rm` whose measured changes are all merge
+ * conflicts (#2580): the advice above would bring the file back. Text only.
+ */
+const CONFLICT_RM_WAY =
+  'The path(s) are in a merge conflict, and the guard does not allow a forced `git rm` over uncommitted changes (PSA-003). To resolve the conflict by deleting, run it without the force flag: `git rm -- <path>` (keep other options such as `-r` or `--cached`; without `--cached` the file on disk goes too); git then still refuses to delete a locally modified file that is not in conflict. ' +
+  'Look at `git diff HEAD -- <path>` first: `git rm` also deletes hand edits made after the conflict.';
 
 /**
  * The deny reason when the line holds a brace word the guard does not read
@@ -2821,6 +2878,10 @@ function unreadForcedDiscard(command, unread = false, depth = 0) {
         if (blocker.programName(words[j].text) !== 'git' || readGit.has(words[j])) continue;
         const hit = formAt(words, j);
         if (hit !== null) return hit;
+        // Two operands name a path without `--` too (withPathSeparator; no git read without a directory).
+        const call = words.slice(j);
+        const { subAt } = gitGlobals(call, 0, null);
+        if (verb === 'xargs' && call[subAt]?.text === 'checkout' && withPathSeparator(call.slice(subAt + 1), null, { deadline: 0 }) !== null) return 'checkout [<ref>] <path>';
       }
     }
     if (!runner) continue;
@@ -2880,30 +2941,49 @@ function pathResetVerdict(command, cwd, pattern) {
   const notices = [];
   let deny = null;
   let unmeasurable = null;
+  let indexOnly = false;
+  let unmeasurableIndexOnly = false;
+  // #2580: stays true while every reset that denies is a forced rm of conflicts.
+  let onlyConflictRm = true;
   const budget = { deadline: performance.now() + PATH_RESET_BUDGET_MS };
   const resets = findPathResets(command, cwd, budget);
   for (const reset of resets) {
     // A list-file reset names its paths in a file the hook does not read (#1937).
     const pathsShown = reset.whole ? '(every tracked file)' : reset.stdin ? '--stdin'
       : reset.pathsFromFile && reset.paths.length === 0 ? '--pathspec-from-file=<list>' : `-- ${reset.paths.map((t) => t.text).join(' ')}`;
-    const shown = `git ${reset.verb}${reset.ref === null ? '' : ` ${reset.ref}`} ${pathsShown}`;
+    const unstages = reset.verb === 'restore' && reset.touchesWorktree === false;
+    const shown = `git ${reset.verb}${unstages ? ' --staged' : ''}${reset.ref === null ? '' : ` ${reset.ref}`} ${pathsShown}`;
     if (reset.kind === 'foreign-ref') {
       notices.push(`${shown} sets the path(s) to another state (${reset.mergeSide ? 'a merge side' : `ref ${reset.ref}`}); uncommitted changes there are overwritten`);
       continue;
     }
     const verdict = measurePathReset(reset, budget);
     // #2414: without `--` and a ref the word may be a branch git creates from a
-    // remote, so only a measured uncommitted change counts.
-    if (reset.noSeparator && reset.ref === null && !('dirty' in verdict)) continue;
+    // remote, so only a measured uncommitted change denies. A failed measurement
+    // is reported, and denied when the call can only name paths.
+    if (reset.noSeparator && reset.ref === null && !('dirty' in verdict)) {
+      if ('clean' in verdict || (reset.dir !== null && !holdsRepository(reset.dir))) continue;
+      if (!reset.namesPath) {
+        notices.push(`git checkout ${reset.paths.map((t) => t.text).join(' ')} — not measurable (${verdict.unmeasurable}); if this names a file, its uncommitted changes are overwritten`);
+        continue;
+      }
+    }
     if ('dirty' in verdict) {
       const more = verdict.dirty.length > 3 ? ` (+${verdict.dirty.length - 3} more)` : '';
+      if (reset.verb !== 'rm -f' || !verdict.conflictsOnly) onlyConflictRm = false;
+      if (deny === null) indexOnly = unstages;
       deny ??= `${shown} — uncommitted changes in ${verdict.dirty.slice(0, 3).join(', ')}${more}`;
     } else if ('unmeasurable' in verdict) {
+      if (unmeasurable === null) unmeasurableIndexOnly = unstages;
       unmeasurable ??= `${shown} — path not measurable (${verdict.unmeasurable})`;
+      onlyConflictRm = false;
     } else {
       notices.push(`${shown} — measured clean, nothing uncommitted is discarded`);
     }
   }
+  // With a slow git the reads for a word that is not literal could leave the
+  // rest of the line without time to be measured: denied instead.
+  if (resets.some((r) => r.extraRead) && budgetLeft(budget) < 2000) unmeasurable ??= 'git checkout <ref> <path> — path not measurable (git answers too slowly)';
   // The restore twin (review R1): `xargs git restore` or `git bisect run git
   // restore a` is no reset findPathResets reads, as its checkout twin is not.
   // Asked only when the checkout match missed; denied when no readable
@@ -2937,7 +3017,7 @@ function pathResetVerdict(command, cwd, pattern) {
           : `git ${unread} — inside a command runner, path not measurable`;
     }
   }
-  return { deny: deny ?? unmeasurable, notices, unreadCommand };
+  return { deny: deny ?? unmeasurable, notices, unreadCommand, indexOnly: deny !== null ? indexOnly : unmeasurableIndexOnly, conflictRm: deny !== null && onlyConflictRm };
 }
 
 // ---------------------------------------------------------------------------
@@ -3016,13 +3096,13 @@ function namesWholeTree(paths) {
  * @param {string} command
  * @param {string|null} cwd
  * @param {number} [depth]
- * @returns {Array<{ sub: string|undefined, words: Array<{ text: string }>, dir: string|null, hooksPathOverridden: boolean, globals: Array<{ text: string }>, builtByPayload: boolean }>}
+ * @returns {Array<{ sub: string|undefined, words: Array<{ text: string }>, dir: string|null, hooksPathOverridden: boolean, globals: Array<{ text: string }>, env: Array<{ text: string }>, builtByPayload: boolean }>}
  */
 function flatGitCalls(command, cwd, depth = 0) {
   const { calls, payloads } = expandedWalks.get(walkKey(command, cwd)) ?? walkExpandedCalls(command, cwd);
   const out = calls.map(({ segment, index, dir }) => {
     const { dir: gitDir, subAt, hooksPathOverridden } = gitGlobals(segment, index, dir);
-    return { sub: segment[subAt]?.text, words: argvWords(segment, subAt + 1), dir: gitDir, hooksPathOverridden, globals: segment.slice(index + 1, subAt), builtByPayload: depth > 0 };
+    return { sub: segment[subAt]?.text, words: argvWords(segment, subAt + 1), dir: gitDir, hooksPathOverridden, globals: segment.slice(index + 1, subAt), env: segment.slice(0, index), builtByPayload: depth > 0 };
   });
   if (depth < MAX_PAYLOAD_DEPTH) for (const payload of payloads) out.push(...flatGitCalls(payload, null, depth + 1));
   return out;
@@ -3095,6 +3175,20 @@ function wholeTreeStaging(command, cwd) {
 }
 
 /**
+ * Whether a `core.hooksPath` value switches the hooks off by itself: it is empty
+ * or names the null device in a POSIX or Windows spelling. Decided by the text,
+ * never by the disk: Windows resolves `/dev/null` to `<drive>:\dev\null`, and a
+ * directory of that name made the guard read the skip as a real hooks directory.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+function namesNoHooks(text) {
+  const slashed = text.replaceAll('\\', '/');
+  return text === '' || /^(?:\/\/[.?]\/)?nul:?(?:\/|$)/i.test(slashed) || /^\/dev\/null(?:\/|$)/i.test(path.posix.normalize(slashed));
+}
+
+/**
  * Whether the hooks directory a call sets for itself (`-c core.hooksPath=<path>`,
  * the last one wins) runs hooks: `missing` when the value is empty or names no
  * directory (`/dev/null`), `unknown` when the guard cannot read it (an
@@ -3111,8 +3205,12 @@ function wholeTreeStaging(command, cwd) {
 function hooksPathState(globals, dir) {
   const at = globals.findLastIndex((t) => /^(?:--config-env=)?core\.hookspath=/i.test(t.text));
   if (at === -1 || globals[at - 1]?.text !== '-c') return 'unknown';
-  const text = globals[at].text.slice('core.hooksPath='.length);
-  if (text === '') return 'missing';
+  return hooksPathValueState(globals[at].text.slice('core.hooksPath='.length), dir);
+}
+
+/** {@link hooksPathState} for the value itself, whichever channel set it. */
+function hooksPathValueState(text, dir) {
+  if (namesNoHooks(text)) return 'missing';
   const base = path.isAbsolute(text) || text.startsWith('~') ? path.sep : dir && (gitRead(dir, ['rev-parse', '--show-toplevel']) ?? dir);
   const target = literalDir(base, { text });
   if (target === null) return 'unknown';
@@ -3120,8 +3218,43 @@ function hooksPathState(globals, dir) {
 }
 
 /**
+ * {@link hooksPathState} for `GIT_CONFIG_KEY_<n>=core.hooksPath` with its
+ * `GIT_CONFIG_VALUE_<n>` in front of the git word, whatever `GIT_CONFIG_COUNT`
+ * says (fail toward deny). A missing value is empty.
+ *
+ * NAMED CEILING (BV-004): a `GIT_CONFIG_*` variable exported by an earlier
+ * statement, `GIT_CONFIG_PARAMETERS` and a config file named by
+ * `GIT_CONFIG_GLOBAL` are not read. REVISIT TRIGGER: a hook skipped that way.
+ *
+ * @param {Array<{ text: string }>} env - the words before the git word
+ * @param {string|null} dir
+ * @returns {'present'|'missing'|'unknown'}
+ */
+function envHooksPathState(env, dir) {
+  const states = env.map((t) => /^GIT_CONFIG_KEY_(\d+)=core\.hookspath$/i.exec(t.text)?.[1]).filter((n) => n !== undefined).map((n) => {
+    const prefix = `GIT_CONFIG_VALUE_${n}=`;
+    return hooksPathValueState(env.findLast((t) => t.text.startsWith(prefix))?.text.slice(prefix.length) ?? '', dir);
+  });
+  return ['missing', 'unknown'].find((s) => states.includes(s)) ?? 'present';
+}
+
+/**
+ * Whether a `git config` call stores a hooks path that switches the hooks off
+ * for every later call. Only the values {@link namesNoHooks} names: a directory
+ * that does not exist yet is the normal first step of a hooks install.
+ *
+ * @param {Array<{ text: string }>} words - argv after `config`
+ * @returns {boolean}
+ */
+function storesNoHooks(words) {
+  if (words.some((w) => /^--(?:get|unset)/.test(w.text)) || /^(?:get|unset)$/.test(words[0]?.text ?? '')) return false;
+  const value = words[words.findIndex((w) => /^core\.hookspath$/i.test(w.text)) + 1 || words.length]?.text;
+  return value !== undefined && namesNoHooks(value);
+}
+
+/**
  * Rule `git-no-verify`: a `git commit` or `git push` told to skip the repo's
- * hooks. `git push -n` is `--dry-run` and no hit; a hooks directory the guard
+ * hooks, or a `git config` that switches them off (storesNoHooks). `git push -n` is `--dry-run` and no hit; a hooks directory the guard
  * cannot read only warns (`warnOnly`).
  *
  * @param {string} command
@@ -3130,10 +3263,11 @@ function hooksPathState(globals, dir) {
  */
 function skippedHooks(command, cwd) {
   let unread = null;
-  for (const { sub, words, dir, hooksPathOverridden, globals } of flatGitCalls(command, cwd)) {
+  for (const { sub, words, dir, hooksPathOverridden, globals, env } of flatGitCalls(command, cwd)) {
+    if (sub === 'config' && storesNoHooks(words)) return { label: 'git config core.hooksPath <no hooks directory>', dir };
     if (sub !== 'commit' && sub !== 'push') continue;
-    const state = hooksPathOverridden ? hooksPathState(globals, dir) : 'present';
-    if (state === 'missing') return { label: `git -c core.hooksPath=<no hooks directory> ${sub}`, dir };
+    const state = hooksPathOverridden ? hooksPathState(globals, dir) : envHooksPathState(env, dir);
+    if (state === 'missing') return { label: `git ${sub} with core.hooksPath=<no hooks directory>`, dir };
     if (state === 'unknown') unread ??= { label: `git ${sub} with a core.hooksPath the guard cannot read`, dir, warnOnly: true };
     if (readGitOptions(sub, words).has(sub === 'commit' ? 'n' : null, '--no-verify', 9)) return { label: `git ${sub} --no-verify`, dir };
   }
@@ -3935,7 +4069,8 @@ async function main() {
           else process.stderr.write(`⚠ ${msg}\n`);
           continue;
         }
-        const way = verdict.unreadCommand === 'heredoc' ? OPEN_HEREDOC_WAY : verdict.unreadCommand ? UNREAD_COMMAND_WAY : PATH_RESET_SAFE_WAY;
+        const way = verdict.unreadCommand === 'heredoc' ? OPEN_HEREDOC_WAY : verdict.unreadCommand ? UNREAD_COMMAND_WAY
+          : verdict.indexOnly ? UNSTAGE_SAFE_WAY : verdict.conflictRm ? CONFLICT_RM_WAY : PATH_RESET_SAFE_WAY;
         await blockCommand(verdict.deny, id, way, lineCommand, sessionId, {
           targetClass: classifyTarget(cwd, { projectDir }),
           ...(verdict.unreadCommand ? { caseId: `${id}/unmeasurable` } : {}),
@@ -4172,7 +4307,10 @@ if (isMainModule(import.meta.url)) {
     process.stderr.write(`⚠ pre-bash-destructive-guard: internal error — ${detail}\n`);
     emitDeny(
       `pre-bash-destructive-guard hit an internal error and blocked this command for safety (${detail}).`,
-      'Split the command into smaller, simpler Bash calls and retry. See issue #1671.'
+      // resolveProjectParents (platform.mjs): no other command would pass either.
+      detail.startsWith('Cannot resolve project path')
+        ? 'Fix or unset the *_PROJECT_DIR variable named in the cause, then restart the session.'
+        : 'Split the command into smaller, simpler Bash calls and retry. See issue #1671.'
     );
   });
 }

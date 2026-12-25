@@ -307,9 +307,9 @@ publishes nothing). The URLs are compared, never printed.
 
 **This repo today:** `remote.github.pushurl` is deliberately set to a blocking
 placeholder, so a real curated export refuses here until that block is lifted.
-That is intended — mirror pushes stay blocked until #1645 — and lifting the
-pushurl block (so the push URL equals the fetch URL again) is a required step
-before the first curated push.
+That is intended. Lifting it (so the push URL equals the fetch URL again) is a
+manual operator step per push, and it is restored right afterwards:
+`skills/release/SKILL.md` § The order, step 6.
 
 Exit codes: `0` created (prints the sha), `3` nothing to publish (the curated
 tree equals github main's; the export ref is not touched), `1` refused with a
@@ -390,6 +390,8 @@ inside the repo):
   `pushInsteadOf` diverges from the fetch URL (the #1631 lock). Without it the
   lock surfaced only in the publish tail, after the irreversible npm receipt.
   Lift the lock before `--check`, and set it again only after `--publish` ends.
+  The curated snapshot push before `--check` needs its own short window
+  (`skills/release/SKILL.md` § The order, step 6).
 - `--publish` pushes `main` and the annotated tag to `origin` as before. To
   `github` it never pushes `main`, `HEAD` or the release commit: it fetches
   github main, runs the export with `--source <release commit>`, re-verifies a

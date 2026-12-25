@@ -37,7 +37,15 @@ at the commit above:
       (removed in 4.0.0; attribution retained for the history of the
       vendored content)
 
-Each adapted file still present in this repository carries
+  Adapted passages (single sentences and examples; the rest of the file is
+  our own):
+    skills/grill/soul.md
+      (from skills/productivity/grill-me/SKILL.md and
+      skills/engineering/grill-with-docs/SKILL.md at commit
+      e3d8b735ef92ec9554b07f11f408089d81289eed; adopted 2026-06-09, named in
+      the file itself)
+
+Each adapted SKILL.md still present in this repository carries
 `derived-from: mattpocock/skills@90ea8ee` and `license: MIT` in its YAML
 frontmatter for traceability.
 

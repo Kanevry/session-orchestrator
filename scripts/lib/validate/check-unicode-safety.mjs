@@ -32,6 +32,7 @@
 //             passes. Mixed-script homoglyph detection is NOT applied (German
 //             prose + intentional CJK fixtures must never be swept).
 
+import { isUtf8 } from 'node:buffer';
 import { readFileSync, readdirSync, statSync, existsSync, writeFileSync } from 'node:fs';
 import { join, extname, relative, sep } from 'node:path';
 import { isMainModule } from '../is-main-module.mjs';
@@ -491,14 +492,20 @@ export function runCheckUnicodeSafety(pluginRoot, opts = {}) {
       const rel = relative(pluginRoot, filePath).split(sep).join('/');
       if (rel === 'scripts/lib/validate/check-unicode-safety.mjs') continue;
       if (rel === 'tests/lib/validate/check-unicode-safety.test.mjs') continue;
-      let text;
+      let bytes;
       try {
-        text = readFileSync(filePath, 'utf8');
+        bytes = readFileSync(filePath);
       } catch {
         continue;
       }
+      const text = bytes.toString('utf8');
       const stripped = stripDangerousInvisibles(text);
       if (stripped !== text) {
+        // Decoded as UTF-8, such a file has already lost its other bytes (#2567).
+        if (!isUtf8(bytes)) {
+          console.error(`  skipped ${rel}: not UTF-8, left unchanged`);
+          continue;
+        }
         try {
           writeFileSync(filePath, stripped, 'utf8');
           if (!json) console.log(`  stripped dangerous-invisibles from ${rel}`);

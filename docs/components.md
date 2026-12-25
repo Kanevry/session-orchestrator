@@ -64,6 +64,14 @@ The full Claude wiring uses: `SessionStart` (banner + init), `SessionEnd` (close
 
 Codex uses the curated seven-event project subset `SessionStart`, `PreToolUse`, `PostToolUse`, `SubagentStart`, `SubagentStop`, `Stop`, and `SessionEnd`. Claude-only events are not exposed there. The Edit/Write guards run on Codex through the `apply_patch` adapter (`hooks/codex-apply-patch-guard.mjs`, #1913); see `docs/codex-setup.md` § Hook Surface and Trust for what stays unwired. The manifest uses native `${PLUGIN_ROOT}` while exporting `CODEX_PLUGIN_ROOT` plus `SO_PLATFORM=codex` for shared compatibility code.
 
+### Continuing a long session
+
+Before the context fills, record the goal, the exact source and target commits, pending checks and the next step in the session state file. Keep enough room for the instructions and tools that load again after compaction. When the task is unchanged, compact the conversation in place. Recheck the file and current Git state before repeating an interrupted action. A summary can lose details such as a job ID.
+
+In Claude Code, the startup banner appears on `startup` and `resume`. Session tracking also runs on `clear` and `compact`. If you provide [compaction hooks](https://code.claude.com/docs/en/hooks#precompact), use `PreCompact` to identify what the summary should retain and `SessionStart` with source `compact` to restore essential context. Treat `/clear` as a fresh session. Check any outstanding jobs before starting replacements.
+
+[Claude Code goals](https://code.claude.com/docs/en/goal) use a session-scoped Stop hook. [Codex goals](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex) keep an objective across turns. In persistent mode, give the client a measurable stopping condition. For independent acceptance, have a separate reviewer check the current commit, test results and outstanding risks.
+
 ## Other surfaces
 
 - **Output Styles (3):** `session-report`, `wave-summary`, `finding-report`.

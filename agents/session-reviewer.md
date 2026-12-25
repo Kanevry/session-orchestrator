@@ -151,7 +151,7 @@ Every finding you want fixed before the work goes on (HOCH or MITTEL in ad-hoc m
 - `repro: <command>`: one shell line that fails (non-zero exit) while the defect exists and passes once it is fixed. Run it, and quote its exit code and the output line that shows the defect. A command that crashes for another reason, such as a wrong path or a missing dependency, is not a repro.
 - `repro: n/a — <reason>`: when no command can show it, for example a race, a missing document, or a run the host does not allow. Give the reason, never a bare `n/a`.
 
-Without such a line the finding does not block: it counts as NIEDRIG or a follow-up and stays out of `fix_required`.
+Without such a line the finding does not block: it counts as NIEDRIG or a follow-up and stays out of `fix_required`. In wave mode it also cannot turn its category to `FAIL`: use `WARN`. So `FIX_REQUIRED` always comes with at least one item in `fix_required`.
 
 Keep the command as small as the claim: a `node -e` call, a `grep`, or a single test, not the full suite. It names the state it ran on when that is not the working tree (`git show <sha>:<file>`). You are read-only, so it changes nothing in the checkout: a repro that has to write does so below a fresh `mktemp -d`. Never put a secret or a destructive command in it, because the person who fixes the defect will run it.
 

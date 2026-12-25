@@ -748,6 +748,20 @@ async function main() {
     if (fixableHits.length > 0) newContent = rewriteContent(newContent);
     if (fixableMissing.length > 0) newContent = rewriteMissingSegment(newContent, content, canonicalVaultPath);
 
+    // Write first: a refused file must not be reported or counted as fixed.
+    if (opts.apply) {
+      try {
+        await atomicWrite(filePath, newContent);
+      } catch (err) {
+        totalPermissionErrors++;
+        process.stderr.write(
+          `migrate-vault-paths: ERROR failed to write ${filePath}: ${err.message}\n`,
+        );
+        // Continue with next file rather than aborting the whole run.
+        continue;
+      }
+    }
+
     for (const h of fixableHits) {
       totalLinesFixed++;
       emit(opts, {
@@ -769,18 +783,6 @@ async function main() {
         classification: h.classification,
         text: truncate(h.text),
       });
-    }
-
-    if (opts.apply) {
-      try {
-        await atomicWrite(filePath, newContent);
-      } catch (err) {
-        totalPermissionErrors++;
-        process.stderr.write(
-          `migrate-vault-paths: ERROR failed to write ${filePath}: ${err.message}\n`,
-        );
-        // Continue with next file rather than aborting the whole run.
-      }
     }
   }
 

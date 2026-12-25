@@ -87,7 +87,7 @@ Measured on 2026-11-25 with `claude-sonnet-5-5`: ten live product pages and twel
 
 - **The absolute verdict does not separate good from mediocre.** 0 of 280 verdicts were `pass`, and `voting-quorum` returned BLOCKED in all 30 runs on unchanged live pages. The plan's own rule for a usable verdict was formally met; it had not excluded a constant result.
 - **The order of versions carries a little.** The panel mean was lower for a page with one planted defect in 7 of 10 pages and never higher. A neutral rewording also moved it in 6 of 10 pages (2 lower, 4 higher).
-- **Agreement is not independent evidence.** Four personas on one model counted as about 1.6 votes. The consolidation notes name a uniform panel.
+- **Agreement is not independent evidence.** Four personas on one model counted as 1.6 to 1.8 votes. The consolidation notes name a uniform panel.
 - **Personas added nothing to a plain forecast.** Forecasts without a persona hit 73 to 74 %, forms with three personas 62 to 68 %; only the first-person choice (62 %) was shown to be worse. A free-text reaction mapped to a scale hit 48 to 49 %.
 
 So: use a panel for objections, wording and gaps, and read the rationales. Use Compare Mode to look for a defect between two versions of a text. Never use either for prices, purchase intent, conversion or "would a customer buy".

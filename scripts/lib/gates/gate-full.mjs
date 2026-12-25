@@ -413,13 +413,22 @@ if (failed) {
   if (testStatus === 'fail' && failedTestFiles.length > 0) {
     const cases = extractFailedTestCases(testResult.fullOutput ?? testResult.output, process.cwd(), Infinity);
     const shown = cases.slice(0, 10);
+    // The hint is pasted into a shell, and a file name may hold `;` or `$(…)`
+    // (#2084). The quoting is POSIX-only, so win32 gets no command for such names.
+    // Written out instead of importing sh-quote.mjs: one more importer can split a
+    // chunk off the built Claude output, which is at its file limit (claude-full.mjs).
+    const quoted = (f) => (SHELL_SAFE_FILE_NAME.test(f) ? f : `'${f.replaceAll("'", String.raw`'\''`)}'`);
+    const plain = failedTestFiles.every((f) => SHELL_SAFE_FILE_NAME.test(f));
+    const reproduce = plain || process.platform !== 'win32'
+      ? `npm exec --no -- vitest run ${failedTestFiles.map(quoted).join(' ')}`
+      : '(no command: a file name above is not safe to paste into a shell)';
     process.stderr.write(
       `\n──── failing test files (${failedTestFiles.length}) ────\n` +
         failedTestFiles.map((f) => `  ${f}\n`).join('') +
         (shown.length ? '  failing cases:\n' : '') +
         shown.map(({ header, error }) => `    ${header}\n` + (error ? `      ${error}\n` : '')).join('') +
         (cases.length > shown.length ? `    … ${cases.length - shown.length} more in the raw output below\n` : '') +
-        `  reproduce: npm exec --no -- vitest run ${failedTestFiles.join(' ')}\n`,
+        `  reproduce: ${reproduce}\n`,
     );
   }
   for (const [name, result, status] of [

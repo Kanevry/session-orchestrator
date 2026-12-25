@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-22T06:47:51.415Z",
-  "head": "a437358ed560a8cb7b2c98b25f78efe6f9ba43b7",
+  "generated_at": "2026-12-24T19:39:46.973Z",
+  "head": "f03261fc7d7550507e22d06925e3926fce65e5f2",
   "entries": [
     {
       "file": "hooks/_lib/atomic-json.mjs",
@@ -155,7 +155,8 @@
     {
       "file": "hooks/config-protection.mjs",
       "reachable_from": [
-        "config-protection.mjs"
+        "config-protection.mjs",
+        "stop-gate.mjs"
       ]
     },
     {
@@ -464,7 +465,8 @@
         "pre-bash-staging-fence.mjs",
         "pre-bash-templates-first.mjs",
         "pre-task-scope-disjoint.mjs",
-        "pre-tool-state-md-path-guard.mjs"
+        "pre-tool-state-md-path-guard.mjs",
+        "stop-gate.mjs"
       ]
     },
     {
@@ -625,7 +627,8 @@
     {
       "file": "scripts/lib/config/config-protection.mjs",
       "reachable_from": [
-        "config-protection.mjs"
+        "config-protection.mjs",
+        "stop-gate.mjs"
       ]
     },
     {

@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.30.0] - 2026-12-25
+
+This release limits what Codex runs can read and makes the guards and `/close` more exact. Two changes are breaking:
+
+- **BREAKING: a `codex:<model>` wave run can no longer read your whole disk** (GL-2564). If a run needs a tool from your home directory, install it with Homebrew or system-wide. On Linux, `codex sandbox` must work on the host.
+- **BREAKING: planned review and judgment roles stay on Claude** (GL-2509, GL-2485). Give a task whose role name contains a word such as `review`, `merge` or `judge` to a Claude agent, or rename a build role.
+
+### Changed
+
+- **A `codex:<model>` wave run can no longer read your whole disk** (GL-2564). Its commands read only the worktree, the repository's shared Git data, system folders, Homebrew's programs and the `node` on your `PATH`. Your home directory, the Codex login, temp folders and the main checkout are refused. Before, text in a repository could make a run read any file your account can read, and the content went to the model provider. Before each run on macOS and Linux the plugin tests the limit without a model; if it does not hold, the run is refused with `codex-read-probe-failed`. If a run needs a tool from your home directory, install it with Homebrew or system-wide. On Linux, `codex sandbox` must work on the host. Measured on macOS with codex-cli 0.180.0.
+- **Planned review and judgment roles stay on Claude** (GL-2509, GL-2485). A task whose role name contains the word `review`, `reviews`, `reviewer`, `merge`, `verdict`, `judge`, `judgment` or `judgement` is refused on `agy:`, `codex:` and `ssh:` with `never-foreign-role`; `review-fixes` counts too. At 6 % or less left on Claude, such a task waits, and so does the `Review-Panel` wave of an `ultradeep` session. When a Quality wave is offloaded, its review tasks stay on your machine. Give such a task to a Claude agent, or rename a build role. The paid review checks are not affected.
+- **The start banner in Claude Code appears only on start and resume** (GL-2527). It used to enter the context again after every `/compact` and `/clear`. Session tracking still runs on all four events, and Codex keeps its banner as it was.
+
+### Fixed
+
+- **More readers follow `CLAUDE_CONFIG_DIR`** (GL-2333). The scope guard allows this repository's memory folder there, and the agent limit, the design review and the `loop.md` check look there too. A relative value is ignored, also by the check for a stale worktree base.
+- **Predictions from another session's `STATE.md` no longer count** (GL-2292). After a crash they could end up in the next session's record.
+- **A reviewed text can no longer close its own block in a persona prompt** (GL-2292). Such tags are written as plain text, the review still runs.
+- **A denied `git restore --staged` no longer advises overwriting your file** (GL-2389). The message dropped `--staged` and named a form that discards the changes. It now names `git commit -- <path>` for committing only some files. The command stays denied.
+- **A denied `git rm -f` on a file in a merge conflict now names the way that works** (GL-2580): `git rm -- <path>` without the force flag. It used to advise restoring the file. It stays that way when a deletion is staged beside the conflict, and it says that `--cached` keeps the file on disk (GL-2567).
+- **A review finding must end with its proof** (GL-2537). `repro: N/A` in capitals, or text after the proof, passed the format check of the reviewer agent. A finding without a proof can no longer set its category to `FAIL`.
+- **The retroactive bootstrap reports only Session Config fields it wrote** (GL-2567). A failed step, a failed package manager check, or zsh used to end with `Patched`.
+- **`check-unicode-safety.mjs --write` leaves files that are not UTF-8 unchanged and names them** (GL-2567). Rewriting them lost bytes.
+- **`migrate-vault-paths.mjs --apply` no longer says `fixed` for a file it refused to write** (GL-2567), and no longer counts its lines.
+- **The wave command guard no longer blocks a quoted jq program either** (GL-2412). During a wave, an assignment from `jq` with about six JSON objects was still denied as a command that the line did not contain. The same limits apply as in the destructive guard: a plain `jq` call assigned to a lower-case variable that the line only prints or copies.
+- **`/portfolio` keeps the last dashboard when every repository fails to load** (GL-2536). In `warn` mode it used to replace the counts with a table of failed rows. It now ends as `skipped-fetch-failed` with exit code 0 and writes nothing.
+- **The command matcher reads a brace sequence that a line continuation splits** (GL-2576), and a shell name behind a pipe that a line continuation, quotes or a backslash split. Both forms of a guarded git command used to pass.
+- **`export-openai-skills.mjs --check` reports a package without any listing** (GL-2254) as `listing-incomplete`. A package without an MCP server used to pass. An icon file that only names an `<svg` tag inside its DOCTYPE or an XML instruction no longer counts as SVG (GL-2567).
+- **The destructive guard names the project variable when the project path cannot be resolved** (GL-2536). It advised splitting the command, but no command passes until the `*_PROJECT_DIR` variable is fixed or unset.
+- **An `agy:` run can no longer start an app or reach local Unix sockets under your home and temp folders** (GL-2577). Its write profile limited files only, so a program in the run could have something outside write for it. Allowed shell commands now also work on the first try. An allowed `cat` can read any file your account can read; the notes said otherwise.
+- **`release.mjs --reconcile` no longer prints `installable no` when nothing was measured** (GL-2212). Without a usable proof or a confirmed trusted receipt it prints `not measured`, and the JSON fields `accepted`, `available` and `installable` are `null`. A 404 from the registry still prints `no`. The exit code stays 1.
+- **The incremental gate no longer skips every test with git older than 2.30** (GL-2084). `rev-parse` was called with `--end-of-options`, which older versions reject; the empty file list then read as "no test files changed". References that start with `-` are still refused.
+- **The `reproduce:` line of the full gate quotes unusual file names** (GL-2084). A test file name with `;` or `$(…)` could run as a second command when the line was pasted into a shell. On Windows no command is printed for such a name.
+- **`config-protection` in strict mode no longer blocks lowering `minKeys` in `.eslintrc.json`** (GL-2084). A lower value makes `sort-keys` stricter. Removing it, and lowering any other `min*` option, is still blocked.
+- **The destructive guard also protects your changes with git older than 2.30** (GL-2581). `git checkout <branch> -- <file>` and `git restore --source=<branch> <file>` only warned there when the branch pointed at the current commit, although they overwrite uncommitted changes. They are now denied as with newer versions. A source that starts with `-` is denied too.
+- **The destructive guard also denies switching your git hooks off through `git config` or the environment** (GL-2414). Since 5.29.0 it denied `--no-verify` and `git -c`. Run a command that must skip your hooks in your own terminal. On Windows, the ledger guard now also reads quoted paths with backslashes (GL-1745).
+- **The destructive guard reports a `git checkout` it cannot measure** (GL-2583). It denies the call when it can only name files, and warns when the word may be a branch.
+- **The built Claude edition finds its own folder** (GL-2581). It ships no `package.json`, so a script started without `CLAUDE_PLUGIN_ROOT` could take a project named `session-orchestrator` in the current folder for the plugin.
+- **The install check after a publish notices a guard that crashes** (GL-2212). The guard also denies when it crashes, so the check counted a broken one as working. A harmless command must now pass too, and every merge request tries the check on the packed package.
+- **The agent that `stop-gate` checks can no longer switch the gate off with an uncommitted edit** (GL-2514). Once the committed `CLAUDE.md` or `AGENTS.md` arms the gate, that text decides: an uncommitted change, looser or stricter, has no effect until you commit it. An empty committed `CLAUDE.md` no longer hides an `AGENTS.md` that arms the gate. A counter value above the limit and `SO_DISABLED_HOOKS` in the project settings no longer end the gate either. The checks run in the worktree the session entered, and a run that ends red says `[blocked]` with the command, the exit code and the number of tries. `stop-gate` in the `hooks` section of `owner.yaml` is now refused like every safety hook, and the whole section is ignored; set `SO_DISABLED_HOOKS=stop-gate` in the launch environment instead.
+- **`/close` leaves no wave files behind in a fresh repository** (GL-2584). `wave-scope.json` and `filescopes/` stayed untracked, because deleting them under `.claude/` needed an approval that a headless run cannot give. A script now removes them if they belong to this session, and the setup adds both to `.gitignore`. Cursor and Pi give a session no id of its own, so the agent still deletes them there.
+- **The check before a `codex:` run also tests the shared temp folders on macOS** (GL-2582). It passed even when `/private/tmp` was readable. On macOS and Linux, a path with `*`, `?`, `[` or `]`, or on macOS a worktree path with `"`, now ends as `codex-path-unsupported` and names the character and the path.
+
+### Documentation
+
+- **`docs/components.md` explains how to continue a long session** (GL-2527): what to write down before compacting, and which hooks you can add for it.
+- **NOTICE names the source of the adapted `grill` passages** (GL-2566): `grill-me` and `grill-with-docs` in `mattpocock/skills`, MIT.
+- **`issue-budget.mode: strict` is described as it works** (GL-2084): a deny decision with exit 0, not exit 2.
+- **The release steps say who lifts and restores the push block of the `github` remote, and when** (GL-2212). The hand path after an interrupted release also covers a GitHub tag that already exists.
+- **One way to install Session Orchestrator for Cursor** (GL-2194): the npm folder `~/.so-cursor`, as on the website. README, install guide, Cursor guide, `llms.txt` and the update hint used to name only a clone, which stays documented as the alternative.
+- **A recipe shows how agents can use API keys without showing them** (GL-2579): [`docs/recipes/agent-secrets.md`](docs/recipes/agent-secrets.md), with 1Password or an encrypted file.
+- **The optional backend rule no longer recommends a remote AI gateway** (GL-2388). It reads endpoint and key from the environment and uses the vendor's API in production.
+- **SECURITY.md names the connection of paid review checks** (GL-2565): what `channel: responses` sends to OpenAI, and the consent it needs.
+- **The README shows the install commands for Codex CLI and Cursor** (GL-2472), instead of only linking to the guide. The English home page names the supported tools in its search description, and `llms.txt` states the goal.
+
 ## [5.29.0] - 2026-12-24
 
 This release protects uncommitted work better and starts in a project without setup. Four changes are breaking:

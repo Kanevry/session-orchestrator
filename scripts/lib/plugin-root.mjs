@@ -10,8 +10,11 @@
  *   2-5. Compatibility roots: the one matching an explicit SO_PLATFORM first,
  *        then the rest in legacy Claude → Codex → Cursor → Pi order
  *   6.   Walk up from import.meta.url looking for package.json whose
- *        name === "session-orchestrator"
- *   7.   Walk up from process.cwd() looking for the same marker
+ *        name === "session-orchestrator". The built Claude edition ships no
+ *        package.json, so .claude-plugin/plugin.json with that name counts here
+ *        too, and only here (#2581): otherwise level 7 could take a project of
+ *        the same name for the plugin.
+ *   7.   Walk up from process.cwd() looking for the package.json marker only
  *   8.   Scan the client plugin caches (marketplace install, no env, cwd outside
  *        any checkout — GH Kanevry/session-orchestrator#64)
  *
@@ -143,12 +146,28 @@ function _orderedCompatibilityRoots(platformHint) {
  * @returns {boolean}
  */
 function _isPluginRoot(dir) {
+  return _manifestNamesPlugin(path.join(dir, 'package.json'));
+}
+
+/**
+ * `_isPluginRoot`, or the plugin manifest of the built Claude edition (#2581).
+ * Only for this module's own ancestors, never for the cwd or a cache.
+ *
+ * @param {string} dir  Candidate directory to inspect
+ * @returns {boolean}
+ */
+function _isOwnRoot(dir) {
+  return _isPluginRoot(dir) || _manifestNamesPlugin(path.join(dir, '.claude-plugin', 'plugin.json'));
+}
+
+/**
+ * @param {string} file  JSON manifest to read
+ * @returns {boolean} true when its `name` is "session-orchestrator"
+ */
+function _manifestNamesPlugin(file) {
   try {
-    const pkgPath = path.join(dir, 'package.json');
-    if (!existsSync(pkgPath)) return false;
-    const raw = readFileSync(pkgPath, 'utf8');
-    const pkg = JSON.parse(raw);
-    return pkg.name === 'session-orchestrator';
+    if (!existsSync(file)) return false;
+    return JSON.parse(readFileSync(file, 'utf8')).name === 'session-orchestrator';
   } catch {
     return false;
   }
@@ -156,27 +175,28 @@ function _isPluginRoot(dir) {
 
 /**
  * Walk up the directory tree from `startDir`, testing each directory with
- * `_isPluginRoot`. Returns the matching directory path or `null`.
+ * `isRoot`. Returns the matching directory path or `null`.
  *
  * Terminates at the filesystem root ("/", "C:\\", etc.) or when the parent
  * path stops changing (guard against edge cases).
  *
  * @param {string} startDir  Absolute directory to begin walking from
+ * @param {(dir: string) => boolean} [isRoot]  Marker test
  * @returns {string|null}
  */
-function _walkUp(startDir) {
+function _walkUp(startDir, isRoot = _isPluginRoot) {
   let dir = path.resolve(startDir);
   const root = path.parse(dir).root;
 
   while (dir !== root) {
-    if (_isPluginRoot(dir)) return dir;
+    if (isRoot(dir)) return dir;
     const parent = path.dirname(dir);
     if (parent === dir) break; // safety guard
     dir = parent;
   }
 
   // Check root itself
-  if (_isPluginRoot(root)) return root;
+  if (isRoot(root)) return root;
 
   return null;
 }
@@ -311,9 +331,9 @@ export function resolvePluginRoot(platformHint) {
 
   // Level 6: walk up from this file's location
   const thisDir = path.dirname(fileURLToPath(import.meta.url));
-  const byImportMeta = _walkUp(thisDir);
+  const byImportMeta = _walkUp(thisDir, _isOwnRoot);
   if (byImportMeta) return byImportMeta;
-  tried.push(`walk from import.meta.url (${thisDir}) — no package.json{name:session-orchestrator} found`);
+  tried.push(`walk from import.meta.url (${thisDir}) — no package.json or .claude-plugin/plugin.json{name:session-orchestrator} found`);
 
   // Level 7: walk up from cwd
   const byCwd = _walkUp(process.cwd());

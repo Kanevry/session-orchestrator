@@ -38,12 +38,13 @@ What it **does** touch:
   and (when vault integration is enabled) a host-local vault directory under `$HOME`.
 - **Your VCS CLI** — spawns `glab` / `gh` using your existing authentication.
 - **Credentials via environment** — reads `GITLAB_TOKEN` (baseline fetch),
-  `CLANK_EVENT_SECRET` (event-bus bearer token), and `NPM_TOKEN` from a gitignored
-  `.env.local` (publish flow only). It does not keep them anywhere else, with one
-  exception: the publish flow writes `NPM_TOKEN` to a mode-`0600` file in a private
-  directory under the system temp directory for the duration of each npm call and
-  deletes it afterwards; if deletion fails it prints a warning to delete the file
-  and rotate the token. A hard process kill skips that cleanup.
+  `CLANK_EVENT_SECRET` (event-bus bearer token), `OPENAI_API_KEY` (paid review
+  checks, see below), and `NPM_TOKEN` from a gitignored `.env.local` (publish flow
+  only). It does not keep them anywhere else, with one exception: the publish flow
+  writes `NPM_TOKEN` to a mode-`0600` file in a private directory under the system
+  temp directory for the duration of each npm call and deletes it afterwards; if
+  deletion fails it prints a warning to delete the file and rotate the token. A hard
+  process kill skips that cleanup.
   `CLANK_EVENT_SECRET` is transmitted as a bearer token when the event bus is
   configured. See `.env.example` in the source repository.
 - **Outbound network** — most paths are opt-in: event-bus webhook POSTs
@@ -71,6 +72,17 @@ What it **does** touch:
   `SO_SECURITY_PULSE_REFRESH=off`; `SO_DISABLE_STARTUP_PROBES=1` switches off
   all startup probes. Release and site scripts the operator starts by
   hand also make network requests.
+- **Paid review checks** — `scripts/review-checks.mjs run`, which `/close` can
+  start, sends a check with `channel: responses` to the OpenAI Responses API
+  (`https://api.openai.com/v1/responses`), authenticated with `OPENAI_API_KEY`
+  from the environment and billed per token. A request carries the check file's
+  task text, the base ref, the merge-base and HEAD commit IDs and the whole diff
+  between them, including files the check does not match; it asks for no tools
+  and `store: false`. It sends nothing without consent from outside the
+  repository: your account's `~/.config/session-orchestrator/owner.yaml` lists
+  the repository or a folder above it under `review-checks.responses-repos`, or
+  the caller passes `--allow-paid-responses` (#2565). The check file must also be
+  unchanged since the merge base.
 - **An optional self-hosted ingest server** — `server/ingest/` is a small HTTP
   service (with `Dockerfile`, rate limiting, SQLite persistence, retention) that an
   operator may deploy to *receive* telemetry. It is not run by the plugin and is not
@@ -372,6 +384,22 @@ rejects shell metacharacters as defense-in-depth. Full trust model in
    FAIL, exit 1), because the raw env var is still readable without the
    helpers. Prefer the environment variable over `owner.yaml` when vendoring
    this scanner as a single file.
+
+7. **A wave task sent to another model shares what it reads with that provider**
+   — the repository's `agent-mapping` can choose `codex:<model>` or
+   `agy:<model>`, so read it before you start a wave in a repository you did not
+   write.
+   - `codex:` (#2564): commands can read the worktree, the repository's shared Git
+     data (every branch and stash, and the Git config with any credentials in it),
+     system folders such as `/etc` and
+     `/Applications`, Homebrew's programs and the `node` on `PATH`. The rest of
+     the disk, including your home directory and the Codex login, is refused.
+     Measured on macOS with `codex sandbox` and one model run. On macOS and
+     Linux the plugin tests the limit before each run and does not start the run
+     if it does not hold; a policy that comes with the Codex login is outside
+     that test. Windows is neither measured nor tested before a run.
+   - `agy:`: only writes are limited. A run can read every file your account can
+     read.
 
 ## Credential Safety
 

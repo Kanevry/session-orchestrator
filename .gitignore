@@ -33,6 +33,10 @@ Thumbs.db
 .cursor/wave-scope.json
 .cursor/filescopes/
 
+# Pi runtime state (session orchestrator)
+.pi/wave-scope.json
+.pi/filescopes/
+
 # Root AGENTS.md is COMMITTED (reversal of the earlier "transient mirror" rule).
 #
 # It used to be ignored here as a throwaway local mirror. Measured 2026-09-06:

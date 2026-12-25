@@ -62,6 +62,10 @@ export const RUNTIME_IGNORE_PATTERNS = Object.freeze([
   '.orchestrator/metrics/proposals-summary-*.json',
   '.orchestrator/metrics/.backfilled-*.marker',
   '.orchestrator/*.log', '.orchestrator/metrics/*.log',
+  '.claude/wave-scope.json', '.claude/filescopes/',
+  '.codex/wave-scope.json', '.codex/filescopes/',
+  '.cursor/wave-scope.json', '.cursor/filescopes/',
+  '.pi/wave-scope.json', '.pi/filescopes/',
 ]);
 
 function readScripts(repoRoot) {

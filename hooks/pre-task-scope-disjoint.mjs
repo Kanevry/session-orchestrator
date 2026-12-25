@@ -246,7 +246,6 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 
 import { shouldRunHook } from './_lib/profile-gate.mjs';
@@ -281,6 +280,7 @@ let findScopeCollisions;
 let findOwnScopeFile;
 let readProcessLocalSessionIds;
 let classifyManifestSession;
+let resolveClaudeConfigDir;
 
 const PLUGIN_ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -656,7 +656,7 @@ async function bootstrap() {
 
   ({ readStdin, emitAllow, emitDeny, emitWarn, writeJsonAtomicSync } = modules.io);
   ({ findScopeCollisions, findOwnScopeFile, scopeEntrySpelling } = modules.scopeGate);
-  ({ readProcessLocalSessionIds, classifyManifestSession } = modules.sessionIdentity);
+  ({ readProcessLocalSessionIds, classifyManifestSession, resolveClaudeConfigDir } = modules.sessionIdentity);
   ({ withFileLock } = modules.fileLock);
   ({ scopeDigest } = modules.scopeEcho);
   ({ resolveSessionRoot } = modules.platform);
@@ -1933,7 +1933,7 @@ const FETCH_REFRESH_MS = 24 * 60 * 60 * 1000;
  * @returns {{baseRef: 'head'|'fresh', source: 'local'|'project'|'user'|'default'}}
  */
 function harnessBaseRef(settingsRoot) {
-  const userDir = (process.env.CLAUDE_CONFIG_DIR || '').trim() || path.join(homedir(), '.claude');
+  const userDir = resolveClaudeConfigDir().dir;
   for (const [source, file] of [
     ['local', path.join(settingsRoot, '.claude', 'settings.local.json')],
     ['project', path.join(settingsRoot, '.claude', 'settings.json')],

@@ -36,7 +36,7 @@ export { DEFAULT_KILL_GRACE_MS } from '../process-group.mjs';
  * Roles that may NEVER run on a foreign model. The first seven are the
  * operator's routing policy `tools/routing/routing.yaml` § never_foreign,
  * copied verbatim (read 2026-08-25).
- * The last three are Session Config `agent-mapping` keys
+ * The next three are Session Config `agent-mapping` keys
  * (`AGENT_MAPPING_ROLES` in scripts/lib/config.mjs) that name locked work
  * under another spelling: `security` is the security review, `db` the
  * migration work, `compliance` the compliance review. A coordinator may pass
@@ -45,6 +45,10 @@ export { DEFAULT_KILL_GRACE_MS } from '../process-group.mjs';
  * foreign channel (#2485, note 472941; lead decision 2026-12-19).
  * tests/lib/wave-executor/dispatch-common.test.mjs classifies every
  * agent-mapping key against the lock.
+ * The last eight name review and judgment work (#2509, #2485 note 478253
+ * point 3; scope: lead decision 2026-12-24): a verdict stays on Claude, for
+ * every user of the plugin and on `ssh:` too. Append only: quota-routing.mjs
+ * takes element 0 as the stand-in for a locked role.
  * One literal on purpose: a second frozen constant spread into this one
  * grew the claude-full edition from 505 to 506 files (MAX_FILES 505).
  * BV-004 (#1154 P7): parity of the policy part is checked only when an
@@ -64,6 +68,14 @@ export const NEVER_FOREIGN_ROLES = Object.freeze([
   'security',
   'db',
   'compliance',
+  'review',
+  'reviews',
+  'reviewer',
+  'merge',
+  'verdict',
+  'judge',
+  'judgment',
+  'judgement',
 ]);
 
 /**
@@ -122,7 +134,9 @@ export function normalizeRole(role) {
  *
  * `Release/Finalization`, the last wave of the ultradeep shape
  * (scripts/lib/session-shape.mjs), is locked on purpose: it names the release.
- * CEILING (BV-004): inflected or misspelled names (`migrations`, `secret`) pass.
+ * CEILING (BV-004): inflected or misspelled names (`migrations`, `secret`,
+ * `reviewing`, `reviewers`) pass, and so does `codereview` without a word
+ * boundary. Only the name is read: a review handed over as `Quality` passes.
  * Revisit when a plan is seen using one.
  *
  * @param {string} role

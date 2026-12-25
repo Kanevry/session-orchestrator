@@ -55,6 +55,6 @@ The summary lists repositories and counts of open, critical and stale issues. Th
 
 ## Write protection
 
-- `--dry-run` and either form of `--repo` leave the dashboard untouched. A strict fetch failure stops before rendering.
+- `--dry-run` and either form of `--repo` leave the dashboard untouched. A strict fetch failure stops before rendering. In `warn` mode a refresh in which every repository failed returns `skipped-fetch-failed` and leaves the dashboard as it was.
 - Keep existing files without the exact generator marker. A read error stops the write. A matching marker identifies generated content, including any manual changes inside it.
 - Preserve `created`. Skip equivalent content after normalizing the `updated` line. Build the whole file in memory and write it once.

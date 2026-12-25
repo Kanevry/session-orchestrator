@@ -343,9 +343,21 @@ function startsWithSvgElement(text) {
       const end = text.indexOf('-->', i + 4);
       if (end === -1) return false;
       i = end + 3;
-    } else if (text.startsWith('<?', i) || text.startsWith('<!', i)) {
-      const end = text.indexOf('>', i + 2);
+    } else if (text.startsWith('<?', i)) {
+      const end = text.indexOf('?>', i + 2);
       if (end === -1) return false;
+      i = end + 2;
+    } else if (text.startsWith('<!', i)) {
+      // A `>` inside a quoted DOCTYPE identifier does not end the declaration.
+      let end = i + 2;
+      for (let quote = ''; end < text.length && (quote || text[end] !== '>'); end += 1) {
+        if (quote) quote = text[end] === quote ? '' : quote;
+        else if (text[end] === '"' || text[end] === "'") quote = text[end];
+      }
+      if (end === text.length) return false;
+      // The first unquoted `>` may sit inside a DOCTYPE subset, where an entity can carry
+      // any text, `<svg ` too (#2567). Only an empty subset is accepted.
+      if (/\[(?!\s*\]\s*$)/.test(text.slice(i, end))) return false;
       i = end + 1;
     } else {
       return /^<svg[\s/>]/i.test(text.slice(i, i + 5));
@@ -1311,8 +1323,9 @@ export function validateEntries(entries, { skills, validateManifest, includes = 
         add('keywords-missing', `${root}/plugin.json`, 'Kiro Powers need a non-empty list of non-blank activation keywords');
       }
       const listing = claude || neutral ? undefined : manifest.extensions?.['com.openai']?.interface;
-      if (listing && typeof listing === 'object') {
-        const missing = LISTING_REQUIRED.filter((k) => typeof listing[k] !== 'string' || listing[k].trim() === '');
+      if (!claude && !neutral) {
+        // A package without any listing lacks all of these fields (#2254).
+        const missing = LISTING_REQUIRED.filter((k) => typeof listing?.[k] !== 'string' || listing[k].trim() === '');
         if (missing.length > 0) add('listing-incomplete', `${root}/plugin.json`, `listing lacks ${missing.join(', ')}`);
       }
       if (mcp && !neutral) {

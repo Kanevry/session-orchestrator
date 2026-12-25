@@ -67,7 +67,7 @@
     },
     "fix_required": {
       "type": "array",
-      "items": { "type": "string", "pattern": "repro: (n/a (—|-) \\S|(?!n/a)\\S)" },
+      "items": { "type": "string", "pattern": "repro: (?!.*repro: )([nN]/[aA] ?(—|-|:) ?\\S.*|(?![nN]/[aA]\\b)\\S.*)$" },
       "description": "Items that must be addressed before proceeding; empty array when verdict is PROCEED or PROCEED_WITH_FOLLOWUPS. Each item ends with `repro: <command>` (red while the defect exists) or `repro: n/a — <reason>` (#2519)."
     }
   }

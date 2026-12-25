@@ -165,7 +165,7 @@ async function bootstrap() {
       blocker: {
         specifier: lib('command-blocker.mjs'),
         headFallback: true,
-        requires: ['commandMatchesBlocked', 'suggestForCommandBlock'],
+        requires: ['commandMatchesBlocked', 'suggestForCommandBlock', 'neutralizeQuotedJq'],
       },
       // #1153 P1. Bound through the same loader as every other repo dependency,
       // so a SyntaxError in the identity module banners GUARD INACTIVE instead
@@ -377,8 +377,11 @@ async function main() {
   const useFallback = blockedCommands.length === 0;
   const patternsToCheck = useFallback ? FALLBACK_BLOCKED : blockedCommands;
 
+  // #2412: once, for the whole line only, as in pre-bash-destructive-guard; a
+  // pattern that names a brace itself still reads the line as written.
+  const readable = blocker.neutralizeQuotedJq(command);
   for (const pattern of patternsToCheck) {
-    if (blocker.commandMatchesBlocked(command, pattern)) {
+    if (blocker.commandMatchesBlocked(/[{}]/.test(pattern) ? command : readable, pattern)) {
       const prefix = useFallback
         ? 'Blocked by fallback safety list'
         : 'Blocked command';

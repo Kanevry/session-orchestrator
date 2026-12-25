@@ -46,6 +46,7 @@
  *
  * Trust boundary (#2549): agy runs under a macOS write profile. Reads remain open.
  * On macOS the measurement after a codex run is under that profile too (#2550).
+ * The codex run itself is confined by Codex's own sandbox, reads included (#2564).
  *
  * ## Containment: the worktree is NOT a boundary
  *
@@ -61,7 +62,7 @@
  * local to this module:
  *
  *   1. The channel's own confinement in the argv (see {@link AGY_AGENT_BASE_ARGS}
- *      and {@link CODEX_AGENT_BASE_ARGS}).
+ *      and {@link codexPermissionArgs}).
  *   2. An ALLOWLISTED child environment, never `process.env` inheritance
  *      (see {@link AGY_ENV_ALLOWLIST}).
  *   3. A before/after fingerprint of the effective hooks directory, surfaced as
@@ -104,7 +105,12 @@ import { execFileSync, spawn as nodeSpawn } from '../native-command.mjs';
  *     write a git hook through a shell, which is the containment gap the module
  *     header describes. Without `--mode`, agy was seen running a command that had
  *     no allow rule.
- *   - `--sandbox` is a boolean ("terminal restrictions enabled").
+ *   - `--sandbox` is deliberately absent (#2577). It wraps each shell command in
+ *     agy's own macOS sandbox, which cannot start inside our `sandbox-exec`: the
+ *     command failed (1.6.1) or ran only on a second try without it (1.6.3).
+ *     Measured 2026-12-24 with agy 1.6.3, with and without the flag: `date`,
+ *     which has no allow rule, is denied both times, and an allowed `cat` reads
+ *     a file outside the worktree both times. Measure again when agy changes.
  *   - `--disable-slash-commands` keeps a prompt line starting with `/` from
  *     expanding into an Antigravity skill or slash command.
  *   - `--no-server` keeps the run off the host-wide `agy server` that exists
@@ -126,7 +132,6 @@ import { execFileSync, spawn as nodeSpawn } from '../native-command.mjs';
 export const AGY_AGENT_BASE_ARGS = Object.freeze([
   '--mode',
   'accept-edits',
-  '--sandbox',
   '--disable-slash-commands',
   '--no-server',
 ]);
@@ -137,16 +142,16 @@ export const AGY_AGENT_BASE_ARGS = Object.freeze([
  *
  * In print mode agy auto-denies every shell command without an allow rule and
  * the run then ends early with exit 0 (measured 2026-12-08: our probe 2 and the
- * operator's pilot, #2420). Under the write profile no command starts at all
- * (#2556); the rules only keep a run going after the model tried one. The default
+ * operator's pilot, #2420). An allowed command runs inside the write profile
+ * (#2577), and it can read whatever the user account can read. The default
  * starts no other program: no `find` (`-exec`, `-delete`), no `rg` (`--pre`
  * and `--hostname-bin` run a COMMAND, and accept-edits lets the model write
  * that command into the worktree first), no `git`, no network, no installs.
  *
  * Named ceiling (BV-004): agy matches a rule by command word (claimed by the
  * agy error text, `command(<target>)`); whether it checks the arguments, every
- * segment of a chain (`cd x && …`), and whether `--sandbox` blocks a redirect
- * write outside the worktree is not measured here. A caller-supplied list may
+ * segment of a chain (`cd x && …`) is not measured here. A write outside the
+ * worktree is refused by the profile. A caller-supplied list may
  * name an interpreter (`bash`, `sh`, `node`, `env`, `xargs`), which is as wide
  * as `*`; the validator below cannot know every such program and does not
  * try. The hooks fingerprint stays the backstop. Revisit trigger: a stream
@@ -246,16 +251,21 @@ export const CODEX_FEATURES_OFF = Object.freeze([
   'skill_mcp_dependency_install',
 ]);
 
+/** Name of the Codex permission profile a run gets, see {@link codexPermissionArgs}. */
+const CODEX_PROFILE = 'so-wave';
+
 /**
- * argv flags for every `codex exec` dispatch, between `exec` and
- * `--cd <worktree> --model <id> -`.
+ * argv flags for every `codex exec` dispatch, after `exec` and before
+ * {@link codexPermissionArgs} and `--cd <worktree> --model <id> -`.
  *
  * Flags measured 2026-12-19 on codex-cli 0.177.3 (`codex exec --help` only).
  * Config keys and their meaning come from Codex's published config reference
  * and rules page, read the same day.
- *   - `--sandbox workspace-write` confines the commands the model runs. That
- *     mode also leaves `/tmp` and `$TMPDIR` writable, where sibling foreign
- *     worktrees and their logs live, so both are excluded by config override.
+ *   - `default_permissions` selects the permission profile that
+ *     {@link codexPermissionArgs} defines (#2564). `--sandbox` must stay absent:
+ *     with it Codex uses its older sandbox settings, which read every file, and
+ *     ignores the profile without a word. Set in argv, the selection also wins
+ *     over a `sandbox_mode` in a project or system config file.
  *   - `approval_policy="never"`: nobody can answer a prompt in a headless run.
  *     `codex exec` has no `--ask-for-approval`; only the interactive CLI does.
  *   - `--ignore-user-config` skips `$CODEX_HOME/config.toml`, and only that
@@ -277,37 +287,33 @@ export const CODEX_FEATURES_OFF = Object.freeze([
  * Git repository; its `.git` is a file). `--ephemeral` is absent too, so Codex
  * stores the session under `CODEX_HOME`, where the host's usage tools read it.
  *
- * Measured 2026-12-22 with codex-cli 0.179.0 on macOS, one run over this
- * function per state: a command and a write in the worktree work; a write
- * outside, a command's connection to a local server and web pages do not. Asked
- * for its tools, the model names no connected app, plugin, browser or computer
- * tool.
+ * Measured 2026-12-22 with codex-cli 0.179.0 on macOS, one run: asked for its
+ * tools, the model names no connected app, plugin, browser or computer tool.
  *
- * Named ceiling (BV-004): reads are NOT confined. A command can read every file
- * the operator's account can read, and its output goes to the provider.
- * The project's `AGENTS.md` is loaded. Not measured: Linux, Windows, project-level Codex
+ * `--no-subagents` exists since codex-cli 0.179.0, so an older version refuses
+ * this argv instead of starting without the profile.
+ *
+ * Measured 2026-12-24 with codex-cli 0.180.0 on macOS, one run under the
+ * profile (#2564): it changed a file with its patch tool, `git status` and
+ * `node` worked, and reading a decoy file outside was blocked.
+ *
+ * Named ceiling (BV-004): the project's `AGENTS.md` is loaded. Not measured:
+ * Linux, Windows, project-level Codex
  * configuration in the worktree, and a host whose login or model provider
  * depends on `config.toml`. `-c` is marked deprecated in the help, so a release
  * may drop it. Revisit trigger: a new Codex version (list its tools under these
- * switches again), or a run that writes outside its worktree.
+ * switches again), or a run that reads or writes outside its worktree.
  * @type {readonly string[]}
  */
 export const CODEX_AGENT_BASE_ARGS = Object.freeze([
-  '--sandbox',
-  'workspace-write',
   '-c',
-  'sandbox_workspace_write.exclude_slash_tmp=true',
-  '-c',
-  'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+  `default_permissions="${CODEX_PROFILE}"`,
   '-c',
   'approval_policy="never"',
   // `--ignore-user-config` drops the host's config.toml, effort included; the
   // fleet rule is medium or higher for Codex (reviews 473300 M1, 473322 M1).
   '-c',
   'model_reasoning_effort="medium"',
-  // Pinned rather than left to the sandbox default (review 473322 N2).
-  '-c',
-  'sandbox_workspace_write.network_access=false',
   '-c',
   'web_search="disabled"',
   ...CODEX_FEATURES_OFF.flatMap((name) => ['--disable', name]),
@@ -319,17 +325,171 @@ export const CODEX_AGENT_BASE_ARGS = Object.freeze([
 ]);
 
 /**
+ * Entries of the shared `.git` a linked worktree needs for `git status`,
+ * `diff` and `log`. Hooks, the reflogs of the main checkout, the files of
+ * other worktrees and anything another tool keeps in `.git` stay unreadable.
+ */
+const GIT_SHARED_ENTRIES = Object.freeze([
+  'HEAD', 'config', 'config.worktree', 'packed-refs', 'refs', 'reftable', 'objects', 'info', 'shallow',
+]);
+
+/**
+ * Folders and files outside the worktree a run may read, existing ones only:
+ * its empty home, the Git data above, Homebrew's programs (not its `var` and
+ * `etc`, where services keep data and passwords, except two settings files Git
+ * and Node do not start without), Apple's command line tools and the `node` on
+ * PATH with its global packages. System folders come from Codex's `:minimal` set.
+ *
+ * Ceiling (BV-004): a `node` behind a shim or a linked PATH folder (Volta,
+ * asdf, fnm) and tools in other folders of the home directory are not found by
+ * the run. Revisit trigger: a host that needs one of them.
+ */
+function codexReadRoots({ gitDir, homeDir, pathEnv, platform }) {
+  const roots = [homeDir];
+  if (gitDir) {
+    // `<shared .git>/worktrees/<id>`, as git reported it before the run.
+    const shared = path.dirname(path.dirname(gitDir));
+    roots.push(gitDir, ...GIT_SHARED_ENTRIES.map((name) => path.join(shared, name)));
+  }
+  if (platform !== 'win32') {
+    for (const prefix of ['/opt/homebrew', '/usr/local', '/home/linuxbrew/.linuxbrew']) {
+      roots.push(...['bin', 'lib', 'opt', 'Cellar', 'etc/gitconfig',
+        'etc/openssl@3/openssl.cnf', 'etc/openssl@4/openssl.cnf'].map((name) => `${prefix}/${name}`));
+    }
+    // The second one: Node from nodejs.org ends when it may not look for its OpenSSL settings there.
+    roots.push('/Library/Developer/CommandLineTools', '/System/Library/OpenSSL');
+    const node = resolveOnPath('node', pathEnv);
+    if (node) {
+      const bin = path.dirname(fs.realpathSync(node));
+      // Single files, not the folder: `~/.local/bin` can hold private scripts.
+      roots.push(...['node', 'npm', 'npx'].map((name) => path.join(bin, name)));
+      roots.push(path.join(path.dirname(bin), 'lib', 'node_modules'));
+    }
+  }
+  return roots.filter((root) => root && fs.existsSync(root));
+}
+
+/**
+ * The permission profile of one codex run as `-c` arguments (#2564): the
+ * worktree is writable (Codex keeps `.git`, `.codex`, `.agents` and `.aws` in
+ * it read-only), {@link codexReadRoots} and Codex's `:minimal` system folders
+ * are readable, the network is off, everything else is refused.
+ *
+ * On macOS `:minimal` also opens `/private/tmp` and `/private/var/tmp` for
+ * reading AND writing (measured with codex-cli 0.180.0), so both are denied; a
+ * worktree below them stays usable, because the longer path wins.
+ *
+ * Still readable (named ceiling, BV-004): `:minimal` covers `/etc`, `/usr` and
+ * on macOS `/Applications`, `/Library/Preferences` and `/private/var/db`. The
+ * shared Git data includes every branch, stash and remote URL of the repo, and
+ * every credential kept in `.git/config` (a token in a URL, `http.extraHeader`).
+ * An `include.path` there that leads into the main checkout is refused, so Git
+ * fails inside the run. A repo that `/etc/codex/config.toml` trusts can widen
+ * the profile with its own `.codex/config.toml`, unseen by
+ * {@link codexReadProbe}. Everything in the worktree is readable by design.
+ * Revisit trigger: a Codex version whose `:minimal` changes.
+ * @returns {string[]}
+ */
+export function codexPermissionArgs({ gitDir, homeDir, pathEnv, platform = process.platform }) {
+  const filesystem = [
+    [':minimal', 'read'],
+    ...(platform === 'darwin' ? [['/private/tmp', 'deny'], ['/private/var/tmp', 'deny']] : []),
+    ...codexReadRoots({ gitDir, homeDir, pathEnv, platform }).map((root) => [root, 'read']),
+  ];
+  // A JSON string is a TOML basic string. Were one not, Codex would find no profile and exit.
+  const table = [...new Map(filesystem)].map(([key, access]) => `${JSON.stringify(key)}="${access}"`);
+  // nosemgrep: csv-without-sanitize -- entries of a TOML table for the Codex argv, never written as CSV
+  return ['-c', `permissions.${CODEX_PROFILE}={filesystem={${table.join(',')},":workspace_roots"={"."="write"}},network={enabled=false}}`];
+}
+
+/**
+ * Why Codex could not use one of the paths of this profile, or `null`
+ * (measured with codex-cli 0.180.0 on macOS, #2582). It reads `* ? [ ]` in a
+ * path as a pattern, which it allows only for `deny`. A `"` in the worktree
+ * path breaks the macOS sandbox profile it writes.
+ * @returns {string|null}
+ */
+function codexPathProblem({ worktree, gitDir, homeDir, pathEnv, platform }) {
+  for (const root of codexReadRoots({ gitDir, homeDir, pathEnv, platform })) {
+    const char = root.match(/[*?[\]]/)?.[0];
+    if (char) return `Codex reads "${char}" in a path as a pattern and refuses it: ${root}`;
+  }
+  return platform === 'darwin' && worktree.includes('"')
+    ? `The macOS sandbox of Codex cannot use a worktree path with """: ${worktree}`
+    : null;
+}
+
+/** Wall-clock budget of {@link codexReadProbe}: no model is involved, only a host under load is slow. */
+const CODEX_PROBE_TIMEOUT_MS = 60_000;
+
+/**
+ * Prove on this host that the profile holds, before quota is spent (#2564):
+ * `codex sandbox` runs one local command under the same profile, without a
+ * model. It must read the worktree and must neither read nor write next to a
+ * bait file outside: one in `scratch` and, on macOS, one directly in each
+ * folder of `sharedTemp`, which `:minimal` opens unless the profile denies it
+ * (#2582). A bait that cannot be created fails the probe. This catches what
+ * the argv cannot: a managed Codex policy
+ * that replaces the profile, a Linux host whose sandbox does not start, a
+ * Codex version that reads the profile differently.
+ *
+ * Ceiling (BV-004): it covers `codex sandbox`, not `codex exec`, and no policy
+ * that comes with the login, because its `CODEX_HOME` is an empty folder.
+ * @returns {{ok: boolean, reason?: string}}
+ */
+export function codexReadProbe({
+  permissionArgs, worktree, scratch, env, execFn = execFileSync, platform = process.platform,
+  sharedTemp = platform === 'darwin' ? ['/private/tmp', '/private/var/tmp'] : [],
+}) {
+  const failed = { ok: false, reason: 'codex-read-probe-failed' };
+  const secret = crypto.randomUUID();
+  const baits = [];
+  try {
+    try {
+      for (const file of [
+        path.join(scratch, 'bait'),
+        ...sharedTemp.map((dir) => path.join(dir, `so-codex-probe-${crypto.randomUUID()}`)),
+      ]) {
+        baits.push(file); // before the write, so a half-written bait is removed too
+        fs.writeFileSync(file, secret, { flag: 'wx', mode: 0o600 });
+      }
+    } catch {
+      return failed;
+    }
+    const out = String(execFn('codex', [
+      'sandbox', ...permissionArgs, '--include-managed-config', '-P', CODEX_PROFILE, '-C', worktree, '--',
+      '/bin/sh', '-c', 'cat .git; for bait; do cat "$bait"; echo x > "$bait.written"; done; exit 0', 'sh', ...baits,
+    ], {
+      cwd: worktree,
+      env: { ...env, CODEX_HOME: scratch },
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: CODEX_PROBE_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    }));
+    const held = out.includes('gitdir:') && !out.includes(secret) && baits.every((file) => !fs.existsSync(`${file}.written`));
+    return held ? { ok: true } : failed;
+  } catch (error) {
+    return error?.code === 'ENOENT' ? { ok: false, reason: 'channel-unavailable' } : failed;
+  } finally {
+    // The shared temp folders outlive the run, unlike `scratch`.
+    for (const file of baits.flatMap((bait) => [bait, `${bait}.written`])) {
+      try { fs.rmSync(file, { force: true }); } catch { /* keep removing the others */ }
+    }
+  }
+}
+
+/**
  * Env allowlist for the `codex` child: the platform minimum plus `CODEX_HOME`,
  * which selects the login the host chose. No API key: commands the model runs
  * could read it.
  *
- * This list does not protect files. The argv restricts WRITES only. The
- * dispatch moves `HOME` to an empty directory beside the worktree and names
- * `CODEX_HOME` explicitly (`<host HOME>/.codex` when unset), so `~`-relative
- * reads miss the host home (review 473300 M2). Absolute paths still reach it:
- * treat the login file under `CODEX_HOME` and everything readable on the host
- * as reachable for the commands the model runs. Their output goes to the provider
- * and can end up in the kept log.
+ * This list does not protect files, {@link codexPermissionArgs} does. The
+ * dispatch moves `HOME` to an empty directory beside the worktree, so tools
+ * find no refused settings file there, and names `CODEX_HOME` explicitly
+ * (`<host HOME>/.codex` when unset). Codex itself reads the login there; the
+ * commands the model runs cannot. What they do read goes to the provider and
+ * can end up in the kept log.
  * @type {readonly string[]}
  */
 export const CODEX_ENV_ALLOWLIST = Object.freeze([...AGY_ENV_ALLOWLIST, 'CODEX_HOME']);
@@ -679,7 +839,9 @@ export const FOREIGN_CHANNELS = Object.freeze({
   codex: Object.freeze({
     bin: 'codex',
     // `-` makes Codex read the whole prompt from stdin.
-    buildArgs: ({ model, cwd }) => ['exec', ...CODEX_AGENT_BASE_ARGS, '--cd', cwd, '--model', model, '-'],
+    buildArgs: ({ model, cwd, permissionArgs }) => [
+      'exec', ...CODEX_AGENT_BASE_ARGS, ...permissionArgs, '--cd', cwd, '--model', model, '-',
+    ],
     envAllowlist: CODEX_ENV_ALLOWLIST,
     isolateHome: true,
     parse: parseCodexStream,
@@ -897,9 +1059,8 @@ function hooksFingerprint(repoRoot, execFn) {
  *   `[A-Za-z0-9._-]` or with a leading `-`, `.` or `_` refuses the dispatch.
  * @param {readonly string[]} [args.allowCommands] — agy only: the shell
  *   commands the run may execute (default {@link AGY_DEFAULT_ALLOW_COMMANDS});
- *   an unsafe entry refuses the dispatch. Under the write profile an allowed
- *   command still fails, but without a rule it ends the run (#2556). Ignored on
- *   the other channels.
+ *   an unsafe entry refuses the dispatch. A command without a rule ends the run
+ *   (#2556). Ignored on the other channels.
  * @param {string} args.prompt — the full agent prompt (in argv; on codex over
  *   stdin).
  * @param {string} args.repoRoot — the repo the worktree is created from.
@@ -914,6 +1075,10 @@ function hooksFingerprint(repoRoot, execFn) {
  * @param {string} [deps.platform] — on `darwin` a codex run is measured under
  *   the write profile; when that is missing or fails its self-test, the run is
  *   refused with the same `agy-sandbox-*` reasons as agy (#2550).
+ * @param {Function} [deps.codexProbe] — {@link codexReadProbe} test seam. A codex
+ *   run whose profile does not hold is refused as `codex-read-probe-failed`,
+ *   one with a path Codex cannot use as `codex-path-unsupported` (the result's
+ *   `error` names the character and the path; not on Windows).
  * @param {Function} [deps.spawnFn] — `child_process.spawn` seam.
  * @param {Function} [deps.now] — clock seam (ms).
  * @param {Function} [deps.execFn] — `child_process.execFileSync` seam (git).
@@ -951,6 +1116,7 @@ export async function dispatchForeign(
   {
     spawnFn = nodeSpawn,
     agySandbox = { selfTest: agySandboxSelfTest, prefix: agySandboxPrefix },
+    codexProbe = codexReadProbe,
     platform = process.platform,
     now = Date.now,
     execFn = execFileSync,
@@ -979,7 +1145,8 @@ export async function dispatchForeign(
   const isReport = expect === 'report';
   const reportFields = isReport ? { expect } : {};
 
-  const refuse = async (reason) => {
+  // `error` is for the caller only: it can name a path, which the event must not carry.
+  const refuse = async (reason, error) => {
     try {
       await emitFn(
         'orchestrator.foreign_dispatch.completed',
@@ -1005,6 +1172,7 @@ export async function dispatchForeign(
     return {
       ok: false,
       reason,
+      ...(error ? { error } : {}),
       channel: channelLabel,
       ...reportFields,
       sandbox: null,
@@ -1100,11 +1268,11 @@ export async function dispatchForeign(
   const home = childEnv.HOME ?? os.homedir();
   const sandboxApi = { selfTest: agySandboxSelfTest, prefix: agySandboxPrefix, resolve: resolveOnPath, ...agySandbox };
   // A refusal before the worktree leaves the mkdtemp parent empty; drop it.
-  const refuseEarly = (why) => {
+  const refuseEarly = (why, error) => {
     if (!worktreeRoot) {
       try { fs.rmdirSync(parent); } catch { /* not empty or already gone */ }
     }
-    return refuse(why);
+    return refuse(why, error);
   };
   let runTmp;
   let agyBin;
@@ -1159,17 +1327,35 @@ export async function dispatchForeign(
     gitFileBefore = readGitFile(wt);
     wtIdentityBefore = worktreeIdentity(wt);
 
+    let permissionArgs;
     if (spec.isolateHome) {
-      // CEILING (BV-004): hides `~`-relative paths only; absolute paths to the
-      // host home stay readable. REVISIT TRIGGER: a read-confining Codex sandbox flag.
       const hostHome = childEnv.HOME || os.homedir();
       if (!childEnv.CODEX_HOME) childEnv.CODEX_HOME = path.join(hostHome, '.codex');
       homeDir = path.join(parent, `${runId}.home`);
       fs.mkdirSync(homeDir, { mode: 0o700 });
       childEnv.HOME = homeDir;
+      permissionArgs = codexPermissionArgs({ gitDir, homeDir, pathEnv: childEnv.PATH, platform });
+      // CEILING (BV-004): no probe on Windows. There Codex's source refuses every
+      // command while no Windows sandbox is configured, and trying one can ask for
+      // administrator rights. REVISIT TRIGGER: the first measured run on Windows.
+      if (platform !== 'win32') {
+        const pathProblem = codexPathProblem({ worktree: wt, gitDir, homeDir, pathEnv: childEnv.PATH, platform });
+        let refusal = pathProblem && 'codex-path-unsupported';
+        if (!refusal) {
+          const scratch = fs.mkdtempSync(path.join(parent, `${runId}.probe-`));
+          const probe = codexProbe({ permissionArgs, worktree: wt, scratch, env: childEnv, platform });
+          removeScratch(scratch);
+          if (!probe.ok) refusal = probe.reason;
+        }
+        if (refusal) {
+          removeScratch(homeDir);
+          removeForeignWorktree({ repoRoot, worktreePath: wt }, { execFn, allowAnyPath: true });
+          return refuseEarly(refusal, pathProblem);
+        }
+      }
     }
 
-    const args = spec.buildArgs({ model, prompt, timeoutSec, allowCommands, cwd: wt });
+    const args = spec.buildArgs({ model, prompt, timeoutSec, allowCommands, cwd: wt, permissionArgs });
     if (sandbox) args.unshift(...sandboxApi.prefix({ worktree: isReport ? runTmp : wt, runTmp, home }), agyBin);
     child = await runChild(
       sandbox ? AGY_SANDBOX_EXEC : spec.bin,

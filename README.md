@@ -11,7 +11,7 @@ It agrees on a plan with you, runs your tests after each round of changes, and w
 
 [![Tests](https://github.com/Kanevry/session-orchestrator/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Kanevry/session-orchestrator/actions/workflows/test.yml)
 [![npm](https://img.shields.io/npm/v/session-orchestrator)](https://www.npmjs.com/package/session-orchestrator)
-[![Version](https://img.shields.io/badge/version-5.29.0-blue.svg)](https://github.com/Kanevry/session-orchestrator/blob/main/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-5.30.0-blue.svg)](https://github.com/Kanevry/session-orchestrator/blob/main/CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Website](https://img.shields.io/badge/website-session--orchestrator.com-blue)](https://session-orchestrator.com)
 
@@ -50,11 +50,33 @@ Runs on your machine. Two background checks are on by default: an update check a
 - A git repository.
 - One of Claude Code, Codex CLI (0.160 or later; 0.177.1 or later with a ChatGPT account), Cursor IDE or Pi. Claude Code has no declared minimum version.
 - Optional: `glab` for GitLab or `gh` for GitHub, only if you want issues and merge requests filed there.
-- Nothing to sign up for. npm comes with Node.js. In Claude Code there is no further install step: current versions fetch the plugin's Node packages themselves (older ones did not, so [check once](docs/install.md#claude-code-check-the-node-dependencies)). Pi installs the plugin from npm with one command. The Codex CLI and Cursor IDE paths run from a clone and include an `npm install` step, the DeepSeek Harness preview an `npm ci` step and pnpm ([docs/install.md](docs/install.md)).
+- Nothing to sign up for. npm comes with Node.js. In Claude Code there is no further install step: current versions fetch the plugin's Node packages themselves (older ones did not, so [check once](docs/install.md#claude-code-check-the-node-dependencies)). Pi installs the plugin from npm with one command. Cursor IDE takes one npm command and one setup command per project. The Codex CLI path runs from a clone and includes an `npm install` step, the DeepSeek Harness preview an `npm ci` step and pnpm ([docs/install.md](docs/install.md)).
 
 ## Install
 
 In Claude Code, run the two commands at the top of this README.
+
+**Codex CLI** (check the version under [What you need](#what-you-need)):
+
+```bash
+git clone https://github.com/Kanevry/session-orchestrator.git ~/Projects/session-orchestrator && cd ~/Projects/session-orchestrator && npm install && node scripts/codex-install.mjs
+```
+
+Start a new Codex task, then review and approve the hooks with `/hooks`.
+
+The npm package installs nothing in Codex. `npx session-orchestrator` only offers `doctor`, which checks an existing install. The short form `codex plugin marketplace add` skips the runtime packages. For the full plugin, use the command above.
+
+**Cursor IDE**, once on your computer:
+
+```bash
+mkdir ~/.so-cursor && npm i --prefix ~/.so-cursor --ignore-scripts session-orchestrator
+```
+
+Then once per project. Keep `~/.so-cursor` in place:
+
+```bash
+node ~/.so-cursor/node_modules/session-orchestrator/scripts/cursor-install.mjs /path/to/your/project
+```
 
 **Which edition do I have?** Install the full plugin to run a session. The [OpenAI package with MCP](https://session-orchestrator.com/mcp#connect) and Claude Lite include four skills (`grill`, `eli5`, `deepen`, `debug`) and a public docs connection. Use the `debug` command from your Claude Lite README. For a plugin named `session-orchestrator-lite`, run `/session-orchestrator-lite:debug`. Claude Code uses `/debug` for its own logs. Connecting the docs server alone adds no skills. See the [local Codex test guide](https://github.com/Kanevry/session-orchestrator/blob/main/docs/distribution/openai-skills-only.md).
 
@@ -76,7 +98,7 @@ Cursor IDE also accepts [install links](https://cursor.com/docs/context/mcp/inst
 
 [Cursor setup and connection checks](https://session-orchestrator.com/mcp#connect) · [Deutsch](https://session-orchestrator.com/de/mcp#connect). Ask your agent to call `list_skills` with `{"query":"debug"}` and show the skill link. The [docs version](https://mcp.session-orchestrator.com/healthz) may lag behind the plugin.
 
-Codex CLI, Cursor IDE, Pi, upgrade and uninstall: [docs/install.md](docs/install.md). [DeepSeek Harness](docs/install.md#deepseek-harness-local-checkout) (preview) runs `/session`, `/go` and `/close` from a local checkout, without the guard hooks. The guide also covers [installing the Lead add-on](docs/install.md#add-on-lead-session-orchestrator).
+Pi, more on Codex CLI and Cursor IDE, upgrade and uninstall: [docs/install.md](docs/install.md). [DeepSeek Harness](docs/install.md#deepseek-harness-local-checkout) (preview) runs `/session`, `/go` and `/close` from a local checkout, without the guard hooks. The guide also covers [installing the Lead add-on](docs/install.md#add-on-lead-session-orchestrator).
 
 The npm release check installs the tagged version in a clean Node.js 24 environment and exercises the shipped Bash guard. [Public check runs](https://github.com/Kanevry/session-orchestrator/actions/workflows/publish.yml)
 

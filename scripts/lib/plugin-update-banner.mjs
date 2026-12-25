@@ -234,10 +234,9 @@ async function resolveLatestVersion({ cacheDir, now, fetchImpl }) {
  *   - codex:  docs/codex-setup.md §"Refresh and Explicit Cache Invalidation" —
  *             the short-form marketplace install path, labelled Recommended
  *             there (`codex plugin marketplace upgrade` + `codex plugin add`).
- *   - cursor: README.md's per-platform install row + docs/cursor-setup.md —
- *             re-running the same install script is the documented recipe
- *             (docs/install.md §"Upgrade": "...followed by the same install
- *             script you originally ran").
+ *   - cursor: docs/cursor-setup.md §"Installation" and docs/install.md
+ *             §"Upgrade" — the npm folder first, a clone as the alternative
+ *             (#2194); both end with the same install script.
  *   - pi:     the PRIMARY install path is `pi install npm:session-orchestrator`
  *             (docs/pi-setup.md §"Option 1", `docs/pi-setup.md:16`), not the
  *             checkout — so the instruction leads with re-running that exact
@@ -262,8 +261,10 @@ const PLATFORM_UPDATE_INSTRUCTIONS = {
     'run `codex plugin marketplace upgrade kanevry && codex plugin add session-orchestrator@kanevry` ' +
     '(docs/codex-setup.md), then restart Codex',
   cursor:
-    'run `git pull && npm install && node scripts/cursor-install.mjs <project-dir>` ' +
-    '(docs/cursor-setup.md), then reload Cursor',
+    'run `npm i --prefix ~/.so-cursor --ignore-scripts session-orchestrator@latest`, then ' +
+    '`node ~/.so-cursor/node_modules/session-orchestrator/scripts/cursor-install.mjs <project-dir>` ' +
+    '(docs/cursor-setup.md); in a clone instead run ' +
+    '`git pull && npm install && node scripts/cursor-install.mjs <project-dir>`, then reload Cursor',
   pi:
     'run `pi install npm:session-orchestrator` again (docs/pi-setup.md, the primary path); ' +
     'dev-fallback checkout installs instead run ' +

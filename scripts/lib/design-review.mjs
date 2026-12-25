@@ -32,6 +32,7 @@ import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+import { resolveClaudeConfigDir } from './claude-config-dir.mjs';
 import { eventsFilePath, sessionAttribution } from './events.mjs';
 import { readLock } from './session-lock.mjs';
 import { readProcessLocalSessionIds } from './session-identity/own-session.mjs';
@@ -167,18 +168,19 @@ export function resolveBrandProfile(repoRoot, contextPath) {
  * `brand_profile_state` and `brand_profile_reason` carry the other two states.
  *
  * @param {string} repoRoot
- * @param {{ homeDir?: string }} [opts]
+ * @param {{ homeDir?: string, env?: NodeJS.ProcessEnv }} [opts]
  * @returns {{ design_context: string|null, review_contract: string|null, brand_profile: string|null, brand_profile_state: 'present'|'absent'|'unreadable', brand_profile_reason: string|null }}
  */
 export function findDesignInputs(repoRoot, opts = {}) {
   const home = opts.homeDir ?? homedir();
+  const claudeConfigDir = resolveClaudeConfigDir(opts.env ?? (opts.homeDir !== undefined ? {} : process.env), home).dir;
   const contextPath = join(repoRoot, 'docs', 'design', 'context.md');
   const contractRel = join('design-director', 'references', 'review.md');
   const contractCandidates = [
     join(repoRoot, 'skills', contractRel),
     join(repoRoot, '.claude', 'skills', contractRel),
     join(repoRoot, '.agents', 'skills', contractRel),
-    join(home, '.claude', 'skills', contractRel),
+    join(claudeConfigDir, 'skills', contractRel),
     join(home, '.codex', 'skills', contractRel),
     join(home, '.agents', 'skills', contractRel),
   ];

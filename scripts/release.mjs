@@ -3136,14 +3136,15 @@ export function checkInstallable(target, proof, deps = {}) {
  * @param {string} repoRoot
  * @param {string} target
  * @param {{attempts?: number, delaySeconds?: number, runImpl?: Function, waitImpl?: Function, readImpl?: Function, integrityImpl?: Function, mkTempImpl?: Function, cleanupImpl?: Function}} [deps]
- * @returns {{ok: boolean, state: 'installable'|'superseded'|'pending'|'failed'|'proof-missing', target: string, accepted: boolean, available: boolean, installable: boolean, attempts: number, reason: string, detail: string, proofPath: string}}
+ * @returns {{ok: boolean, state: 'installable'|'superseded'|'pending'|'failed'|'proof-missing', target: string, accepted: boolean|null, available: boolean|null, installable: boolean|null, attempts: number, reason: string, detail: string, proofPath: string}}
+ *   Without a usable proof nothing is queried: `accepted`, `available` and `installable` are then null (not measured).
  */
 export function reconcileRelease(repoRoot, target, deps = {}) {
   const attempts = deps.attempts ?? 20;
   const delaySeconds = deps.delaySeconds ?? 60;
   const runImpl = deps.runImpl ?? run;
   const waitImpl = deps.waitImpl ?? (() => pauseSeconds(delaySeconds));
-  const base = { target, accepted: false, available: false, installable: false, attempts: 0 };
+  const base = { target, accepted: null, available: null, installable: null, attempts: 0 };
 
   const read = readReleaseProof(repoRoot, target, { readImpl: deps.readImpl });
   if (!read.ok) {
@@ -3155,7 +3156,7 @@ export function reconcileRelease(repoRoot, target, deps = {}) {
     // local archive's; comparing it would call a genuine release failed.
     return { ...base, ok: false, state: 'failed', reason: 'trusted-route', detail: 'a trusted-publishing proof is verified by reconcileTrustedRelease (provenance + content digest), never by dist.integrity', proofPath: read.path };
   }
-  const done = (state, step, attempt, extra) => ({ ...base, accepted: true, ...extra, ok: state === 'installable' || state === 'superseded', state, attempts: attempt, reason: step.reason, detail: step.detail, proofPath: read.path });
+  const done = (state, step, attempt, extra) => ({ ...base, accepted: true, installable: false, ...extra, ok: state === 'installable' || state === 'superseded', state, attempts: attempt, reason: step.reason, detail: step.detail, proofPath: read.path });
 
   let last = { reason: 'not-run', detail: 'no attempt ran' };
   let available = false;
@@ -3200,7 +3201,9 @@ export function reconcileRelease(repoRoot, target, deps = {}) {
  * Read-only: the trusted receipt with the proof's `handedOff.commit` and its
  * content digest ({@link judgeTrustedReceipt}); never `dist.integrity`. A trusted
  * proof without `handedOff.commit` is refused (fail-closed). States: `published`
- * (ok), `pending`, `failed`, `proof-missing`.
+ * (ok), `pending`, `failed`, `proof-missing`. Without a confirmed receipt
+ * `accepted`, `available` and `installable` are null (not measured, #2212): the
+ * install job was never read. Only a clean 404 measures "not available".
  *
  * @param {string} repoRoot
  * @param {string} target
@@ -3212,7 +3215,7 @@ export function reconcileRelease(repoRoot, target, deps = {}) {
  * @param {ReturnType<typeof readReleaseProof>} read
  */
 async function reconcileTrustedReceipt(repoRoot, target, deps, read) {
-  const base = { target, accepted: false, available: false, installable: false, attempts: 0 };
+  const base = { target, accepted: null, available: null, installable: null, attempts: 0 };
   if (!read.ok) return { ...base, ok: false, state: 'proof-missing', reason: 'proof-missing', detail: read.detail, proofPath: read.path };
   const { proof } = read;
   const fail = (reason, detail, attempts = 0) => ({ ...base, ok: false, state: 'failed', reason, detail, attempts, proofPath: read.path });
@@ -3233,15 +3236,19 @@ async function reconcileTrustedReceipt(repoRoot, target, deps, read) {
   const sleep = deps.sleepImpl ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const attempts = deps.attempts ?? 1;
   let verdict = null;
+  let absent = false;
   for (let attempt = 1; attempt <= attempts; attempt++) {
-    verdict = judgeTrustedReceipt({ target, evidence: await fetchEvidence(target), commit, contentDigest: proof.contentDigest });
+    const evidence = await fetchEvidence(target);
+    // `pending` also covers a registry that could not be read; only without errors was the 404 seen.
+    absent = !evidence?.versionDoc && Array.isArray(evidence?.errors) && evidence.errors.length === 0;
+    verdict = judgeTrustedReceipt({ target, evidence, commit, contentDigest: proof.contentDigest });
     if (verdict.state === 'confirmed') {
-      return { ...base, ok: true, accepted: true, available: true, state: 'published', reason: 'trusted-receipt', detail: verdict.detail, checks: verdict.checks, commit, attempts: attempt, proofPath: read.path };
+      return { ...base, ok: true, accepted: true, available: true, installable: false, state: 'published', reason: 'trusted-receipt', detail: verdict.detail, checks: verdict.checks, commit, attempts: attempt, proofPath: read.path };
     }
     if (verdict.state !== 'pending' && verdict.state !== 'unreadable') return { ...fail(verdict.state, verdict.detail, attempt), checks: verdict.checks };
     if (attempt < attempts) await sleep(deps.pollMs ?? TRUSTED_POLL_MS);
   }
-  return { ...base, ok: false, state: 'pending', reason: verdict?.state ?? 'pending', detail: `${verdict?.detail ?? 'not run'} — inspect the tag’s Actions run if it waits`, attempts, commit, proofPath: read.path };
+  return { ...base, ...(absent && { available: false, installable: false }), ok: false, state: 'pending', reason: verdict?.state ?? 'pending', detail: `${verdict?.detail ?? 'not run'} — inspect the tag’s Actions run if it waits`, attempts, commit, proofPath: read.path };
 }
 
 /**
@@ -3281,7 +3288,8 @@ export function printReconcileResult(result, { json = false, log = console.log, 
     log(JSON.stringify(result, null, 2));
     return reconcileExitCode(result);
   }
-  const mark = (flag) => (flag ? 'yes' : 'no');
+  // null = never measured; that is not a "no" (#2212).
+  const mark = (flag) => (flag === null ? 'not measured' : flag ? 'yes' : 'no');
   // Trusted route only: an install job that is pending or not-measured was never judged,
   // so printing "no" would claim a failed install. Only 'failed' prints "no".
   const installState = result.installState;

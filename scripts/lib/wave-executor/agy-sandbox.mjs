@@ -36,6 +36,19 @@ export const AGY_SANDBOX_PROFILE_TEXT = `; Limit agy writes for SO and LSO (#254
   (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/builtin"))
   (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/plugin_cli_shims"))
   (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/updater")))
+; A program in the profile must not make macOS start something outside it
+; (#2577, measured in LSO on 2026-12-23: /usr/bin/open started an app that
+; wrote outside, and sockets such as tmux's were reachable). This also refuses
+; the run's own Unix sockets in these places. TCP, DNS, Mach services and
+; sockets elsewhere stay open, because agy needs the network.
+(deny lsopen)
+(deny job-creation)
+(deny appleevent-send)
+(deny network-outbound
+  (remote unix-socket (subpath (param "HOME")))
+  (remote unix-socket (subpath "/private/tmp"))
+  (remote unix-socket (subpath "/private/var/folders"))
+  (remote unix-socket (path-literal "/private/var/run/docker.sock")))
 `;
 /** Absolute on purpose: the child env's PATH must not choose the confining binary. */
 export const AGY_SANDBOX_EXEC = '/usr/bin/sandbox-exec';

@@ -52,7 +52,7 @@ The CLI resolves the vault path on this host. A direct CLI call can override it 
 
 | Code | Outcome |
 |---|---|
-| 0 | Preview or refresh completed, including a partial result in `warn` mode. Check for `disabled`, `no-repos`, `skipped-handwritten` or `skipped-noop` before claiming a write. |
+| 0 | Preview or refresh completed, including a partial result in `warn` mode. Check for `disabled`, `no-repos`, `skipped-handwritten`, `skipped-noop` or `skipped-fetch-failed` (every repository failed, the old dashboard stays) before claiming a write. |
 | 1 | Invalid arguments or no matching repository in the discovered list. |
 | 2 | Configuration, vault, discovery or write error, ambiguous repository identifier or a failed fetch under `strict`. |
 

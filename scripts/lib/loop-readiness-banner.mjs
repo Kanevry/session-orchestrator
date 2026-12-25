@@ -35,6 +35,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import os from 'node:os';
+import { resolveClaudeConfigDir } from './claude-config-dir.mjs';
 
 /**
  * Upstream (Anthropic) silently truncates a loaded loop.md body past this
@@ -80,7 +81,7 @@ export function checkLoopReadiness({ repoRoot, homeDir, env } = {}) {
     const activeEnv = env && typeof env === 'object' ? env : process.env;
 
     const repoLoopMdPath = join(repoRoot, '.claude', 'loop.md');
-    const userLoopMdPath = join(home, '.claude', 'loop.md');
+    const userLoopMdPath = join(resolveClaudeConfigDir(activeEnv, home).dir, 'loop.md');
     const repoLoopMd = existsSync(repoLoopMdPath);
     const userLoopMd = existsSync(userLoopMdPath);
 

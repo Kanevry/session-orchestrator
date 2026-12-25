@@ -81,7 +81,11 @@ Entered when `$ARGUMENTS` contains `--retroactive`. Writes the lock file and, pe
      " 2>/dev/null)"
 
      # Append each missing field under the ## Session Config block.
-     for field in $MISSING_FIELDS; do
+     PATCHED_FIELDS=""
+     FAILED_FIELDS=""
+     # $(echo …) splits the list in zsh too, where a bare $MISSING_FIELDS stays one word.
+     for field in $(echo "$MISSING_FIELDS"); do
+       default_line=""
        case "$field" in
          test-command|typecheck-command|lint-command)
            default_line="$(echo "$PM_DEFAULTS" | grep "^$field:")" ;;
@@ -91,15 +95,23 @@ Entered when `$ARGUMENTS` contains `--retroactive`. Writes the lock file and, pe
          enforcement)     default_line="enforcement: warn" ;;
        esac
        # Insert after `## Session Config` line if not already present.
-       grep -q "^$field:" "$CONFIG_FILE" \
-         || awk -v insert="$default_line" '/^## Session Config/ && !done { print; print ""; print insert; done=1; next } { print }' "$CONFIG_FILE" > "$CONFIG_FILE.tmp" \
-         && mv "$CONFIG_FILE.tmp" "$CONFIG_FILE"
+       grep -q "^$field:" "$CONFIG_FILE" && continue
+       if [[ -n "$default_line" ]] \
+         && awk -v insert="$default_line" '/^## Session Config/ && !done { print; print ""; print insert; done=1; next } { print }' "$CONFIG_FILE" > "$CONFIG_FILE.tmp" \
+         && mv "$CONFIG_FILE.tmp" "$CONFIG_FILE" \
+         && grep -q "^$field:" "$CONFIG_FILE"; then
+         PATCHED_FIELDS="$PATCHED_FIELDS $field"
+       else
+         FAILED_FIELDS="$FAILED_FIELDS $field"
+         rm -f "$CONFIG_FILE.tmp"
+       fi
      done
-     echo "Patched $CONFIG_FILE with defaults for: $MISSING_FIELDS"
+     [[ -z "$PATCHED_FIELDS" ]] || echo "Patched $CONFIG_FILE with defaults for:$PATCHED_FIELDS"
+     [[ -z "$FAILED_FIELDS" ]] || echo "Patch failed, $CONFIG_FILE not changed for:$FAILED_FIELDS" >&2
    fi
    ```
 
-   This patch is best-effort: existing fields are never overwritten, and an INVALID value of a present field is left for `parse-config.mjs` to report. If no fields are missing, this step is a no-op; if the check did not run (exit 1), report that line instead of `No config changes.`.
+   This patch is best-effort: existing fields are never overwritten, and an INVALID value of a present field is left for `parse-config.mjs` to report. If no fields are missing, this step is a no-op; if the check did not run (exit 1), report that line instead of `No config changes.`. The same holds for a `Patch failed` line: its fields were not written.
 
 7. **Commit.** Stage the lock file (and the patched config file, if it changed) and commit:
    ```bash

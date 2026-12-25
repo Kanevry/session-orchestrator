@@ -617,7 +617,10 @@ export function findChangedFiles(ref) {
   // eslint-disable-next-line no-control-regex -- refusing control characters is the point
   if (!commit || commit.startsWith('-') || /[\u0000-\u001f\u007f]/.test(commit)) return [];
   try {
-    execFileSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `${commit}^{commit}`], {
+    // No `--end-of-options`: rev-parse knows it only since git 2.30, and an older
+    // git would fail here, so the incremental gate would skip every test (#2084).
+    // The ref cannot be read as an option: a leading `-` is refused above.
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     });

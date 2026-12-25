@@ -10,11 +10,36 @@ Guide for using Session Orchestrator with Cursor IDE.
 
 ## Installation
 
+Install the package once in its own folder:
+
+```bash
+mkdir ~/.so-cursor && npm i --prefix ~/.so-cursor --ignore-scripts session-orchestrator
+```
+
+Then run the setup once per project:
+
+```bash
+node ~/.so-cursor/node_modules/session-orchestrator/scripts/cursor-install.mjs /path/to/your/project
+```
+
+Keep `~/.so-cursor` in place, because the links in your projects point into it.
+To update, run
+`npm i --prefix ~/.so-cursor --ignore-scripts session-orchestrator@latest`,
+then the setup command again in each project, and reload Cursor.
+
+### From a clone
+
+If you already work from a clone, or want to change the plugin, use that instead:
+
 ```bash
 git clone https://github.com/Kanevry/session-orchestrator.git ~/Projects/session-orchestrator
 cd ~/Projects/session-orchestrator && npm install
-node ~/Projects/session-orchestrator/scripts/cursor-install.mjs /path/to/your-project
+node ~/Projects/session-orchestrator/scripts/cursor-install.mjs /path/to/your/project
 ```
+
+To update, run `git pull && npm install` in the clone, then the last command again.
+
+### What the installer writes
 
 The installer links four Cursor-native surfaces into the target project:
 
@@ -98,10 +123,10 @@ Switch freely between Claude Code, Codex, and Cursor on the same project — all
 
 ## Troubleshooting
 
-- **`/session` missing**: Confirm `.cursor/commands/session.md` exists. Reload Cursor. If this is another project, re-run `node scripts/cursor-install.mjs .`
+- **`/session` missing**: Confirm `.cursor/commands/session.md` exists. Reload Cursor. If this is another project, run the setup command from [Installation](#installation) again
 - **Rules not loading**: Ensure `.cursor/rules/` exists with `.mdc` files; `000-session-orchestrator.mdc` has `alwaysApply: true`
 - **Hooks not firing**: Confirm `.cursor/hooks.json` exists. Open Cursor Settings → Hooks. Restart Cursor if it was open during install.
 - **No import-probe warning after an edit**: Cursor wires the probe through `postToolUse` and `afterFileEdit`; it still needs an eligible file and ESLint with the project's `no-undef` rule enabled for C1. The bridge returns the warning as `additional_context`; whether Cursor displays that field on a non-blocking event is not measured (`scripts/lib/cursor-hook-bridge.mjs`). See [import-probe coverage and ESLint troubleshooting](USER-GUIDE.md#import-probe-warnings-and-missing-eslint).
 - **`'node' not found` in hook PATH**: See README troubleshooting. `hooks/run-node.sh` resolves Homebrew/nvm Node.
 - **State files not created**: Check `.cursor/` is writable
-- **Installer exits 1 naming `.cursor/rules/000-session-orchestrator.mdc` or a linked directory**: The installer stops before writing if `.cursor`, `.cursor/rules`, `.cursor/commands` or `.cursor/skills` is a symlink (`expected a local directory at ... (no symlinks)`), or if `.cursor/rules/000-session-orchestrator.mdc` is a copy, dangles or points to another checkout (for example, an old link to a moved checkout). Remove the named file or symlink and run `node scripts/cursor-install.mjs .` again.
+- **Installer exits 1 naming `.cursor/rules/000-session-orchestrator.mdc` or a linked directory**: The installer stops before writing if `.cursor`, `.cursor/rules`, `.cursor/commands` or `.cursor/skills` is a symlink (`expected a local directory at ... (no symlinks)`), or if `.cursor/rules/000-session-orchestrator.mdc` is a copy, dangles or points to another checkout (for example, an old link to a moved checkout). Remove the named file or symlink and run the setup command from [Installation](#installation) again.

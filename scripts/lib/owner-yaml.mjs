@@ -359,6 +359,7 @@ const SAFETY_HOOKS = [
   'config-protection',
   'pre-task-scope-disjoint',
   'codex-apply-patch-guard',
+  'stop-gate',
 ];
 
 /** A hook name as `SO_DISABLED_HOOKS` takes it: a hook file stem. */

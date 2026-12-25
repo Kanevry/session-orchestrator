@@ -8,7 +8,8 @@
  * best practices" (2026-12-16): run the checks on Stop, exit 2 with the output
  * on stderr while they fail, let Claude stop after a bounded number of tries.
  *
- * Runs only when BOTH hold, otherwise exits 0 at once without spawning:
+ * Runs only when BOTH hold, otherwise exits 0 without running a check (a
+ * headless stop costs one git read of the config at HEAD, #2514):
  *   (a) `stop-gate.enabled: true` in `## Session Config` (default off), and
  *   (b) nobody can answer in this session: `isInteractiveSession()` is false
  *       (CI markers or `CLAUDE_CODE_ENTRYPOINT=sdk-*`, i.e. `claude -p` as
@@ -30,11 +31,50 @@
  *
  * Attempts are counted per session in
  * `.orchestrator/runtime/stop-gate/<session-uuid>.json`. Green deletes the
- * file; the `max-attempts`-th red stop exits 0 with a `systemMessage` and
- * resets it. `stop_hook_active` is deliberately not used to reset the count:
+ * file; the `max-attempts`-th red stop exits 0 with a `[blocked]`
+ * `systemMessage` plus the event `orchestrator.stop_gate.blocked`, and resets
+ * it. `stop_hook_active` is deliberately not used to reset the count:
  * whether it stays true after the tool calls of a continuation is not measured,
  * and a reset there would make the loop unbounded (the harness's own
  * 8-continuation cap resets on every tool call).
+ *
+ * The judged agent may not disarm the gate through a file it can write (#2514,
+ * same reasoning as #2209):
+ *   - Config: when the instruction file at HEAD arms the gate, that text alone
+ *     decides (block and `*-command` values). The working copy decides only
+ *     when HEAD does not arm it. Whole text, not key by key: commands have no
+ *     order of strictness, and a broken extra entry in the working copy would
+ *     make the gate fail open.
+ *   - Counter: a value this gate never writes (not 1..max-attempts - 1) counts
+ *     as 0. It is read BEFORE the checks run, so a check that wipes the file
+ *     cannot restart the count.
+ *   - Tree: config and counter stay at the launch root. The payload `cwd` only
+ *     moves WHERE the checks run, and only into a linked worktree of the same
+ *     repository; a `cd` into another repository changes nothing.
+ *   - Switch: `stop-gate` is one of SAFETY_HOOKS, so project settings and
+ *     owner.yaml cannot disable it, only the launch environment.
+ * The loop ends because every red stop raises the count by one or lets Claude
+ * go, as long as nothing resets the counter between two stops (see below).
+ *
+ * NAMED CEILINGS (BV-004):
+ *   - Committing a changed config moves HEAD. There is no session-start commit
+ *     the agent cannot rewrite: `head_sha` exists only in the events ledger
+ *     inside the repo. Revisit when a start commit is recorded outside it.
+ *   - What the command runs stays editable: package.json scripts, the tests, a
+ *     check script (deleting it reads as "cannot start" and fails open, with a
+ *     `systemMessage`). Same for an older, green worktree of this repository.
+ *   - Writing `max-attempts - 1` into the counter saves tries, but the last
+ *     stop still runs the checks and reports `[blocked]`. Deleting the file
+ *     between two stops prolongs the loop; only the run's own limits
+ *     (`--max-turns`, a timeout around `claude -p`) end that.
+ *   - A counter path that cannot be written (a file or folder in its place, no
+ *     write permission) ends the run at the first red stop, because the tries
+ *     cannot be bounded. That end is reported as `[blocked]` too.
+ *   - A worktree with relative back-pointers (`worktree.useRelativePaths`) is
+ *     not recognised, see `linkedWorktreeSpot`; the launch root is checked.
+ *   - Git unreadable (no repo, broken `.git`): the working copy decides.
+ *   - Harness settings that act before this file runs (`disableAllHooks`, an
+ *     `env` entry for CLAUDE_CODE_ENTRYPOINT in project settings): not measured.
  *
  * Entries name only `test-command` / `typecheck-command` / `lint-command`; a
  * literal command line is a configuration error (fail open), so the gate adds
@@ -43,13 +83,18 @@
  * the #366 PRD named that as the RCE fix. A resolved command with shell
  * syntax is refused as a configuration error, because without a shell `&&` or
  * `|` would reach the program as a plain argument and burn every attempt.
+ *
+ * Native Windows: `npm`/`npx` start shell-free through
+ * scripts/lib/native-command.mjs. A program present only as a `.cmd`/`.bat`
+ * shim (pnpm from `npm i -g`) cannot start without cmd.exe; the gate fails open
+ * and says so (#1743). Not measured on a Windows host.
  */
 
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
 import { isMainModule } from '../scripts/lib/is-main-module.mjs';
-import { getProjectDir } from '../scripts/lib/platform.mjs';
+import { getProjectDir, linkedWorktreeSpot } from '../scripts/lib/platform.mjs';
 import { writeJsonAtomicSync } from '../scripts/lib/io.mjs';
 import { isInteractiveSession } from '../scripts/lib/telemetry/consent.mjs';
 import { _extractConfigSection, _parseKV, GATE_COMMAND_KEYS } from '../scripts/lib/config/section-extractor.mjs';
@@ -66,6 +111,8 @@ import { rawPayloadSessionId } from './_lib/hook-root.mjs';
 export const HOOK_BUDGET_SECONDS = 1800 - 90;
 const TAIL_LINES = 80;
 const TAIL_CHARS = 8000;
+/** Bound for reading the config at HEAD; generous, because a timeout falls back to the working copy. */
+const GIT_READ_TIMEOUT_MS = 10_000;
 const LITERAL_REFUSED = 'literal commands are not allowed, use test-command|typecheck-command|lint-command';
 const BLOCKED_SENTENCE = "If a check is wrong or you can't reach something, don't work around it. Say what's blocking you.";
 // Characters that only a shell gives meaning to. Refused instead of passed
@@ -149,14 +196,47 @@ function tail(text) {
   return lines.length > TAIL_CHARS ? lines.slice(-TAIL_CHARS) : lines;
 }
 
-/** @param {string} file */
-function readAttempts(file) {
+/**
+ * Red stops counted so far. The gate deletes the file at `maxAttempts`, so a
+ * higher value is not its own and must not end the loop (#2514).
+ *
+ * @param {string} file
+ * @param {number} maxAttempts
+ */
+function readAttempts(file, maxAttempts) {
   try {
     const n = JSON.parse(readFileSync(file, 'utf8'))?.attempts;
-    return Number.isInteger(n) && n > 0 ? n : 0;
+    return Number.isInteger(n) && n > 0 && n < maxAttempts ? n : 0;
   } catch {
     return 0;
   }
+}
+
+/**
+ * The instruction text that governs this stop: HEAD when it arms the gate, else
+ * the working copy (see the file header).
+ *
+ * @param {string} projectDir
+ * @returns {Promise<string|null>}
+ */
+async function governingConfig(projectDir) {
+  const { committedInstructionText } = await import('./config-protection.mjs');
+  const committed = committedInstructionText(projectDir, GIT_READ_TIMEOUT_MS);
+  return _parseStopGate(committed).enabled ? committed : readConfigFile(projectDir);
+}
+
+/**
+ * Record a red end in the events ledger. Names the config key, not the command
+ * line: the record may leave the host over the webhook.
+ *
+ * @param {string} projectDir
+ * @param {object} payload
+ */
+async function recordBlocked(projectDir, payload) {
+  try {
+    const { emitEvent } = await import('../scripts/lib/events.mjs');
+    await emitEvent('orchestrator.stop_gate.blocked', payload, { repoRoot: projectDir });
+  } catch { /* best-effort: the systemMessage already carries the evidence */ }
 }
 
 /**
@@ -168,17 +248,23 @@ function readAttempts(file) {
  * @returns {Promise<{ code: 0|2, stdout?: string, stderr?: string }>}
  */
 export async function decideStop(input, { env = process.env, projectDir = getProjectDir() } = {}) {
-  const content = readConfigFile(projectDir);
+  // First: an interactive session must not pay for the git read below.
+  if (isInteractiveSession(env)) return { code: 0 };
+  const content = await governingConfig(projectDir);
   if (content === null) return { code: 0 };
   const cfg = _parseStopGate(content);
   if (!cfg.enabled) return { code: 0 };
-  if (isInteractiveSession(env)) return { code: 0 };
 
   const sessionId = rawPayloadSessionId(input);
   if (!sessionId) throw new StopGateConfigError('Stop payload carries no session id; attempts cannot be bounded');
 
   const kv = _parseKV(_extractConfigSection(content));
-  const checks = cfg.commands.map((entry) => entryArgv(entry, kv));
+  const checks = cfg.commands.map((entry) => ({ entry, ...entryArgv(entry, kv) }));
+
+  const counterFile = path.join(projectDir, '.orchestrator', 'runtime', 'stop-gate', `${sessionId}.json`);
+  const attempts = readAttempts(counterFile, cfg.maxAttempts) + 1;
+  // The tree the session works in after EnterWorktree (see the file header).
+  const workDir = linkedWorktreeSpot(input?.cwd, projectDir) || projectDir;
 
   // Loaded only past both gates: the disabled path runs on every Stop of every
   // session and must stay cheap.
@@ -190,11 +276,11 @@ export async function decideStop(input, { env = process.env, projectDir = getPro
   for (const check of checks) {
     const remainingMs = budgetMs - (Date.now() - startedAt);
     if (remainingMs <= 0) {
-      failure = { label: check.label, exitCode: 124, output: `stop-gate: time budget of ${budgetMs / 1000} s used up before this check` };
+      failure = { entry: check.entry, label: check.label, exitCode: 124, output: `stop-gate: time budget of ${budgetMs / 1000} s used up before this check`, timedOut: true };
       break;
     }
     const r = await spawnInGroup(check.argv, {
-      cwd: projectDir,
+      cwd: workDir,
       env: { ...projectCommandEnv(env), SO_BOUNDED_WORKERS: '1' },
       timeoutMs: remainingMs,
       repoRoot: projectDir,
@@ -202,40 +288,48 @@ export async function decideStop(input, { env = process.env, projectDir = getPro
     });
     // No pid: the program never started (ENOENT, EACCES). Not a red check.
     if (r.pid === -1) {
-      throw new StopGateConfigError(`cannot start '${check.argv[0]}': ${tail(r.fullOutput).split('\n').pop()}`);
+      const { commandMissingReason, windowsShimOnly } = await import('../scripts/lib/native-command.mjs');
+      const reason = windowsShimOnly(check.argv[0], { env, cwd: workDir })
+        ? commandMissingReason(check.argv[0], { env, cwd: workDir })
+        : tail(r.fullOutput).split('\n').pop();
+      throw new StopGateConfigError(`cannot start '${check.argv[0]}': ${reason}`);
     }
     if (r.exitCode !== 0) {
-      failure = { label: check.label, exitCode: r.exitCode, output: r.fullOutput, timedOut: r.timedOut };
+      failure = { entry: check.entry, label: check.label, exitCode: r.exitCode, output: r.fullOutput, timedOut: r.timedOut };
       break;
     }
   }
 
-  const counterFile = path.join(projectDir, '.orchestrator', 'runtime', 'stop-gate', `${sessionId}.json`);
   if (!failure) {
     rmSync(counterFile, { force: true });
     return { code: 0 };
   }
 
-  const attempts = readAttempts(counterFile) + 1;
-  if (attempts >= cfg.maxAttempts) {
-    rmSync(counterFile, { force: true });
+  const endRed = async (why) => {
+    await recordBlocked(projectDir, {
+      session_id: sessionId,
+      check: failure.entry,
+      exit_code: failure.exitCode,
+      attempts,
+      timed_out: failure.timedOut,
+    });
     return {
       code: 0,
       stdout: JSON.stringify({
-        systemMessage: `stop-gate: '${failure.label}' still failing after ${attempts} tries (exit ${failure.exitCode}); Claude stopped with the check red.`,
+        systemMessage: `stop-gate: [blocked] '${failure.label}' still failing after ${attempts} ${attempts === 1 ? 'try' : 'tries'} (exit ${failure.exitCode})${why}; Claude stopped with the check red.`,
       }),
     };
+  };
+  if (attempts >= cfg.maxAttempts) {
+    // recursive: a folder in place of the file must not turn this into an error.
+    rmSync(counterFile, { force: true, recursive: true });
+    return endRed('');
   }
   // writeJsonAtomicSync creates the directory and never throws; it returns an
   // envelope. An unwritten counter would make every red stop attempt 1, so the
   // gate would hold Claude forever: let it stop instead.
   const written = writeJsonAtomicSync(counterFile, { attempts, updated: new Date().toISOString() }, { tmpPrefix: '.tmp-stop-gate', mode: 0o600 });
-  if (!written.ok) {
-    return {
-      code: 0,
-      stdout: JSON.stringify({ systemMessage: `stop-gate: counter not writable (${written.error}), letting Claude stop` }),
-    };
-  }
+  if (!written.ok) return endRed(`, counter not writable (${written.error})`);
   const why = failure.timedOut ? 'timed out' : `exited ${failure.exitCode}`;
   return {
     code: 2,

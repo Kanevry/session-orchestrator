@@ -1074,17 +1074,25 @@ function skipQuotedRun(command, open, escapes) {
  * @param {number} i
  * @param {(bodyStart: number, stop: string) => number} [onSubstitution] - scans
  *   the body and returns the index just past its closing character, or -1
- * @returns {{ value: string, end: number, balanced: boolean, dynamic: boolean }}
+ * `native` is the skeleton with the backslashes Bash keeps inside "…" (it drops
+ * one only before `$`, a backtick, `"`, another backslash and a newline). On
+ * Windows they are path separators: `>> "C:\repo\…\sessions.jsonl"` writes the
+ * ledger, while `value` runs the components together. Callers judge it as an
+ * ADDITIONAL reading, so nothing `value` denied becomes allowed.
+ *
+ * @returns {{ value: string, skeleton: string, native: string, end: number, balanced: boolean, dynamic: boolean }}
  */
 function readWord(command, i, onSubstitution) {
   let value = '';
   // `value` with every substitution replaced by SUBST_PLACEHOLDER (#1671).
   let skeleton = '';
+  let native = '';
   let state = 'normal';
   let dynamic = false;
   const add = (text) => {
     value += text;
     skeleton += text;
+    native += text;
     if (text.includes('/')) dynamic = false;
   };
   while (i < command.length) {
@@ -1096,7 +1104,10 @@ function readWord(command, i, onSubstitution) {
     }
     if (state === 'double' || state === 'ansi') {
       if (ch === (state === 'double' ? '"' : "'")) { state = 'normal'; i++; continue; }
-      if (ch === '\\' && i + 1 < command.length) { add(command[i + 1]); i += 2; continue; }
+      if (ch === '\\' && i + 1 < command.length) {
+        if (state === 'double' && !'$`"\\\n'.includes(command[i + 1])) native += ch;
+        add(command[i + 1]); i += 2; continue;
+      }
       // Bash expands `$(…)` and backticks inside "…" (never inside '…' or $'…'),
       // so a double-quoted span decides the name exactly like an unquoted one.
       if (!(state === 'double' && onSubstitution && ((ch === '$' && command[i + 1] === '(') || ch === '`'))) {
@@ -1107,9 +1118,10 @@ function readWord(command, i, onSubstitution) {
     if (onSubstitution && ((ch === '$' && command[i + 1] === '(') || ch === '`')) {
       const isDollarParen = ch === '$';
       const end = onSubstitution(isDollarParen ? i + 2 : i + 1, isDollarParen ? ')' : '`');
-      if (end === -1) return { value, skeleton, end: i, balanced: false, dynamic: true };
+      if (end === -1) return { value, skeleton, native, end: i, balanced: false, dynamic: true };
       value += command.slice(i, end);
       skeleton += SUBST_PLACEHOLDER;
+      native += SUBST_PLACEHOLDER;
       dynamic = true;
       i = end;
       continue;
@@ -1122,7 +1134,7 @@ function readWord(command, i, onSubstitution) {
     if (ch === '$' && command[i + 1] === '"') { state = 'double'; i += 2; continue; }
     add(ch); i++;
   }
-  return { value, skeleton, end: i, balanced: state === 'normal', dynamic };
+  return { value, skeleton, native, end: i, balanced: state === 'normal', dynamic };
 }
 
 /**
@@ -1367,12 +1379,12 @@ function scanCommand(command) {
         // is still recorded and judged as its own command line.
         const w = readWord(command, j, (bodyStart, stop) => substitution(bodyStart, stop, subs));
         if (!w.balanced) return null;
-        if (w.value) targets.push(w.value);
+        if (w.value) targets.push(w.value, w.native.split(SUBST_PLACEHOLDER).join('$(…)'));
         // The basename comes from a substitution and the word mentions the
         // ledger — or (#1671) the substitution could spell part of its name in
         // the ledger directory: not statically resolvable, judged fail-closed.
         if (w.dynamic && !refersToLedger(w.value) &&
-            (w.value.includes(LEDGER_BASENAME) || mayNameLedgerDynamically(w.skeleton))) {
+            (w.value.includes(LEDGER_BASENAME) || mayNameLedgerDynamically(w.skeleton) || mayNameLedgerDynamically(w.native))) {
           unresolvedTargets.push(w.value);
         }
         out += ' ';
@@ -2006,11 +2018,13 @@ function findLedgerWrite(command, depth = 0, marks = []) {
   // CLI cannot reach either deny path. #1671: judged with quotes and backslashes
   // stripped (`"sessions".jsonl`, `sessions\.jsonl` name the ledger to bash),
   // and a substitution in the ledger directory passes too — it may spell the name.
+  // `slashed` reads the backslashes as Windows separators for that directory.
   const unquoted = command.replace(/["'\\]/g, '');
+  const slashed = command.replace(/["']/g, '').replace(/\\+/g, '/');
   if (
     !unquoted.includes(LEDGER_BASENAME) &&
     !unquoted.includes(REPAIR_SCRIPT_BASENAME) &&
-    !(unquoted.includes(`${LEDGER_DIR}/`) && /\$\(|`/.test(command))
+    !([unquoted, slashed].some((c) => c.includes(`${LEDGER_DIR}/`)) && /\$\(|`/.test(command))
   ) return null;
   // #2032 — a line that names the ledger but is past the blocker's size bound
   // is denied before it is split: a reader that runs out of time or memory

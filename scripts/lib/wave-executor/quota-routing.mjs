@@ -112,8 +112,8 @@ export const CLAUDE_SCARCE_PCT = 15;
  * {@link CLAUDE_SCARCE_PCT}) shows `claude_rest_pct` above 6 — then raise this
  * to that reading.
  *
- * Only never-foreign roles hold. Every other role (`impl-polish`, `quality`,
- * `db`, …) stays `unchanged` at the full stop and keeps using the Claude rest
+ * Only never-foreign roles hold, planned review and judgment work included
+ * (#2509). Every other role (`impl-polish`, `quality`, …) stays `unchanged` at the full stop and keeps using the Claude rest
  * the held roles wait for; stopping the whole fleet is the operator's job.
  */
 export const CLAUDE_FULL_STOP_PCT = 6;
@@ -138,8 +138,8 @@ export const AGY_MARGIN_PCT = 40;
 /**
  * Roles that may go foreign by quota. Only roles whose result is a diff:
  * `dispatchForeign` counts an empty diff as a failure (wave-loop-dispatch.md
- * § Third branch, point 3), so read-only roles (discovery, review) would fail
- * every time on this channel. `docs` is the documentation role of agent-mapping
+ * § Third branch, point 3), so a read-only role (discovery) would fail every
+ * time on this channel. `docs` is the documentation role of agent-mapping
  * and the session plan, and the only diff-producing role foreign dispatch has
  * actually carried (ledger census: docs, test, test-writer). Test roles are
  * excluded by {@link AGY_TEST_ROLES}; `db`, `security` and `compliance` are in
@@ -232,10 +232,10 @@ export function resolveQuotaFilePath({ env = process.env, ownerConfig } = {}) {
  * passed minus the share of the quota that is used, in rounded points.
  * Positive = less used than time passed, so quota would expire unused.
  *
- * agy's `rest_pct` is the minimum over its weekly and its 5-hour window while
- * `reset_at` is the weekly end. A nearly used 5-hour window therefore makes agy
- * look more used than its week is: this mix can only UNDERestimate the pace,
- * which keeps work on Claude — the safe side.
+ * agy's `rest_pct` is the weekly rest and `reset_at` the weekly end. Only when
+ * the 5-hour rest is below 20 does the writer put the smaller of the two there.
+ * That value is then below {@link AGY_MIN_PCT}, so agy gets no work whatever
+ * the pace says. This is the external writer's behaviour, not checked here.
  *
  * @param {number} rest — validated `rest_pct`
  * @param {unknown} resetAt

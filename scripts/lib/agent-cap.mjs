@@ -71,6 +71,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { resolveClaudeConfigDir } from './claude-config-dir.mjs';
 
 /** Agent class: may start processes (has Edit/Write, or unknown). */
 export const CLASS_STARTING = 'prozessstartend';
@@ -223,7 +224,7 @@ function frontmatterTools(text) {
  *
  * @param {string|null|undefined} agentType — `subagent_type` / sidecar `agentType`
  * @param {{ pluginRoot: string, projectDir?: string|null, homeDir?: string|null,
- *   readFn?: (p: string, enc: string) => string, cache?: Map<string, string> }} ctx
+ *   env?: NodeJS.ProcessEnv, readFn?: (p: string, enc: string) => string, cache?: Map<string, string> }} ctx
  * @returns {'prozessstartend'|'lesend'}
  */
 export function classifyAgentType(agentType, ctx) {
@@ -242,7 +243,7 @@ export function classifyAgentType(agentType, ctx) {
       if (AGENT_NAME_RE.test(name)) candidates.push(path.join(ctx.pluginRoot, 'agents', `${name}.md`));
     } else if (!type.includes(':') && AGENT_NAME_RE.test(type)) {
       if (ctx.projectDir) candidates.push(path.join(ctx.projectDir, '.claude', 'agents', `${type}.md`));
-      if (ctx.homeDir) candidates.push(path.join(ctx.homeDir, '.claude', 'agents', `${type}.md`));
+      if (ctx.homeDir) candidates.push(path.join(resolveClaudeConfigDir(ctx.env, ctx.homeDir).dir, 'agents', `${type}.md`));
     }
     for (const file of candidates) {
       let text;

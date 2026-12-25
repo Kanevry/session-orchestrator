@@ -685,6 +685,7 @@ async function main() {
   const outcomeIsPartial =
     incomingOutcome !== undefined && incomingOutcome !== null && !hasOutcomeStatement(incomingOutcome);
   const needsOutcome = !hasOwn('outcome') || outcomeIsPartial;
+  const checkPredictions = repaired.predictions !== undefined && repaired.predictions !== null;
   if (hasOutcomeStatement(incomingOutcome)) {
     const { statement, observable, source } = incomingOutcome;
     repaired = {
@@ -695,7 +696,7 @@ async function main() {
   // What STATE.md contributed to session_start_ref, for the WARN below when no
   // source supplies one (#1457 point 2): none, or a ref that was discarded.
   let stateMdStartRefNote = 'STATE.md carried none';
-  if (needsProfile || needsStartRef || needsOutcome) {
+  if (needsProfile || needsStartRef || needsOutcome || checkPredictions) {
     let stateMdContents = '';
     try {
       // #1622: the write side's ownership rule — another platform's STATE.md
@@ -746,6 +747,7 @@ async function main() {
       startRef = null;
       stateMdStartRefNote = 'STATE.md unparseable';
     }
+    const ownsStateMd = owner !== null && owner === repaired.session_id;
     const derived = {};
     if (needsProfile && profile !== null) derived.session_profile = profile;
     if (needsStartRef && startRef !== null) derived.session_start_ref = startRef;
@@ -754,7 +756,7 @@ async function main() {
     }
     const derivedKeys = Object.keys(derived);
     if (derivedKeys.length > 0) {
-      if (owner !== null && owner === repaired.session_id) {
+      if (ownsStateMd) {
         repaired = { ...repaired, ...derived };
       } else {
         if (derived.session_start_ref !== undefined) {
@@ -769,6 +771,16 @@ async function main() {
             `omitting ${derivedKeys.join(', ')}\n`
         );
       }
+    }
+    // #2292: predictions come from STATE.md's `## Predictions` section, so drop
+    // them when STATE.md does not belong to this session (same gate as outcome).
+    if (checkPredictions && !ownsStateMd) {
+      process.stderr.write(
+        `emit-session: WARN STATE.md belongs to session=${owner ?? '<absent>'}, ` +
+          `not session_id=${repaired.session_id ?? '<unknown>'}; omitting predictions\n`
+      );
+      const { predictions: _droppedPredictions, ...rest } = repaired;
+      repaired = rest;
     }
   }
 

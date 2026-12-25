@@ -20,13 +20,19 @@
 
 ### 3.0 Defensive Cleanup
 
-Delete `<state-dir>/wave-scope.json` if it still exists:
+Remove this session's `<state-dir>/wave-scope.json` and `<state-dir>/filescopes/` if they still exist:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/wave-scope-binding.mjs" --clean --state-dir "<state-dir>"
+```
+
+wave-executor runs the same command after the final wave; this catches an interrupted execution. The script removes the state only when this session owns the manifest or holds this checkout; `filescopes/` goes as a whole. State bound to another session, including a crashed earlier one, stays, as does anything whose ownership it cannot prove; it names the reason on stderr. Report that line and do not delete the files by hand.
+
+**Cursor and Pi only:** they give a session no id of its own, so the script can prove nothing and keeps the state, and a manifest left behind restricts the next session's edits. When no other session works in this checkout, run this instead:
 
 ```bash
 rm -f <state-dir>/wave-scope.json
 ```
-
-This should have been cleaned up by wave-executor after the final wave, but crashed sessions or interrupted executions may leave it behind. A stale scope manifest from a previous session could incorrectly restrict the next session's enforcement hooks.
 
 The dispatch ledger of `hooks/pre-task-scope-disjoint.mjs` (`.orchestrator/wave-dispatch-scopes.<session-id>.json` plus `.lock`) is not deleted here: `hooks/on-session-end.mjs` removes this session's pair at SessionEnd and sweeps other sessions' files older than 7 days (#2020). Never delete a file named after another session id by hand — it may be a peer's live state.
 

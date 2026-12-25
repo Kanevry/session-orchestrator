@@ -34,6 +34,9 @@ import { creationMs, readWindowsProcessTable } from '../win-process-tree.mjs';
 import { hookProgram } from '../program-lookup.mjs';
 import { execFileSync } from '../native-command.mjs';
 import { resolveClaudeConfigDir } from '../claude-config-dir.mjs';
+// The guards bind it from here (#2333): a dynamic import of its own would add a file
+// to the claude-full edition, which is at its file limit.
+export { resolveClaudeConfigDir };
 
 /**
  * Read the two session ids out of `<repoRoot>/.orchestrator/session.lock`.

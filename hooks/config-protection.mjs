@@ -285,18 +285,29 @@ function gitEnv() {
 }
 
 /**
- * True when the committed state (HEAD) sets `config-protection.mode: strict`,
- * read in the hook's own order: the first non-empty instruction file at HEAD
- * decides. Any git failure (no git, no repo, no commit, timeout) reads as "not
- * strict", so the working copy alone decides — the pre-#2371 behaviour, never
- * looser than it. Both files come from ONE `git cat-file --batch
- * --follow-symlinks` call bounded at 1 s (hook budget 5 s, hooks/hooks.json),
- * so a committed symlink (e.g. CLAUDE.md → AGENTS.md) is read as the file it
- * names, not as its link text.
+ * True when the committed state (HEAD) sets `config-protection.mode: strict`.
+ * Any git failure reads as "not strict", so the working copy alone decides —
+ * the pre-#2371 behaviour, never looser than it.
  * @param {string} root
  * @returns {boolean}
  */
 function committedModeIsStrict(root) {
+  const text = committedInstructionText(root);
+  return text !== '' && _parseConfigProtection(text).mode === 'strict';
+}
+
+/**
+ * The instruction file at HEAD, read in the hook's own order: the first
+ * non-empty one. '' on any git failure (no git, no repo, no commit, timeout).
+ * Both files come from ONE `git cat-file --batch --follow-symlinks` call,
+ * bounded at 1 s by default (hook budget 5 s, hooks/hooks.json), so a committed
+ * symlink (e.g. CLAUDE.md → AGENTS.md) is read as the file it names, not as its
+ * link text. Also used by hooks/stop-gate.mjs (#2514).
+ * @param {string} root
+ * @param {number} [timeout] ms
+ * @returns {string}
+ */
+export function committedInstructionText(root, timeout = 1000) {
   const r = spawnSync(
     hookProgram('git', root),
     ['-C', root, 'cat-file', '--batch', '--follow-symlinks'],
@@ -304,15 +315,12 @@ function committedModeIsStrict(root) {
       env: gitEnv(),
       input: INSTRUCTION_FILES.map((name) => `HEAD:./${name}\n`).join(''),
       stdio: ['pipe', 'pipe', 'ignore'],
-      timeout: 1000,
+      timeout,
       maxBuffer: 16 * 1024 * 1024,
     }
   );
-  if (r.status !== 0 || !Buffer.isBuffer(r.stdout)) return false;
-  for (const text of parseCatFileBatch(r.stdout)) {
-    if (text) return _parseConfigProtection(text).mode === 'strict';
-  }
-  return false;
+  if (r.status !== 0 || !Buffer.isBuffer(r.stdout)) return '';
+  return parseCatFileBatch(r.stdout).find((text) => text !== '') ?? '';
 }
 
 /**
@@ -500,6 +508,18 @@ function extractThresholds(text) {
 }
 
 /**
+ * ESLint's `minKeys` (`sort-keys`) says from which size on the rule applies: a
+ * LOWER number is stricter, so lowering it is no loosening (#2084). Removing it
+ * still counts. Other `min*` options stay judged: lowering `minItems` or
+ * `minProperties` lets the newline rules pass code they reported before, and
+ * lowering `min` (`id-length`) or `minimumDescriptionLength` relaxes the rule.
+ * NAMED CEILING (BV-004): `.eslintrc.json` only; every other config stays judged
+ * as before. Revisit when a strict-mode repo reports the same false block there.
+ */
+const LOWER_IS_STRICTER = new Set(['minkeys']);
+const ESLINT_JSON_CONFIG = '.eslintrc.json';
+
+/**
  * Count rule directives at a given "off" level vs "on" level. A net DECREASE in
  * the ON count (or net INCREASE in the OFF count) indicates a rule was removed
  * or downgraded. Returns { on, off }.
@@ -603,6 +623,7 @@ function detectLoosening(basename, oldContent, newContent) {
     const oldT = extractThresholds(oldContent);
     const newT = extractThresholds(newContent);
     for (const [key, oldVal] of oldT) {
+      if (newT.has(key) && LOWER_IS_STRICTER.has(key) && basename === ESLINT_JSON_CONFIG) continue;
       const newVal = newT.has(key) ? newT.get(key) : 0;
       if (newVal < oldVal) {
         const shown = newT.has(key) ? newVal : 'removed';

@@ -25,8 +25,8 @@
  *       (#1398 cond. 4) The matched grant is GRADED through the shared
  *       `gradeScopeEntry` predicate; an `error` verdict emits ONE WARN and the
  *       write is still ALLOWED — this gate never denies on a grading verdict.
- *   G5c (#1295) out-of-root carveout for THIS repo's Claude Code auto-memory
- *       directory (`~/.claude/projects/<encoded-repo-path>/memory/`). Harness-
+ *   G5c (#1295, #2333) out-of-root carveout for THIS repo's Claude Code auto-memory
+ *       directory (`<CLAUDE_CONFIG_DIR|~/.claude>/projects/<encoded-repo-path>/memory/`). Harness-
  *       owned, lives outside the working copy, cannot collide with any wave
  *       scope. Evaluated inside G6's out-of-root branch only; a SIBLING repo's
  *       memory dir and every other out-of-repo path stay denied.
@@ -140,6 +140,7 @@ let absoluteGrantPattern;
 // checkout and would classify a peer's manifest as ours.
 let readProcessLocalSessionIds;
 let classifyManifestSession;
+let resolveClaudeConfigDir;
 // #1636 point 1 — the root holding THIS session's own lock (its `session_root`
 // after ExitWorktree), where the #1057 session clock must be read (#1634 shape).
 let resolveOwnLockRoot;
@@ -229,7 +230,7 @@ async function bootstrap() {
     findOwnScopeFile,
     resolveScopeContext,
   } = modules.scopeGate);
-  ({ readProcessLocalSessionIds, classifyManifestSession } = modules.sessionIdentity);
+  ({ readProcessLocalSessionIds, classifyManifestSession, resolveClaudeConfigDir } = modules.sessionIdentity);
   ({ resolveOwnLockRoot } = modules.hookRoot);
 }
 
@@ -570,11 +571,9 @@ async function main() {
     // module load, and an import failure falls through to the deny below
     // (fail-closed, byte-identical to the pre-#1295 behaviour).
     //
-    // CEILING (BV-004): `CLAUDE_CONFIG_DIR` is NOT honoured, because nothing in
-    // this codebase honours it today (`rg -n "CLAUDE_CONFIG_DIR" scripts hooks`
-    // → 0 matches, 2026-09-13) and `wave-transcript-tail.mjs` resolves the same
-    // substrate from `homedir()`. Revisit together with that resolver if the
-    // harness config dir ever becomes relocatable here.
+    // Config root (#2333): `ownMemoryDirs()` resolves `CLAUDE_CONFIG_DIR` when
+    // absolute, else `~/.claude`, through the shared `resolveClaudeConfigDir()`
+    // helper — matching `wave-transcript-tail.mjs`. A relative value is ignored.
     // CALLER DISCRIMINATION (#1352): the carve-out is the COORDINATOR's, never a
     // dispatched wave agent's. See {@link classifyCaller} for the measurement.
     // A subagent falls through to the gates below — under a manifest that does
@@ -898,29 +897,24 @@ async function mtimeMsOf(file) {
  */
 async function ownMemoryDirs(candidateRoots) {
   try {
-    const [{ encodeProjectDir }, { homedir }] = await Promise.all([
-      import('../scripts/lib/wave-transcript-tail.mjs'),
-      import('node:os'),
-    ]);
-    const home = homedir();
-    if (!home) return [];
-    // The candidate arrives REALPATH-resolved (SECURITY-REQ-03), so the home
-    // side must be too — otherwise the macOS `/tmp` → `/private/tmp` symlink
-    // alone makes every comparison miss.
-    let homeReal = home;
-    try {
-      homeReal = await fs.realpath(home);
-    } catch { /* non-existent home — the raw form is all there is */ }
-    const homes = new Set([home, homeReal]);
+    const { encodeProjectDir } = await import('../scripts/lib/wave-transcript-tail.mjs');
+    const configDir = resolveClaudeConfigDir().dir;
+    // Without a home folder the fallback is the relative `.claude`: no carveout.
+    if (!path.isAbsolute(configDir)) return [];
+    // The candidate arrives REALPATH-resolved (SECURITY-REQ-03), so the config
+    // dir side must be too — walk up via canonicalizeGrantPrefix when the dir
+    // does not exist yet (e.g. macOS `/tmp` → `/private/tmp`).
+    const configDirReal = canonicalizeGrantPrefix(configDir);
+    const configDirs = new Set([configDir, configDirReal]);
     const roots = new Set(
       candidateRoots
         .filter((p) => typeof p === 'string' && p.length > 0)
         .map((root) => verifiedMainCheckout(root) || root),
     );
     const dirs = [];
-    for (const h of homes) {
+    for (const cfg of configDirs) {
       for (const root of roots) {
-        dirs.push(path.join(h, '.claude', 'projects', encodeProjectDir(root), 'memory'));
+        dirs.push(path.join(cfg, 'projects', encodeProjectDir(root), 'memory'));
       }
     }
     return dirs;
