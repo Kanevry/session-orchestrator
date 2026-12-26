@@ -198,11 +198,14 @@ async function main() {
 
 // Entry guard (#1393): run only as the node script the harness execs — a bare
 // `import()` must run no handler and must not exit the importing process.
-if (isMainModule(import.meta.url)) {
+if (isMainModule(import.meta.url)) runHook();
+
+/** The entry body; `hooks/dispatch.mjs` calls it without the guard above. */
+export async function runHook() {
   if (!shouldRunHook(HOOK_NAME)) process.exit(0);
 
   // Fail-OPEN on any internal error: exit 0 with no stdout is "no decision".
-  main()
+  return main()
     .then(() => process.exit(0))
     .catch((e) => {
       process.stderr.write(`⚠ ${HOOK_NAME}: internal error — ${e?.message || e}\n`);

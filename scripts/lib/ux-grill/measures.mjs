@@ -153,8 +153,8 @@ export const SELECTOR_MAX_LENGTH = 160;
  * BV-004 — deliberate simplification, stated AT the constant rather than only
  * in `skills/ux-grill/rubric-v2.md` § horizontal-overflow (which now points
  * here). The tolerance applies only to a FRACTIONAL excess (#2353): inside the
- * band `innerWidth < scrollWidth <= innerWidth + 1` the page is silent only
- * when the measured `contentRight` lies strictly below `innerWidth + 1`, i.e.
+ * band `viewportWidth < scrollWidth <= viewportWidth + 1` the page is silent only
+ * when the measured `contentRight` lies strictly below `viewportWidth + 1`, i.e.
  * the extent is a sub-pixel bleed that `scrollWidth` rounded up. Introduced in
  * 6ee0cc44 as a precaution (no false alarm is recorded in that commit, the
  * PRD or the tests); until #2353 it
@@ -168,7 +168,7 @@ export const SELECTOR_MAX_LENGTH = 160;
  * integer-only verdict.
  * REVISIT TRIGGER: a run reporting `horizontal-overflow` on a page with no
  * scrollbar (tolerance too small) or missing a visible scrollbar (too large) —
- * both are observable from the recorded `scrollWidth`/`innerWidth`/
+ * both are observable from the recorded `scrollWidth`/`viewportWidth`/
  * `contentRight` evidence.
  * @type {number}
  */
@@ -560,8 +560,21 @@ export const TARGET_SIZE_EVAL = `(() => {
 })()`;
 
 /**
+ * Page-side width the layout is held to. On an emulated device a too-wide page
+ * grows `window.innerWidth` along with `scrollWidth` (#2588, measured
+ * 2026-12-25, agent-browser 0.43.0, `iPhone 15`: 508/508, `clientWidth` 393).
+ * Media queries keep the real width, so an `innerWidth` they do not confirm is
+ * replaced by `clientWidth`. A confirmed one stays: unlike `clientWidth` it
+ * counts a visible scrollbar, and it is not `html`'s own box in quirks mode.
+ */
+const VIEWPORT_WIDTH_SOURCE = "(matchMedia('(min-width: ' + window.innerWidth + 'px)').matches ? window.innerWidth : document.documentElement.clientWidth)";
+
+/**
  * Page-side horizontal-overflow measurement. Feed the result to
  * {@link hasHorizontalOverflow}.
+ *
+ * `viewportWidth` is the width the verdict compares against; `innerWidth` is
+ * reported raw, because the two differ on an emulated device (#2588).
  *
  * `bodyScrollWidth` is reported alongside the documentElement value purely as
  * diagnostic context for the operator (it localises the overflow to the body
@@ -573,7 +586,7 @@ export const TARGET_SIZE_EVAL = `(() => {
  * stack) over its subtree that skips `position: fixed` subtrees (they scroll
  * with the viewport, not the document) and does not descend below a box whose
  * `overflow-x` clips (its own box still counts). It is `null` when the page
- * does not overflow at all (`scrollWidth <= innerWidth`), so a fitting page
+ * does not overflow at all (`scrollWidth <= viewportWidth`), so a fitting page
  * pays for no walk, and `null` when the walk throws — the verdict then falls
  * back to the integer pair, so a clear overflow still reports. Text ink is not
  * an element box and is not seen.
@@ -581,9 +594,9 @@ export const TARGET_SIZE_EVAL = `(() => {
  */
 export const OVERFLOW_EVAL = `(() => {
   const scrollWidth = document.documentElement.scrollWidth;
-  const innerWidth = window.innerWidth;
+  const viewportWidth = ${VIEWPORT_WIDTH_SOURCE};
   let contentRight = null;
-  if (document.body && scrollWidth > innerWidth) {
+  if (document.body && scrollWidth > viewportWidth) {
     try {
       const own = (el) => {
         const rect = el.getBoundingClientRect();
@@ -606,7 +619,8 @@ export const OVERFLOW_EVAL = `(() => {
   }
   return {
     scrollWidth,
-    innerWidth,
+    innerWidth: window.innerWidth,
+    viewportWidth,
     bodyScrollWidth: document.body ? document.body.scrollWidth : null,
     contentRight,
   };
@@ -615,37 +629,41 @@ export const OVERFLOW_EVAL = `(() => {
 /**
  * Page-side verification after applying the viewport (PRD § 2 S2).
  * A width that differs from the expectation is recorded as `device-mismatch`.
+ * A too-wide page still yields the device width, so it is measured, not skipped.
  * @type {string}
  */
-export const VIEWPORT_WIDTH_EVAL = 'window.innerWidth';
+export const VIEWPORT_WIDTH_EVAL = VIEWPORT_WIDTH_SOURCE;
 
 /**
  * Decide whether a page overflows horizontally.
  *
  * Three zones of the integer pair:
- * - `scrollWidth <= innerWidth` — fits, no finding.
- * - `scrollWidth > innerWidth + OVERFLOW_TOLERANCE_PX` — overflows, finding.
- * - the band between (`scrollWidth === innerWidth + 1` for integer values) —
+ * - `scrollWidth <= viewportWidth` — fits, no finding.
+ * - `scrollWidth > viewportWidth + OVERFLOW_TOLERANCE_PX` — overflows, finding.
+ * - the band between (`scrollWidth === viewportWidth + 1` for integer values) —
  *   an integer `scrollWidth` cannot tell a whole-pixel overflow (321/320, #2353)
  *   from a sub-pixel extent rounded up. The fractional `contentRight` decides:
  *   the tolerance is granted only when it PROVES the excess is below
- *   `OVERFLOW_TOLERANCE_PX` (`innerWidth < contentRight < innerWidth + 1`);
- *   any other finite value (including one ≤ `innerWidth`, where the walk did
+ *   `OVERFLOW_TOLERANCE_PX` (`viewportWidth < contentRight < viewportWidth + 1`);
+ *   any other finite value (including one ≤ `viewportWidth`, where the walk did
  *   not find the overflowing box) reports. A missing or non-finite
  *   `contentRight` (recordings made before #2353) keeps the old verdict: no
  *   finding inside the band.
  *
- * @param {{scrollWidth?: number, innerWidth?: number, contentRight?: number|null}} m -
+ * A recording without `viewportWidth` (made before #2588) is judged against
+ * `innerWidth`, as it was then.
+ *
+ * @param {{scrollWidth?: number, innerWidth?: number, viewportWidth?: number, contentRight?: number|null}} m -
  *   {@link OVERFLOW_EVAL} result.
- * @returns {boolean} `false` when `scrollWidth` or `innerWidth` is non-finite —
+ * @returns {boolean} `false` when `scrollWidth` or the viewport width is non-finite —
  *   an unmeasured page is not a violating page.
  */
-export function hasHorizontalOverflow({ scrollWidth, innerWidth, contentRight } = {}) {
-  if (!Number.isFinite(scrollWidth) || !Number.isFinite(innerWidth)) return false;
-  if (scrollWidth <= innerWidth) return false;
-  if (scrollWidth > innerWidth + OVERFLOW_TOLERANCE_PX) return true;
+export function hasHorizontalOverflow({ scrollWidth, innerWidth, viewportWidth = innerWidth, contentRight } = {}) {
+  if (!Number.isFinite(scrollWidth) || !Number.isFinite(viewportWidth)) return false;
+  if (scrollWidth <= viewportWidth) return false;
+  if (scrollWidth > viewportWidth + OVERFLOW_TOLERANCE_PX) return true;
   if (!Number.isFinite(contentRight)) return false;
-  const subPixelExcess = contentRight > innerWidth && contentRight < innerWidth + OVERFLOW_TOLERANCE_PX;
+  const subPixelExcess = contentRight > viewportWidth && contentRight < viewportWidth + OVERFLOW_TOLERANCE_PX;
   return !subPixelExcess;
 }
 

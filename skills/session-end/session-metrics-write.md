@@ -63,7 +63,7 @@
    These metrics give a lower bound on delegation because they exclude Codex and offload jobs launched through Bash.
    A readable lifecycle ledger with no observed intervals normally yields `0`. Codex and Pi do not write that ledger by default. When identified by the record or its own session start, both need a measured interval from lifecycle rows or timed stop events. Otherwise both metrics are `null`. Unknown identity, an invalid time window or missing sources also yield `null`.
    `coordinator_peak_context_k` is the highest observed coordinator context in thousands of tokens.
-   Backfills with a raw session ID measure delegation from the same ledgers and leave `coordinator_peak_context_k` at `null` to avoid scanning transcripts in the hook.
+   Backfills with a raw session ID, and the record a `/close` without an own plan writes, measure delegation from the same ledgers. They leave `coordinator_peak_context_k` at `null`, so no transcript is scanned.
 
    **`session_profile` (#1247):** when `$METRICS_ENTRY` omits the `session_profile` key, `emit-session.mjs` fills it itself from this repo's own `<state-dir>/STATE.md` `session-profile` frontmatter (e.g. `ultradeep`) — no coordinator-side plumbing needed; an explicit value on the entry always wins and is never overwritten.
 

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "session-orchestrator",
-  "version": "5.30.0",
+  "version": "5.31.0",
   "description": "Your AI coding agent, with a plan, a check and a memory. Free and open source (MIT license). For Claude Code, Codex CLI, Cursor and Pi.",
   "author": {
     "name": "Bernhard Götzendorfer",

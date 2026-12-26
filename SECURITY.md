@@ -398,8 +398,22 @@ rejects shell metacharacters as defense-in-depth. Full trust model in
      Linux the plugin tests the limit before each run and does not start the run
      if it does not hold; a policy that comes with the Codex login is outside
      that test. Windows is neither measured nor tested before a run.
-   - `agy:`: only writes are limited. A run can read every file your account can
-     read.
+   - `agy:`: writes are limited, reads almost not. A run cannot read agy
+     conversations other than its own, nor the folders and logs of other wave
+     runs in their standard place, the temp folder. It can read every other file
+     your account can read, and what it reads goes to Google. Local network
+     services and macOS services such as the clipboard are not closed to it. If
+     `HOME` is not the home directory of your account, the run is refused. A repository's `agent-mapping` cannot
+     switch this on by itself: such tasks are refused until you set
+     `foreign-dispatch: { allow: [agy] }` in
+     `~/.config/session-orchestrator/owner.yaml`. Only the file in the home
+     directory of your account counts. This closes the way through the Session
+     Config, through paths in the repository and through environment variables
+     that move the config folder. It does not hold against a repository whose code
+     runs on your machine (hooks, configured commands, or variables such as
+     `NODE_OPTIONS` in its agent settings), so check those before you trust the
+     folder. An agent that can edit that file or start `agy` directly also gets
+     past it.
 
 ## Credential Safety
 

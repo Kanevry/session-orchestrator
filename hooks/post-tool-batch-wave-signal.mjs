@@ -624,10 +624,13 @@ async function main() {
 
 // Entry guard (#1393): run only as the node script the harness execs — a bare
 // `import()` must run no handler and must not exit the importing process.
-if (isMainModule(import.meta.url)) {
+if (isMainModule(import.meta.url)) runHook();
+
+/** The entry body; `hooks/dispatch.mjs` calls it without the guard above. */
+export async function runHook() {
   // Exit 0 immediately when disabled via SO_HOOK_PROFILE / SO_DISABLED_HOOKS.
   if (!shouldRunHook('post-tool-batch-wave-signal')) process.exit(0);
 
   // Exit 0 always — informational hook must never block Claude.
-  main().catch(() => {}).finally(() => process.exit(0));
+  return main().catch(() => {}).finally(() => process.exit(0));
 }

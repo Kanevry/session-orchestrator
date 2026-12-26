@@ -1,4 +1,5 @@
 import { spawnSync } from '../native-command.mjs';
+import { CHECK_FAILED, checksOf } from '../../../hooks/dispatch.mjs';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -94,7 +95,7 @@ function grants(json) {
     json?.decision === 'approve' || json?.continue === false;
 }
 
-function observe(command, root, input, setup) {
+function observe({ command, env }, root, input, setup) {
   // realpath: process.cwd() in the child reports /private/var on macOS, so HOME,
   // TMPDIR and CLAUDE_PROJECT_DIR must carry the same spelling.
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'claude-hook-')));
@@ -107,7 +108,7 @@ function observe(command, root, input, setup) {
     const run = spawnSync('/bin/sh', ['-c', command], {
       cwd, input: input ? JSON.stringify(input(cwd)) : '{}', encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL',
       env: { PATH: dirname(process.execPath) + ':/usr/bin:/bin', HOME: cwd, TMPDIR: cwd,
-        DO_NOT_TRACK: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_PROJECT_DIR: cwd, CLAUDE_PLUGIN_ROOT: root, GIT_CEILING_DIRECTORIES: dirname(cwd) },
+        DO_NOT_TRACK: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_PROJECT_DIR: cwd, CLAUDE_PLUGIN_ROOT: root, GIT_CEILING_DIRECTORIES: dirname(cwd), ...env },
     });
     let stdout = 'empty';
     let keys = null;
@@ -123,7 +124,8 @@ function observe(command, root, input, setup) {
       } catch { stdout = 'invalid'; }
     }
     return { exit_code: run.status, signal: run.signal, error: run.error?.code ?? null, stdout, shape: keys, grants: granted, denies,
-      stderr_matches: failures.filter(pattern => run.stderr?.includes(pattern)) };
+      // The dispatcher names a check that failed and still ends with 0.
+      stderr_matches: [...failures.filter(pattern => run.stderr?.includes(pattern)), ...(CHECK_FAILED.exec(run.stderr ?? '') ?? [])] };
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 }
 
@@ -135,22 +137,31 @@ function inputsFor(event, matcher) {
         tool_input: toolInput.file_path ? { ...toolInput, file_path: join(cwd, toolInput.file_path) } : toolInput }) })));
 }
 
+// The dispatcher runs several checks per command. Observe each alone, with the
+// others disabled: one denying check must not cover for another.
+function perCheck(hook) {
+  const checks = checksOf(hook.command);
+  if (!checks) return [hook];
+  return checks.map(({ name, file }) => ({ ...hook, check: `hooks/${file}`,
+    env: { SO_DISABLED_HOOKS: checks.filter((c) => c.name !== name).map((c) => c.name).join(', ') } }));
+}
+
 export function smokeHooks(sourceRoot, outputRoot) {
   function commands(root) {
     const manifest = JSON.parse(readFileSync(join(root, 'hooks/hooks.json'), 'utf8'));
     return Object.entries(manifest.hooks).flatMap(([event, groups]) =>
       groups.flatMap(group => group.hooks.filter(h => h.type === 'command')
-        .map(h => ({ event, matcher: group.matcher, command: h.command }))));
+        .flatMap(h => perCheck({ event, matcher: group.matcher, command: h.command }))));
   }
   const source = commands(sourceRoot);
   const output = commands(outputRoot);
   const hooks = Array.from({length: Math.max(source.length, output.length)}, (_, i) => {
     const a = source[i], b = output[i];
-    const baseline = a && observe(a.command, sourceRoot);
-    const built = b && observe(b.command, outputRoot);
+    const baseline = a && observe(a, sourceRoot);
+    const built = b && observe(b, outputRoot);
     const cases = inputsFor((b ?? a).event, (b ?? a).matcher).map(({ label, build, setup }) => {
-      const before = a && observe(a.command, sourceRoot, build, setup);
-      const after = b && observe(b.command, outputRoot, build, setup);
+      const before = a && observe(a, sourceRoot, build, setup);
+      const after = b && observe(b, outputRoot, build, setup);
       return { input: label, source: before, output: after, regression: JSON.stringify(before) !== JSON.stringify(after) };
     });
     return { ...(b ?? a), source: baseline, output: built, cases,
@@ -166,7 +177,7 @@ export function smokeHooks(sourceRoot, outputRoot) {
   const smoke_deny_gaps = [];
   const uncovered = new Set();
   for (const h of hooks.filter((x) => x.event === 'PreToolUse')) {
-    const script = /hooks\/[\w.-]+\.mjs/.exec(h.command)?.[0] ?? h.command;
+    const script = h.check ?? /hooks\/[\w.-]+\.mjs/.exec(h.command)?.[0] ?? h.command;
     if (!h.cases.length) uncovered.add(script);
     else if (!NO_DENY_PATH[script] && !h.cases.some((c) => c.output?.denies)) smoke_deny_gaps.push(`${h.matcher} ${script}`);
   }

@@ -7,6 +7,7 @@ import { parse } from '@babel/parser';
 import { TEXT_BYTE_LIMIT } from '../directory-preflight.mjs';
 import { execFileSync } from '../native-command.mjs';
 import { listRepoFiles } from '../validate/repo-files.mjs';
+import { syntaxNodes } from './claude-full-assets.mjs';
 import { CLAUDE_MANIFEST_PATH, CLAUDE_MCP_PATH } from './package.mjs';
 
 const MANIFESTS = [
@@ -81,24 +82,23 @@ export function instructionReferences(body, patterns = EXECUTABLE_FORMS) {
   return forms;
 }
 
-function scanInstructions(file, body, entries, { proseOnly, relativeImports, bundledSkills, hookPaths }) {
+function scanInstructions(file, body, entries, { proseOnly, relativeImports, bundledSkills }) {
   const forms = instructionReferences(body);
-  // Skip only the import declaration at this offset. The same file can also
-  // load that path at run time, and export-from has the same textual form.
+  // esbuild bundles a literal relative import of a skill script, static or
+  // import(), without an entry (#2453, #2585). Skip only that offset: the same
+  // file can also load the path at run time, and export-from has the same
+  // textual form. analyzeAssets adds modules loaded through a computed path.
   const imports = new Set();
   if (bundledSkills?.has(file)) {
-    for (const node of parseProgram(body, file).body) {
-      if (node.type !== 'ImportDeclaration' || !/^\.\.?\//.test(node.source.value)) continue;
-      const path = posix.join(posix.dirname(file), node.source.value);
-      if (!path.startsWith('scripts/') || hookPaths.has(path)) continue;
-      const offset = node.source.value.search(ENTRY_REFERENCE);
+    for (const node of syntaxNodes(parseProgram(body, file))) {
+      if (node.type !== 'ImportDeclaration' && node.type !== 'ImportExpression') continue;
+      const specifier = literalSpecifier(node.source) ?? '';
+      if (!posix.join(posix.dirname(file), specifier).startsWith('scripts/')) continue;
+      const offset = specifier.search(ENTRY_REFERENCE);
       if (offset >= 0) imports.add(node.source.start + 1 + offset);
     }
   }
-  for (const [index, { form, path }] of forms) {
-    if (form === 'from' && imports.has(index)) continue;
-    entries.add(path);
-  }
+  for (const [index, { path }] of forms) if (!imports.has(index)) entries.add(path);
   for (const match of body.matchAll(ENTRY_REFERENCE)) {
     if (!forms.has(match.index)) {
       proseOnly.push({ file, line: lineAt(body, match.index), path: match[1] });
@@ -239,18 +239,9 @@ export function censusClaudeFull(root, { bundledSkills } = {}) {
     INSTRUCTION_FILE.test(file) && !/(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json)$/.test(file));
   const proseOnly = [];
   const relativeImports = [];
-  // Preserve existing entries named directly by hooks, including literal
-  // import() calls that the runtime asset scan leaves to esbuild.
-  const hookPaths = new Set();
-  if (bundledSkills?.size) {
-    for (const file of files) {
-      if (!file.startsWith('hooks/') || !/\.(?:[cm]?js|sh)$/.test(file)) continue;
-      for (const [, path] of read(file).toString('utf8').matchAll(ENTRY_REFERENCE)) hookPaths.add(posix.normalize(path));
-    }
-  }
   for (const file of instructionFiles) {
     if (!/\.(?:md|mjs|cjs|js|sh)$/.test(file)) continue;
-    scanInstructions(file, read(file).toString('utf8'), bySource[file.split('/')[0]], { proseOnly, relativeImports, bundledSkills, hookPaths });
+    scanInstructions(file, read(file).toString('utf8'), bySource[file.split('/')[0]], { proseOnly, relativeImports, bundledSkills });
   }
   const candidates = new Set(Object.values(manifestSources).flat());
   for (const paths of Object.values(bySource)) {

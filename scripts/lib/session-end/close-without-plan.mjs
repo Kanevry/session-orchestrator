@@ -27,7 +27,7 @@ import { appendJsonl } from '../common.mjs';
 import { eventsFilePath, scanEventsBackwards } from '../events.mjs';
 import { readJsonlFile } from '../io.mjs';
 import { explainEventsLedgerRoot, resolveEventsLedgerRoot } from '../platform.mjs';
-import { findRecordedSession, isUuid, markerName } from '../session-close-backfill.mjs';
+import { addBackfillBreadth, findRecordedSession, firstMeasuredMode, isUuid, markerName } from '../session-close-backfill.mjs';
 import { readProcessLocalSessionIds } from '../session-identity/own-session.mjs';
 import { readRegistry } from '../session-registry.mjs';
 import { serializeSessionLineChecked } from '../session-schema.mjs';
@@ -36,6 +36,8 @@ import { RUNS_SESSION_END } from './close-precheck.mjs';
 
 const EVENT_STARTED = 'orchestrator.session.started';
 const EVENT_LOCK_ACQUIRED = 'orchestrator.session.lock.acquired';
+const EVENT_SHAPE_RESOLVED = 'orchestrator.session.shape_resolved';
+const EVENT_FLEET_CHECKIN = 'orchestrator.fleet.checkin';
 /**
  * Events-ledger window for the #1401 census (`events-retention-banner.mjs`):
  * `null` — {@link readOwnEvents} reads back as far as this session's own
@@ -53,16 +55,21 @@ const EVENTS_SCAN_BUDGET_MS = 3000;
 
 /**
  * This session's own facts from the events ledger: its `session.started`
- * timestamp and the semantic label its own `lock.acquired` carried. Only events
- * whose `session_id` is exactly X count — a label never comes from a peer.
+ * timestamp and platform, the semantic label its own `lock.acquired` carried,
+ * and the newest session type of its plan and of its fleet check-in (#2432).
+ * Only events whose `session_id` is exactly X count — none comes from a peer.
  *
  * @param {string} repoRoot
  * @param {string} rawId
- * @returns {{ startedAt: string|null, label: string|null }}
+ * @returns {{ startedAt: string|null, label: string|null, platform: string|null,
+ *   shapeType: string|null, checkinType: string|null }}
  */
 function readOwnEvents(repoRoot, rawId) {
   let startedAt = null;
   let label = null;
+  let platform = null;
+  let shapeType = null;
+  let checkinType = null;
   try {
     scanEventsBackwards({
       filePath: eventsFilePath(repoRoot),
@@ -73,6 +80,11 @@ function readOwnEvents(repoRoot, rawId) {
         // Walking newest first: the last started seen is the earliest one.
         if (ev.event === EVENT_STARTED && typeof ev.timestamp === 'string' && !Number.isNaN(Date.parse(ev.timestamp))) {
           startedAt = ev.timestamp;
+          platform ??= typeof ev.platform === 'string' ? ev.platform : null;
+        } else if (ev.event === EVENT_SHAPE_RESOLVED) {
+          shapeType ??= firstMeasuredMode(ev.session_type);
+        } else if (ev.event === EVENT_FLEET_CHECKIN) {
+          checkinType ??= firstMeasuredMode(ev.modus);
         } else if (ev.event === EVENT_LOCK_ACQUIRED && label === null
           && typeof ev.semantic_session_id === 'string' && ev.semantic_session_id.trim()) {
           label = ev.semantic_session_id.trim();
@@ -83,7 +95,7 @@ function readOwnEvents(repoRoot, rawId) {
   } catch {
     /* unreadable events ledger → fall through to the registry / now */
   }
-  return { startedAt, label };
+  return { startedAt, label, platform, shapeType, checkinType };
 }
 
 /**
@@ -132,14 +144,17 @@ export function readRealEnd(repoRoot, id) {
   return { endedMs: Date.parse(last.timestamp) };
 }
 
-/** `started_at` of this session's own registry entry, or null. */
-async function readOwnRegistryStart(rawId) {
+/** `started_at` and `mode` of this session's own registry entry; null where unknown. */
+async function readOwnRegistryEntry(rawId) {
   try {
     const entry = (await readRegistry()).find((e) => e?.session_id === rawId);
     const at = entry?.started_at;
-    return typeof at === 'string' && !Number.isNaN(Date.parse(at)) ? at : null;
+    return {
+      startedAt: typeof at === 'string' && !Number.isNaN(Date.parse(at)) ? at : null,
+      mode: entry?.mode ?? null,
+    };
   } catch {
-    return null;
+    return { startedAt: null, mode: null };
   }
 }
 
@@ -202,7 +217,7 @@ export async function recordCloseWithoutPlan({
   if (misplaced?.ownership === 'own') return { ...refuse('misplaced-plan'), path: misplaced.path };
   if (misplaced?.ownership === 'legacy') {
     own = readOwnEvents(repoRoot, rawId);
-    startedAt = own.startedAt ?? await readOwnRegistryStart(rawId);
+    startedAt = own.startedAt ?? (await readOwnRegistryEntry(rawId)).startedAt;
     const writtenSince = startedAt === null ? null : misplacedWrittenSince(misplaced.path, startedAt);
     if (writtenSince === true || (requireOlderLegacyPlan && writtenSince === null)) {
       return { ...refuse('misplaced-plan'), path: misplaced.path };
@@ -231,7 +246,9 @@ export async function recordCloseWithoutPlan({
   if (fs.existsSync(markerPath)) return refuse('marker-exists');
 
   own ??= readOwnEvents(repoRoot, rawId);
-  if (startedAt === undefined) startedAt = own.startedAt ?? await readOwnRegistryStart(rawId);
+  // Read before the flow hands the registry type back (`handBackSessionMode`).
+  const registered = await readOwnRegistryEntry(rawId);
+  if (startedAt === undefined) startedAt = own.startedAt ?? registered.startedAt;
   const nowIso = now().toISOString();
   // Same naming as the abandoned backfill: the own semantic label when it is
   // not already a key in the ledger, otherwise the raw id (label kept beside).
@@ -240,7 +257,8 @@ export async function recordCloseWithoutPlan({
 
   const record = {
     session_id: sessionId,
-    session_type: 'unknown',
+    // Plan, then the type `/session` recorded in the registry, then the check-in.
+    session_type: firstMeasuredMode(own.shapeType, registered.mode, own.checkinType) ?? 'unknown',
     started_at: startedAt !== null ? new Date(Date.parse(startedAt)).toISOString() : nowIso,
     completed_at: nowIso,
     total_waves: 0,
@@ -255,6 +273,8 @@ export async function recordCloseWithoutPlan({
   };
   if (labelTaken) record.semantic_session_id = own.label;
   if (startedAt === null) record._backfill_incomplete_fields = ['started_at'];
+  // Without a proven start the window has no length, so nothing is measured.
+  addBackfillBreadth(record, repoRoot, undefined, own.platform);
   // A non-UUID raw id (a platform with another id shape) cannot be joined by
   // findRecordedSession's native branch; the label branch still matches it.
 

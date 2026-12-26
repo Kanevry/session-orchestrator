@@ -115,6 +115,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parse } from '@babel/parser';
+import { checksOf } from '../../../hooks/dispatch.mjs';
 import { isMainModule } from '../is-main-module.mjs';
 
 /**
@@ -142,7 +143,7 @@ export const MANIFESTS = Object.freeze([
 ]);
 
 /** Entry-function names treated as "runs the handler". See the NAMED CEILING. */
-const ENTRY_NAMES = new Set(['main']);
+const ENTRY_NAMES = new Set(['main', 'runHook']);
 
 /** Node types that open a new function scope — crossing one leaves top level. */
 const FUNCTION_TYPES = new Set([
@@ -249,6 +250,8 @@ export function collectRegisteredHooks(repoRoot) {
     const commands = [];
     collectCommands(parsed, commands);
     let count = 0;
+    // The dispatcher runs its checks as imports: they are registered hooks too.
+    commands.push(...commands.flatMap((command) => checksOf(command) ?? []).map(({ file }) => `hooks/${file}`));
     for (const command of commands) {
       MJS_TOKEN.lastIndex = 0;
       let match;

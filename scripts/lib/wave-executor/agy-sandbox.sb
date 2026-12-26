@@ -1,30 +1,57 @@
-; Limit agy writes for SO and LSO (#2549). Reads are not confined.
+; Limit what an agy run writes and which conversations it reads (#2549, #2589).
 ; WORKTREE is the writable checkout (RUN_TMP for report runs), RUN_TMP is
-; private to this run, and HOME locates agy's runtime state. Only the state
-; paths a run was measured to write are open (#2551, agy 1.6.1), so a run
-; cannot plant skills or plugins for a later one. Measure again when agy changes.
+; private to this run, STATE is its own agy state folder (--gemini_dir), READ is
+; the checkout it may read. GEMINI is the shared ~/.gemini, SHARED the
+; antigravity-cli folder in it, both as real paths. Measure again when agy
+; changes. LSO agy.sh has its own version of this profile.
 (version 1)
 (allow default)
 (deny file-write*)
 (allow file-write*
   (subpath (param "WORKTREE"))
   (subpath (param "RUN_TMP"))
-  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/brain"))
-  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/conversations"))
-  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/crashes"))
-  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/implicit"))
-  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/log"))
-  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/presence"))
-  (regex (string-append "^" (regex-quote (param "HOME")) "/\\.gemini/antigravity-cli/cache/(last_conversations|onboarding)\\.json(\\.[^/]*\\.tmp)?$"))
-  (regex (string-append "^" (regex-quote (param "HOME")) "/\\.gemini/antigravity-cli/(cli\\.log(\\.tmp)?|conversation_summaries\\.db(-[a-z]+)?|antigravity-oauth-token(\\.tmp-[0-9]+)?)$"))
+  (subpath (param "STATE"))
   (subpath "/dev"))
-(deny file-write*
-  (literal (string-append (param "HOME") "/.gemini/antigravity-cli"))
-  (literal (string-append (param "HOME") "/.gemini/antigravity-cli/settings.json"))
-  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/bin"))
-  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/builtin"))
-  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/plugin_cli_shims"))
-  (subpath (string-append (param "HOME") "/.gemini/antigravity-cli/updater")))
+; The conversation is filed from these folders after the run. A run must not
+; swap one for a link. Renaming is file-write-unlink in Seatbelt.
+(deny file-write-unlink
+  (literal (param "STATE"))
+  (literal (string-append (param "STATE") "/antigravity-cli"))
+  (literal (string-append (param "STATE") "/antigravity-cli/conversations"))
+  (literal (string-append (param "STATE") "/antigravity-cli/brain"))
+  (literal (string-append (param "STATE") "/antigravity-cli/log")))
+; Every rule here goes by path, so a clone or a second name could carry a closed
+; file past it. Measured 2026-12-25: a clone of a whole foreign folder did.
+(deny file-clone)
+(deny file-link)
+(allow file-link
+  (subpath (param "WORKTREE"))
+  (subpath (param "RUN_TMP"))
+  (subpath (param "STATE")))
+; Other reads stay open. The two rules below do not repeat file-write*: the
+; self-test writes into a run folder and would then pass without the deny above.
+(deny file-read-data
+  (require-all
+    (require-any (subpath (param "GEMINI")) (subpath (param "SHARED")))
+    (require-not (literal (string-append (param "SHARED") "/antigravity-oauth-token")))
+    (require-not (literal (string-append (param "SHARED") "/installation_id")))
+    (require-not (literal (string-append (param "SHARED") "/settings.json")))
+    (require-not (subpath (string-append (param "GEMINI") "/config")))
+    (require-not (literal (string-append (param "GEMINI") "/GEMINI.md")))
+    (require-not (literal (string-append (param "GEMINI") "/antigravity-ide/installation_id")))))
+; Folders, state and stream logs of other runs, here and in LSO.
+(deny file-read-data
+  (require-all
+    (require-any
+      (regex "/so-foreign[^/]*/")
+      (regex "/[^/]+[.]agy-state[^/]*/")
+      (regex "/[^/]+[.]log[.]jsonl$")
+      (regex "/agy-(lauf|lauf-tmp|arbeit)[.][^/]+/")
+      (regex "/agy-antwort[.][^/]+$"))
+    (require-not (subpath (param "READ")))
+    (require-not (subpath (param "WORKTREE")))
+    (require-not (subpath (param "RUN_TMP")))
+    (require-not (subpath (param "STATE")))))
 ; A program in the profile must not make macOS start something outside it
 ; (#2577, measured in LSO on 2026-12-23: /usr/bin/open started an app that
 ; wrote outside, and sockets such as tmux's were reachable). This also refuses

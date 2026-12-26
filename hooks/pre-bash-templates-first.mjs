@@ -393,7 +393,10 @@ async function main() {
 
 // Entry guard (#1393): run only as the node script the harness execs — a bare
 // `import()` must run no handler and must not exit the importing process.
-if (isMainModule(import.meta.url)) {
+if (isMainModule(import.meta.url)) runHook();
+
+/** The entry body; `hooks/dispatch.mjs` calls it without the guard above. */
+export async function runHook() {
   // #1881: only strict (including its full alias) enables this hook;
   // the default standard profile disables it. SO_DISABLED_HOOKS=pre-bash-templates-first opts out
   // per session.
@@ -402,7 +405,7 @@ if (isMainModule(import.meta.url)) {
   // Top-level error handler — never let exit 1 leak. This hook is advisory, so
   // it fails open on internal errors to avoid blocking legitimate work (unlike
   // pre-bash-destructive-guard.mjs, which denies on a main() error, #1671).
-  main().catch((e) => {
+  return main().catch((e) => {
     process.stderr.write(
       `⚠ pre-bash-templates-first: internal error — ${e?.message || e}\n`,
     );

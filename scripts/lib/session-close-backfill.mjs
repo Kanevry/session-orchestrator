@@ -93,6 +93,15 @@ import { DEFAULT_SKILL_INVOCATIONS_PATH } from './skill-invocations-schema.mjs';
 const MEASURED_SESSION_MODES = new Set(['feature', 'deep', 'housekeeping']);
 
 /**
+ * The first candidate that is a measured session mode, else null.
+ * @param {...unknown} candidates  in order of precedence
+ * @returns {string|null}
+ */
+export function firstMeasuredMode(...candidates) {
+  return candidates.find((mode) => MEASURED_SESSION_MODES.has(mode)) ?? null;
+}
+
+/**
  * session_type written when nothing in events.jsonl measured the mode
  * (GitLab #1234). Always paired with `_session_type_inferred` + `_synthetic`.
  */
@@ -110,6 +119,14 @@ const EVENT_LOCK_ACQUIRED = 'orchestrator.session.lock.acquired';
  * indistinguishable from an abandoned deep one.
  */
 const EVENT_SHAPE_RESOLVED = SO_RUN_EVENT;
+/**
+ * `orchestrator.fleet.checkin` (`scripts/fleet-checkin.mjs`): the `modus` a
+ * lead-guided session declared (#2432). Such a session often never resolves a
+ * shape, and its lock carries only the provisional mode `session`. Measured
+ * 2026-12-25 over the event ledgers of one host: where a session had both a
+ * check-in type and a shape, they agreed in 125 of 125.
+ */
+const EVENT_FLEET_CHECKIN = 'orchestrator.fleet.checkin';
 // Both names for one generation (GitLab #1234): `hooks/on-stop.mjs` now emits
 // `orchestrator.turn.stopped` as the canonical name and keeps the legacy
 // `orchestrator.session.stopped` (with `deprecated: true`) beside it until
@@ -267,6 +284,7 @@ function collectSessionEvents(events, { sessionId, semanticSessionId }) {
   if (nativeId) uuids.add(nativeId);
 
   let mode = null;
+  let checkinMode = null;
   let semanticFromLock = null;
   // #1167 — the SECOND semantic bridge. `orchestrator.session.ended` carries
   // `semantic_session_id` alongside the raw UUID since #1068 AC1, but nothing
@@ -298,7 +316,8 @@ function collectSessionEvents(events, { sessionId, semanticSessionId }) {
     const isLock = ev.event === EVENT_LOCK_ACQUIRED;
     const isEnded = ev.event === EVENT_ENDED && typeof ev.semantic_session_id === 'string';
     const isShape = ev.event === EVENT_SHAPE_RESOLVED;
-    if (!isLock && !isEnded && !isShape) continue;
+    const isCheckin = ev.event === EVENT_FLEET_CHECKIN;
+    if (!isLock && !isEnded && !isShape && !isCheckin) continue;
     const matchesUuid = nativeId && ev.session_id === nativeId;
     // A label can be reused. Once a native UUID is known, a same-label event
     // from another UUID must not expand the session whose work we recover.
@@ -313,6 +332,9 @@ function collectSessionEvents(events, { sessionId, semanticSessionId }) {
       if (typeof ev.semantic_session_id === 'string') semanticFromLock = ev.semantic_session_id;
     } else if (isEnded) {
       semanticFromEvents = ev.semantic_session_id;
+    } else if (isCheckin) {
+      // Latest wins; a free-text `modus` never displaces a real type.
+      checkinMode = firstMeasuredMode(ev.modus, checkinMode);
     }
     if (isShape) {
       soRunSeen = true;
@@ -390,6 +412,7 @@ function collectSessionEvents(events, { sessionId, semanticSessionId }) {
   return {
     uuids,
     mode,
+    checkinMode,
     shapeSessionType,
     shapeSessionProfile,
     shapeUndated,
@@ -747,13 +770,22 @@ function backfillLedgerPaths(repoRoot, relativePath) {
   return roots.map(root => path.join(root, relativePath));
 }
 
-function addBackfillBreadth(record, repoRoot, eventRows, platform) {
+/**
+ * Set `record.breadth` from the delegation ledgers (#2164). Never throws.
+ *
+ * @param {object} record  needs `raw_session_id`, `started_at`, `completed_at`
+ * @param {string} repoRoot
+ * @param {object[]|undefined} eventRows  parsed active events ledger; omitted → read here
+ * @param {string|null} platform
+ */
+export function addBackfillBreadth(record, repoRoot, eventRows, platform) {
   if (!record.raw_session_id) return;
   try {
     const measured = measureDelegatedBreadth({
       // ledger-root: backfillLedgerPaths resolves both roots
       subagentPaths: backfillLedgerPaths(repoRoot, '.orchestrator/metrics/subagents.jsonl'),
       eventRows,
+      eventsFile: eventsFilePath(repoRoot),
       sessionId: record.raw_session_id,
       platform,
       startedAt: record.started_at,
@@ -820,9 +852,12 @@ function synthesizeRecord({ recordId, synthetic, gathered, nowMs, status = 'aban
     // lack of a dated one, and it cannot be proven to be the LAST resolution —
     // so the type is used but stays flagged `_session_type_inferred: true`.
     inferred = gathered.shapeUndated === true;
-  } else if (gathered.mode && MEASURED_SESSION_MODES.has(gathered.mode)) {
-    sessionType = gathered.mode;
-    inferred = false;
+  } else {
+    const declared = firstMeasuredMode(gathered.mode, gathered.checkinMode);
+    if (declared) {
+      sessionType = declared;
+      inferred = false;
+    }
   }
 
   // `session_profile` — WRITTEN ONLY WHEN MEASURED. Absent is not empty: a
@@ -907,7 +942,7 @@ function synthesizeRecord({ recordId, synthetic, gathered, nowMs, status = 'aban
     // `unknown` in `scripts/lib/session-schema/constants.mjs` to make this
     // sayable; historical records keep their `housekeeping` label verbatim
     // (sessions.jsonl is append-only), so a reader wanting the honest
-    // population still filters on `_synthetic !== true` rather than on the type.
+    // population filters with `isMeasuredSession` rather than on the type.
     //
     // The OTHER half is deliberately NOT landed: `status` stays `'abandoned'`
     // even though `'unresolved'` is the honest word and the schema now accepts
@@ -919,8 +954,8 @@ function synthesizeRecord({ recordId, synthetic, gathered, nowMs, status = 'aban
     // filters onto one both-accepting predicate, then flip this one line.
     //
     // `_synthetic: true` still carries the claim no enum can: this record was
-    // COMPOSED. A consumer that filters on `_synthetic !== true` gets only
-    // measured records without needing to know either enum.
+    // COMPOSED. Its absence proves nothing: a stub whose type came from the
+    // plan, the lock or a check-in lacks it. Use `isMeasuredSession`.
     record._synthetic = true;
   }
   if (synthetic) record._synthetic_session_id = true;

@@ -26,6 +26,7 @@
 
 import { readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { expandManifest } from '../hooks/dispatch.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { execFileSync } from './lib/native-command.mjs';
 
@@ -113,7 +114,10 @@ export function buildImportSet(pluginRoot) {
   for (const manifest of HOOK_MANIFESTS) {
     const abs = path.join(pluginRoot, 'hooks', manifest);
     if (!existsSync(abs)) continue;
-    for (const rel of extractEntryFiles(readFileSync(abs, 'utf8'))) {
+    const parsed = JSON.parse(readFileSync(abs, 'utf8'));
+    // The checks hooks/dispatch.mjs runs stay entries of their own, so
+    // `reachable_from` still names the hook a broken module takes down.
+    for (const rel of extractEntryFiles(JSON.stringify([parsed, expandManifest(parsed)]))) {
       if (existsSync(path.join(pluginRoot, rel))) entries.add(rel);
     }
   }

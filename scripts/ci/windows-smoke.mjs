@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from '../lib/native-command.mjs';
 import { isMainModule } from '../lib/is-main-module.mjs';
+import { CHECK_FAILED, checksOf } from '../../hooks/dispatch.mjs';
 
 /**
  * The tool name and input a hook group's probe sends (#1901 4d). A group
@@ -290,15 +291,19 @@ if (!isMainModule(import.meta.url)) {
       return { ...r, stdout: Buffer.concat(stdoutChunks).toString('utf8'), stdinError };
     };
     for (const [event, groups] of Object.entries(hooks)) for (const group of groups) for (const hook of group.hooks) {
-      const name = `${event}/${path.basename(hook.command.split('"').at(-2) || hook.command)}`;
-      await probe(name, async () => {
-        const r = await runHook(event, group, hook);
-        record(name, r.exitCode === 0 && !r.timedOut && !r.stdinError,
+      const base = `${event}/${path.basename(hook.command.split('"').at(-2) || hook.command)}${hook.command.split('"').at(-1)}`;
+      // Some checks behind `*` run for edits only, so a Bash payload alone would leave them out.
+      const editsOnly = checksOf(hook.command)?.some(({ tools }) => tools?.includes('Edit'));
+      for (const [name, probed] of [[base, group], ...(editsOnly ? [[`${base} Edit`, { ...group, matcher: 'Edit' }]] : [])]) await probe(name, async () => {
+        const r = await runHook(event, probed, hook);
+        // The dispatcher names a check that failed and still ends with 0.
+        record(name, r.exitCode === 0 && !r.timedOut && !r.stdinError && !CHECK_FAILED.test(r.fullOutput),
           { exit: r.exitCode, ms: r.durationMs, stdinError: r.stdinError, output: r.output });
       });
     }
-    const guardGroup = hooks.PreToolUse.find(group => group.hooks.some(hook => hook.command.includes('pre-bash-destructive-guard')));
-    const guard = guardGroup.hooks.find(hook => hook.command.includes('pre-bash-destructive-guard'));
+    const runsGuard = hook => checksOf(hook.command)?.some(check => check.file === 'pre-bash-destructive-guard.mjs');
+    const guardGroup = hooks.PreToolUse.find(group => group.hooks.some(runsGuard));
+    const guard = guardGroup.hooks.find(runsGuard);
     await probe('destructive guard', async () => {
       // Payload only: never execute this command. Split for the outer shell guard.
       const command = ['git', 'reset', '--hard', 'HEAD~1'].join(' ');
@@ -307,7 +312,7 @@ if (!isMainModule(import.meta.url)) {
       record('destructive guard', r.exitCode === 0 && !r.timedOut && !r.stdinError && output?.hookSpecificOutput?.permissionDecision === 'deny', output ?? r.output);
     });
     const psGroup = hooks.PreToolUse.find(group => (group.matcher || '').split('|').includes('PowerShell'));
-    const psGuard = psGroup?.hooks.find(hook => hook.command.includes('pre-bash-destructive-guard'));
+    const psGuard = psGroup?.hooks.find(runsGuard);
     for (const command of POWERSHELL_PROTECTED_COMMANDS) await probe(`destructive guard PowerShell ${command}`, async () => {
       if (!psGuard) throw new Error('no PowerShell group carries pre-bash-destructive-guard');
       const r = await runHook('PreToolUse', psGroup, psGuard, project, { tool_input: { command } });

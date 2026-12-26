@@ -870,7 +870,10 @@ async function main() {
 // tear the importing process down. The profile gate sits INSIDE the guard for
 // that second reason: at module top level its `process.exit(0)` exited every
 // process that merely imported this hook.
-if (isMainModule(import.meta.url)) {
+if (isMainModule(import.meta.url)) runHook();
+
+/** The entry body; `hooks/dispatch.mjs` calls it without the guard above. */
+export async function runHook() {
   if (!shouldRunHook('config-protection')) process.exit(0);
-  main().catch(() => { try { emitAllow(); } catch { process.exit(0); } });
+  return main().catch(() => { try { emitAllow(); } catch { process.exit(0); } });
 }

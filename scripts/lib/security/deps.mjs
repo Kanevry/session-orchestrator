@@ -46,8 +46,10 @@ const LEVEL_WORDS = { critical: 'critical', high: 'high', moderate: 'medium', me
 const SERVICE_FAILURES = new Set(['timeout', 'network', 'deadline', 'internal-error']);
 const EXCEPTION_OFFER = 'exception with date';
 const PRIVATE_ONLY = 'only private packages; none sent to the advisory service';
-const LOCKFILE_EXCLUDES = ['**/node_modules/**', '**/package-lock.json', '**/pnpm-lock.yaml', '**/uv.lock', '**/requirements*.txt']
-  .map((g) => `:(exclude,glob)${g}`);
+const LOCKFILE_EXCLUDES = [
+  ':(exclude,glob)**/node_modules/**', ':(exclude,glob)**/package-lock.json', ':(exclude,glob)**/pnpm-lock.yaml',
+  ':(exclude,glob)**/uv.lock', ':(exclude,glob)**/requirements*.txt',
+];
 
 /** Memoised git runner: the lockfile reader, the OSV client and this mode read the same blobs. */
 function memoGit(repoRoot) {
@@ -199,13 +201,12 @@ const DEP_FIELD_IS_LIST = {
   dependencies: false, devDependencies: false, optionalDependencies: false, peerDependencies: false,
   bundleDependencies: true, bundledDependencies: true, workspaces: true,
 };
-const DEP_FIELDS = Object.keys(DEP_FIELD_IS_LIST);
 /** Any value other than `{}` (or `[]` for a list field), e.g. non-empty, string, `true`, number, null, declares something. */
 const isEmptyField = (k, v) => (isPlainObject(v) && Object.keys(v).length === 0)
   || (DEP_FIELD_IS_LIST[k] && Array.isArray(v) && v.length === 0);
 const declaresField = (obj, key) => Object.hasOwn(obj, key) && !isEmptyField(key, obj[key]);
-/** A plain object none of whose own DEP_FIELDS declares anything. */
-const declaresNothing = (o) => isPlainObject(o) && !DEP_FIELDS.some((k) => declaresField(o, k));
+/** A plain object none of whose own DEP_FIELD_IS_LIST keys declares anything. */
+const declaresNothing = (o) => isPlainObject(o) && !Object.keys(DEP_FIELD_IS_LIST).some((k) => declaresField(o, k));
 
 /** JSON.parse that returns null instead of throwing. */
 function parseOrNull(text) {
@@ -295,10 +296,10 @@ async function uncheckedManifests(git, sha, tree, locks) {
  * - package-lock.json parses as an object with lockfileVersion exactly 2 or 3;
  * - `packages` is an object that is empty or holds only the root entry `""`
  *   (itself an object);
- * - neither the lockfile's top level nor its root entry carries a DEP_FIELDS key
+ * - neither the lockfile's top level nor its root entry carries a DEP_FIELD_IS_LIST key
  *   other than absent or empty (see isEmptyField);
  * - the package.json beside it exists at `sha`, parses as an object and carries
- *   no DEP_FIELDS key other than absent or empty;
+ *   no DEP_FIELD_IS_LIST key other than absent or empty;
  * - both files are regular blobs at `sha` (a symlink would be read as its
  *   target text, not as the file npm reads).
  * Anything else, including a read or parse failure, stays not measurable.

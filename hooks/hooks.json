@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo '🎯 Session Orchestrator v5.30.0 — Set up once with /bootstrap · /session-orchestrator:session [housekeeping|feature|deep] · /go · /close'",
+            "command": "echo '🎯 Session Orchestrator v5.31.0 — Set up once with /bootstrap · /session-orchestrator:session [housekeeping|feature|deep] · /go · /close'",
             "async": false
           }
         ]
@@ -51,24 +51,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/enforce-scope.mjs\"",
-            "timeout": 10,
+            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/dispatch.mjs\" pre-edit",
+            "timeout": 60,
             "onFailure": "block"
-          },
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/config-protection.mjs\"",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/pre-edit-sessions-ledger-guard.mjs\"",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/pre-tool-state-md-path-guard.mjs\"",
-            "timeout": 5
           }
         ]
       },
@@ -77,44 +62,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/pre-bash-destructive-guard.mjs\"",
-            "timeout": 10,
-            "onFailure": "block"
-          },
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/pre-bash-staging-fence.mjs\"",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/pre-bash-memory-propose-audit.mjs\"",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/pre-bash-sessions-ledger-guard.mjs\"",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/pre-tool-state-md-path-guard.mjs\"",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/pre-bash-templates-first.mjs\"",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/pre-bash-issue-budget.mjs\"",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/enforce-commands.mjs\"",
-            "timeout": 10,
+            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/dispatch.mjs\" pre-shell",
+            "timeout": 60,
             "onFailure": "block"
           }
         ]
@@ -124,14 +73,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/pre-bash-destructive-guard.mjs\"",
-            "timeout": 10,
-            "onFailure": "block"
-          },
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/enforce-commands.mjs\"",
-            "timeout": 10,
+            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CLAUDE_PLUGIN_ROOT/hooks/dispatch.mjs\" pre-powershell",
+            "timeout": 60,
             "onFailure": "block"
           }
         ]
@@ -164,52 +107,12 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Edit|Write",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" \"$CLAUDE_PLUGIN_ROOT/hooks/post-edit-validate.mjs\"",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "Edit|Write|MultiEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" \"$CLAUDE_PLUGIN_ROOT/hooks/post-tooluse-frontend-slop.mjs\"",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" \"$CLAUDE_PLUGIN_ROOT/hooks/post-edit-import-probe.mjs\"",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|Monitor",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" \"$CLAUDE_PLUGIN_ROOT/hooks/post-bash-write-verify.mjs\"",
-            "timeout": 5
-          }
-        ]
-      },
-      {
         "matcher": "*",
         "hooks": [
           {
             "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" \"$CLAUDE_PLUGIN_ROOT/hooks/loop-guard.mjs\"",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" \"$CLAUDE_PLUGIN_ROOT/hooks/post-tool-context-threshold.mjs\"",
-            "timeout": 5
+            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" \"$CLAUDE_PLUGIN_ROOT/hooks/dispatch.mjs\" post-tool",
+            "timeout": 60
           }
         ]
       }
@@ -281,18 +184,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" \"$CLAUDE_PLUGIN_ROOT/hooks/post-tool-batch-wave-signal.mjs\"",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" \"$CLAUDE_PLUGIN_ROOT/hooks/operator-steer.mjs\"",
-            "timeout": 5
+            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" \"$CLAUDE_PLUGIN_ROOT/hooks/dispatch.mjs\" post-batch",
+            "timeout": 60
           }
         ]
       }

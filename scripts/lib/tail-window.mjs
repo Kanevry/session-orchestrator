@@ -25,7 +25,7 @@ import fs from 'node:fs';
  * changes nothing. Both are POSIX-only; Node leaves them undefined on Windows,
  * where the read degrades to a plain open.
  */
-const NO_FOLLOW_READ_FLAGS = fs.constants.O_RDONLY
+const noFollowReadFlags = () => fs.constants.O_RDONLY
   | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
 
 /**
@@ -41,7 +41,7 @@ const NO_FOLLOW_READ_FLAGS = fs.constants.O_RDONLY
  * caller's decision.
  *
  * `opts.noFollow` is for a file a hostile local writer may have replaced: it
- * opens with {@link NO_FOLLOW_READ_FLAGS} and then refuses anything the
+ * opens with {@link noFollowReadFlags} and then refuses anything the
  * descriptor's `fstat` does not call a regular file (FIFO, directory, device),
  * so a symlink throws ELOOP and every other non-regular file throws
  * `ERR_NOT_REGULAR_FILE` — never a blocked open, never a read of a link
@@ -54,7 +54,7 @@ const NO_FOLLOW_READ_FLAGS = fs.constants.O_RDONLY
  * `size` is the file size at open time.
  */
 export function readTailWindow(file, maxBytes, { noFollow = false } = {}) {
-  const fd = fs.openSync(file, noFollow ? NO_FOLLOW_READ_FLAGS : 'r');
+  const fd = fs.openSync(file, noFollow ? noFollowReadFlags() : 'r');
   try {
     const stats = fs.fstatSync(fd);
     if (noFollow && !stats.isFile()) {

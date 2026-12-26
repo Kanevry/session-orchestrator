@@ -22,7 +22,7 @@ import { smokeHooks } from './claude-full-smoke.mjs';
 // under 256 KiB (#2299). With --repo the output includes and counts
 // .claude-plugin/marketplace.json (#2410). After removing redundant skill
 // entries, merging shared references and avoiding calls at module load
-// (#2453), --repo ships 496 files (505 before, both measured 2026-12-12). The
+// (#2453, #2585), --repo ships 485 files (measured 2026-12-24). The
 // 7-file margin between 505 and 512 covers what a publication repo adds beside
 // the output (.gitignore, workflow files).
 // Revisit when the portal changes either limit or a build exceeds 505: then

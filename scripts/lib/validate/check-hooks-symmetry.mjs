@@ -11,6 +11,7 @@
 
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { expandManifest } from '../../../hooks/dispatch.mjs';
 import { CLINE_GUARDS } from '../cline-hook-bridge.mjs';
 import { OPENCODE_GUARDS } from '../opencode-hook-bridge.mjs';
 import { COPILOT_GUARDS } from '../copilot-hook-bridge.mjs';
@@ -335,7 +336,8 @@ function loadJson(filePath, required = true) {
 
 const packageJson = loadJson(join(PLUGIN_ROOT, 'package.json'), false);
 const piPackageRequired = Boolean(packageJson?.pi);
-const claudeJson = loadJson(join(HOOKS_DIR, 'hooks.json'));
+// Only Claude Code starts hooks/dispatch.mjs; compare the checks it runs.
+const claudeJson = expandManifest(loadJson(join(HOOKS_DIR, 'hooks.json')));
 const codexJson  = loadJson(join(HOOKS_DIR, 'hooks-codex.json'));
 const cursorJson = loadJson(join(HOOKS_DIR, 'hooks-cursor.json'), false);
 const piJson = loadJson(join(HOOKS_DIR, 'hooks-pi.json'), piPackageRequired);

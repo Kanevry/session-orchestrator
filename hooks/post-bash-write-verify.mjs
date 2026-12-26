@@ -1526,10 +1526,13 @@ function invokedAsScript() {
   }
 }
 const isMain = invokedAsScript();
-if (isMain) {
+if (isMain) runHook();
+
+/** The entry body; `hooks/dispatch.mjs` calls it without the guard above. */
+export async function runHook() {
   // #1393: the profile gate sits INSIDE the entry guard — at module top level
   // its `process.exit(0)` exited every process that merely imported this hook.
   if (!shouldRunHook('post-bash-write-verify')) process.exit(0);
   // Advisory hook: never block, never surface an error to the tool call.
-  main().catch(() => {}).finally(() => process.exit(0));
+  return main().catch(() => {}).finally(() => process.exit(0));
 }

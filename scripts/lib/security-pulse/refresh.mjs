@@ -31,8 +31,6 @@ export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 export const KEV_URL = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json';
 
-const execFileAsync = promisify(execFile);
-
 const CVE_RE = /^CVE-\d{4}-\d{4,}$/;
 const SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
@@ -330,7 +328,7 @@ export async function refreshSecurityPulse({
     const pvrDue = force || cachePartStatus(pvrPart(prevPvr), nowMs).due;
     if (pvrDue) {
       const gh = runGh ?? (async (args) => {
-        const { stdout } = await execFileAsync(hookProgram('gh', repoRoot, env), args, {
+        const { stdout } = await promisify(execFile)(hookProgram('gh', repoRoot, env), args, {
           encoding: 'utf8', timeout: PVR_TIMEOUT_MS, maxBuffer: PVR_MAX_BYTES,
           cwd: repoRoot, env,
         });

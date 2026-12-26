@@ -26,7 +26,7 @@ export const NOT_A_REGULAR_FILE = 'not a regular file (a symlink is never writte
  * Windows, where a linked ledger is still followed; revisit if the reaper or the
  * gate ledger ever runs there.
  */
-const APPEND_FLAGS = fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT
+const appendFlags = () => fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT
   | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
 
 /** @returns {Error & {code: string}} */
@@ -38,7 +38,7 @@ function notARegularFile() {
  * Append `data` to `target`, creating it if absent — but never THROUGH a link
  * and never blocked by a FIFO.
  *
- * The check is the open itself ({@link APPEND_FLAGS}) plus an `fstat` of the
+ * The check is the open itself ({@link appendFlags}) plus an `fstat` of the
  * descriptor that was opened — never a separate lstat. That `fstat` refuses
  * what the open let through: a FIFO that HAD a reader, a directory, a device,
  * and a HARD-linked file (`nlink !== 1`): `ln <victim> <ledger>` passes every
@@ -58,7 +58,7 @@ function notARegularFile() {
 export function appendNoFollow(target, data) {
   let fd;
   try {
-    fd = openSync(target, APPEND_FLAGS);
+    fd = openSync(target, appendFlags());
   } catch (err) {
     throw err?.code === 'ELOOP' ? notARegularFile() : err;
   }

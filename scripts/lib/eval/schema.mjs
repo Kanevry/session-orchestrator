@@ -189,7 +189,7 @@ export const SUBMISSION_FIELDS = Object.freeze({
   /** harness sub-fields — hostname_hash is hashed; NO unhashed hostname exists here. */
   harness: Object.freeze(['plugin_version', 'platform', 'host_class', 'hostname_hash']),
   /** kpis — all numeric, safe. */
-  kpis: Object.freeze([...KPI_FIELDS]),
+  kpis: KPI_FIELDS,
   /** dimension sub-fields — NOTE: `evidence` is intentionally absent. */
   dimensions: Object.freeze(['id', 'method', 'status', 'score', 'advisory', 'calibration_status']),
 });

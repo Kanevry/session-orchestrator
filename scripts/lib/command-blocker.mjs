@@ -922,9 +922,11 @@ function foldedCommandSegment(segment) {
  *
  * @param {string} command
  * @param {number} heredocNesting
+ * @param {(span: object) => void} [onSubstitution] - told of every closed
+ *   `$( … )` / backtick pair (literalSubstitutionReadings)
  * @returns {Array<object>}
  */
-function lexTokens(command, heredocNesting) {
+function lexTokens(command, heredocNesting, onSubstitution) {
   const tokens = [];
   if (command.length === 0) return tokens;
   // #1956 fix cycle 1: where an unquoted `$IFS` split a word. bash expands
@@ -1101,6 +1103,7 @@ function lexTokens(command, heredocNesting) {
       }
     }
     const frame = stack.pop();
+    const body = sink;
     // Loops, never `push(...arr)`: a spread passes every element as a call
     // argument, and a body of ~125k tokens throws RangeError — which the
     // destructive guard's top-level catch turns into ALLOW (fail-open).
@@ -1110,6 +1113,7 @@ function lexTokens(command, heredocNesting) {
     const innerSpans = heredocSpans;
     ({ text, parts, subs, bodySpans, started, sawQuote, quoteOpened, dataWord, braceLead, state, sink, arithDepth, caseStates, heredocData, heredocSpans } = frame);
     const raw = command.slice(frame.start, end);
+    if (!atEnd) onSubstitution?.({ kind: frame.kind, start: frame.start, end, raw, body, before: sink, word: text, quoted: state === 'double' });
     const at = text.length;
     addText(raw, state === 'double' ? 'double' : 'none'); started = true;
     subs.push({ start: at, end: text.length });
@@ -5313,12 +5317,14 @@ function fedOutput(left, fed, data) {
  * Pass-through filters are returned as `passThrough` for the caller to follow.
  *
  * @param {Array<object>} left
- * @returns {{ data: Set<string>, streams: [string, string], passThrough: boolean }}
+ * @returns {{ data: Set<string>, streams: [string, string], passThrough: boolean, exact: boolean }}
+ *   `exact`: false when a printf was not rendered exactly (renderPrintf)
  */
 function statementLiteralOutput(left) {
   const data = new Set();
   let streams = null;
   let passThrough = false;
+  let exact = true;
   const fed = hereStringWords(left);
   for (const w of fed) data.add(w);
   for (const { verb, index } of readingsOf(resolveSegmentVerb(left))) {
@@ -5365,7 +5371,6 @@ function statementLiteralOutput(left) {
     if (words[0] === '--') words.shift();
     if (words[0] === '-v' || words.length === 0) continue; // `printf -v VAR` prints nothing
     const [format, ...args] = words;
-    let exact = true;
     const rendered = [];
     for (const mode of ['format-bash', 'format-zsh']) {
       const r = renderPrintf(format, args, mode);
@@ -5376,7 +5381,7 @@ function statementLiteralOutput(left) {
     streams ??= [rendered[0], rendered[1]];
     if (!exact) data.add(decodeDataEscapes([format, ...args].join(' '), 'format-bash').text).add(args.join('\n'));
   }
-  return { data, streams: streams ?? ['', ''], passThrough };
+  return { data, streams: streams ?? ['', ''], passThrough, exact };
 }
 
 /**
@@ -8985,6 +8990,174 @@ export function neutralizeQuotedJq(command) {
     out = out.replace(word, () => plain);
   }
   return out;
+}
+
+/** Quick test: the line holds a substitution that starts with echo or printf (#2465). */
+const PRINT_SUBSTITUTION_RE = /(?:\$\(|`)[ \t]*(?:echo|printf)[ \t]/;
+
+/**
+ * A substitution body that is one echo or printf call with literal words
+ * (#2465): no operator, redirect, expansion, comment, glob or tilde outside
+ * quotes, no live `$` or backtick inside double quotes. No two alternatives
+ * match the same text, so the match is linear.
+ */
+const LITERAL_PRINT_RE = /^[ \t]*(?:echo|printf)[ \t](?:'[^']*'|"(?:[^"\\$`]|\\[^])*"|\\[^\n]|[^'"\\$`|&;<>()#*?[\]~\n])*$/;
+
+/** A printed word that means the same when the shell parses it (a bare number could become a redirect's fd). */
+const PLAIN_WORD_RE = /^(?!\d+$)[\w./:=@%+,*?[\]-]+$/;
+
+/** More readable substitutions than this on one line: none is read (#2465). */
+const LITERAL_SUBSTITUTIONS_MAX = 64;
+
+/**
+ * Words of the statements in front of the readable substitutions, summed over
+ * one line: past it none is read (#2465). Each substitution walks its statement
+ * again, and this runs before the hook looks at its deadline, so a long line
+ * must not cost the time in which another rule would have denied it.
+ */
+const LITERAL_READING_WORDS_MAX = 50_000;
+
+/** Words behind a runner that statementRunsRm looks at for the command it starts. */
+const RUNNER_WORDS_MAX = 64;
+
+/**
+ * What a substitution prints, as bash and as zsh print it, or null when it is
+ * not literally readable (LITERAL_PRINT_RE, an unread brace word, a printf
+ * conversion that is not rendered exactly). Trailing newlines are dropped, as
+ * the shell does.
+ *
+ * @param {{ kind: string, raw: string, body: Array<object> }} span - from lexTokens
+ * @returns {string[]|null}
+ */
+function literalSubstitutionOutput({ kind, raw, body }) {
+  if (kind === 'subst' && !raw.startsWith('$(')) return null; // `<( … )` names a file
+  const text = kind === 'subst' ? raw.slice(2, -1) : raw.slice(1, -1);
+  // Backticks take one level of `\` off before the body is read.
+  if (!LITERAL_PRINT_RE.test(text) || (kind === 'backtick' && /\\[\\$`"]/.test(text))) return null;
+  const words = expandBraces(body);
+  if (words.some((t) => t.braceUnreadable === true)) return null;
+  const { streams, exact } = statementLiteralOutput(words);
+  return exact ? streams.map((s) => s.replace(/\n+$/, '')) : null;
+}
+
+/**
+ * Whether the statement so far runs rm, itself (behind `sudo`, `timeout`, …)
+ * or through a runner: `find -exec`, `xargs`, `parallel` and `flock`. For the
+ * last three every word of the option prefix that may be the command is tried
+ * (`xargs -n 1 -P 4 rm`); flock's first operand is its lock file.
+ *
+ * @param {Array<object>} tokens - the tokens of one statement
+ * @returns {boolean}
+ */
+function statementRunsRm(tokens) {
+  const segment = splitSegments(tokens).at(-1);
+  if (segment === undefined) return false;
+  const runsRm = (words, resolved = resolveSegmentVerb(words)) => readingsOf(resolved)
+    .some((r) => r.verb === 'rm' && !words[r.index]?.quoted);
+  const resolved = resolveSegmentVerb(segment);
+  if (runsRm(segment, resolved)) return true;
+  if (runnerCommandLines(segment, resolved, 0).lines.some((line) => runsRm(line))) return true;
+  return readingsOf(resolved).some(({ verb, index }) => {
+    if (!['xargs', 'parallel', 'flock'].includes(verb)) return false;
+    const words = argvWordsWithoutRedirects(segment, index + 1).slice(0, RUNNER_WORDS_MAX);
+    // A word directly behind an option may be its value; flock's lock file too.
+    let maybeValue = false;
+    let lockFile = verb === 'flock';
+    for (let i = 0; i < words.length; i++) {
+      if (words[i].text.startsWith('-')) { maybeValue = true; continue; }
+      if (runsRm(words.slice(i))) return true;
+      if (!maybeValue && !lockFile) return false;
+      if (!maybeValue) lockFile = false;
+      maybeValue = false;
+    }
+    return false;
+  });
+}
+
+/**
+ * The line with every literally readable `$(echo …)` / `$(printf …)` (or the
+ * backtick form) of an rm call replaced by what it prints (#2465): `rm $(echo
+ * {-rf,/x})` reads `rm -rf /x`, `$(echo rm) -rf /x` too. For the rm rules of
+ * the destructive guard, as readings BESIDE the line itself, so no deny is
+ * lost. Only a statement that runs rm is changed: in `echo $(echo 'rm -rf x')`
+ * the output is data. One line per way the shells print it (bash, zsh).
+ *
+ * NAMED CEILING (BV-004): any other substitution stays unread, as before —
+ * `$(ls *.tmp)`, `$(cat list)`, a pipe, a variable, a redirect, a nested or a
+ * second command. Denying those as unmeasurable would hit everyday lines, and
+ * the guard is an accident guard, not containment (SECURITY.md). Also unread:
+ * a command word whose name goes on behind the substitution (`$(echo r)m`), a
+ * substitution inside a payload for a second shell (`bash -c 'rm $(echo …)'`),
+ * a value kept in a variable, a runner outside statementRunsRm (`ionice`,
+ * `watch`, `ssh`) or one with more than RUNNER_WORDS_MAX words before rm, a line
+ * past LITERAL_SUBSTITUTIONS_MAX, LITERAL_READING_WORDS_MAX or MAX_COMMAND_CHARS
+ * of output, and commands other than rm (`git $(echo reset) --hard`). The wave
+ * guard (`enforce-commands`) does not use this reading; the destructive guard
+ * judges the same call.
+ * REVISIT TRIGGER: a replayed or reported rm call that lost files through one
+ * of these forms.
+ *
+ * @param {string} command
+ * @returns {string[]} at most two lines; empty when nothing was read
+ */
+export function literalSubstitutionReadings(command) {
+  if (!PRINT_SUBSTITUTION_RE.test(command)) return [];
+  const source = normalizeShellWhitespaceExpansions(command);
+  const readings = new Set();
+  let shellsDiffer = false;
+  let wordsRead = 0;
+  for (const shell of [0, 1]) {
+    // Each lexer run costs time on a long line: no second one without need.
+    if (shell === 1 && !shellsDiffer) break;
+    let line = source;
+    // Twice: `$(echo rm) $(echo -rf) /x` runs rm only once the first is read.
+    for (let pass = 0; pass < 2; pass++) {
+      const parts = [];
+      let from = 0;
+      let count = 0;
+      let printedChars = 0;
+      const tooMuch = () => count > LITERAL_SUBSTITUTIONS_MAX || printedChars > MAX_COMMAND_CHARS
+        || wordsRead > LITERAL_READING_WORDS_MAX;
+      // First tokens of the statements known to run rm: read once each.
+      const rmStatements = new Set();
+      lexTokens(line, -1, (span) => {
+        if (tooMuch()) return;
+        const output = literalSubstitutionOutput(span);
+        if (output === null) return;
+        count++;
+        printedChars += output[0].length;
+        if (tooMuch()) return;
+        if (output[0] !== output[1]) shellsDiffer = true;
+        const printed = output[shell];
+        // `x=$(echo a b)` is one value, never split into words.
+        if (/^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(span.word)) return;
+        const start = span.before.findLastIndex((t) => !t.quoted && (t.operator !== undefined || CHAIN_OPERATOR_TEXTS.has(t.text))) + 1;
+        const head = span.before[start];
+        if (!rmStatements.has(head)) {
+          wordsRead += span.before.length - start;
+          if (tooMuch()) return;
+          const before = span.before.slice(start);
+          // Nor are the elements of an array (`a=(x $(echo b c))`) a command.
+          if (before.some((t) => !t.quoted && /^[A-Za-z_]\w*\+?=\(/.test(t.text))) return;
+          const words = (span.word + printed).split(span.quoted ? /$^/ : /\s+/).filter((w) => w !== '');
+          if (!statementRunsRm([...before, ...words.map((text) => ({ text, quoted: span.quoted || !PLAIN_WORD_RE.test(text) }))])) return;
+          if (head !== undefined) rmStatements.add(head);
+        }
+        parts.push(line.slice(from, span.start), span.quoted
+          ? printed.replace(/[\\"$`]/g, '\\$&')
+          // Printed text is split into words and globbed, never parsed again.
+          : printed.replace(/\s+/g, ' ').replace(/\S+/g, (w) => (PLAIN_WORD_RE.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`)));
+        from = span.end;
+      });
+      if (tooMuch()) return [];
+      if (parts.length === 0) break;
+      line = parts.join('') + line.slice(from);
+      if (line.length > MAX_COMMAND_CHARS) return [];
+      if (parts.length === 2 * count) break; // every readable one is replaced
+    }
+    if (line !== source) readings.add(line);
+  }
+  return [...readings];
 }
 
 /**

@@ -12,6 +12,7 @@ import { join } from 'node:path';
 
 import { safeRead, safeJson, pass, fail } from './helpers.mjs';
 import { execFileSync } from '../../native-command.mjs';
+import { expandManifest } from '../../../../hooks/dispatch.mjs';
 
 export function runCategory3(root) {
   const checks = [];
@@ -58,7 +59,8 @@ export function runCategory3(root) {
     if (json && json.hooks) {
       // Walk all command strings looking for $CLAUDE_PLUGIN_ROOT/hooks/*.mjs
       const commandRe = /\$(?:CLAUDE_PLUGIN_ROOT|CODEX_PLUGIN_ROOT|CURSOR_RULES_DIR)\/hooks\/([^"'\s]+\.mjs)/g;
-      const jsonText = JSON.stringify(json);
+      // The checks hooks/dispatch.mjs runs count as referenced files too.
+      const jsonText = JSON.stringify([json, expandManifest(json)]);
       let m;
       while ((m = commandRe.exec(jsonText)) !== null) {
         const rel = `hooks/${m[1]}`;

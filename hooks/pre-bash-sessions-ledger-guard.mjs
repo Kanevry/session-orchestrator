@@ -2278,13 +2278,16 @@ try {
 
 // Entry guard (#1393): run only as the node script the harness execs — a bare
 // `import()` must run no handler and must not exit the importing process.
-if (isMainModule(import.meta.url)) {
+if (isMainModule(import.meta.url)) runHook();
+
+/** The entry body; `hooks/dispatch.mjs` calls it without the guard above. */
+export async function runHook() {
   // #211: exit 0 immediately (silent allow) when this hook is disabled via profile/env
   if (!shouldRunHook('pre-bash-sessions-ledger-guard')) process.exit(0);
 
   // Top-level error handler — fail-OPEN (see the module docblock). Never let a
   // non-zero exit leak: on this protocol exit 0 + empty stdout is "no decision".
-  main().catch((e) => {
+  return main().catch((e) => {
     process.stderr.write(
       `⚠ pre-bash-sessions-ledger-guard: internal error — ${e?.message || e}\n`,
     );

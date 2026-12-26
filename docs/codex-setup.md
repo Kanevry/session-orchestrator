@@ -267,7 +267,7 @@ An empty `SubagentStart` array means the event belongs to the validated Codex su
 
 ### Which guard runs on which harness
 
-Derived from the four manifests, one row per PreToolUse-class handler, with the matcher it is registered under (Cursor: events `beforeShellExecution` and `preToolUse`; Pi: event `tool_call`). `no` = the manifest does not register it. Re-derive it by listing, per handler file name, the `matcher` of every group in the `PreToolUse` / `beforeShellExecution` / `preToolUse` / `tool_call` events of `hooks/hooks.json`, `hooks/hooks-codex.json`, `hooks/hooks-cursor.json` and `hooks/hooks-pi.json`. Not every row is a guard (`pre-task-scope-disjoint`, `pre-agent-cap`, `pre-auq-clarity` are Claude Code dispatch and prompt hooks).
+Derived from the four manifests, one row per PreToolUse-class handler, with the matcher it is registered under (Cursor: events `beforeShellExecution` and `preToolUse`; Pi: event `tool_call`). `no` = the manifest does not register it. Re-derive it by listing, per handler file name, the `matcher` of every group in the `PreToolUse` / `beforeShellExecution` / `preToolUse` / `tool_call` events of `hooks/hooks.json`, `hooks/hooks-codex.json`, `hooks/hooks-cursor.json` and `hooks/hooks-pi.json`. On Claude Code, `hooks/dispatch.mjs` runs most of them in one process: `expandManifest()` in that file turns `hooks/hooks.json` back into one entry per handler. Not every row is a guard (`pre-task-scope-disjoint`, `pre-agent-cap`, `pre-auq-clarity` are Claude Code dispatch and prompt hooks).
 
 | Guard | Claude Code | Codex | Cursor | Pi |
 |---|---|---|---|---|

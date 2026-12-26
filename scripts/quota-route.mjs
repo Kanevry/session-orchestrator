@@ -31,7 +31,8 @@ Decides, per role, where a wave dispatch goes given the measured quota
 (quota file from env SO_QUOTA_FILE, else owner.yaml paths.quota-file) and the
 repo's agent-mapping. An explicitly mapped role is never moved; the agy model is
 the first agy:<model> the mapping names, else owner.yaml quota-routing.agy-model;
-without either, or with an invalid Session Config, nothing goes foreign.
+without either, with an invalid Session Config, or without
+foreign-dispatch.allow: [agy] in this account's own owner.yaml, nothing goes foreign.
 
 Targets:
   unchanged  route exactly as today (also: no quota file, or it is unusable)

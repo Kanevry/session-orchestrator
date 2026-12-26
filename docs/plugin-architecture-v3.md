@@ -78,6 +78,8 @@ Always wrap `main()` in a top-level `.catch` that calls `emitDeny` — an unhand
 
 ### Registering the hook
 
+Checks for `Bash`, `Monitor`, `PowerShell`, `Edit`, `Write`, `MultiEdit`, every `PostToolUse` and `PostToolBatch` run together in one process on Claude Code. Export `runHook()` from the hook file and add it to `ROUTES` in `hooks/dispatch.mjs` instead of `hooks/hooks.json`. The other harness manifests still list each hook file.
+
 Edit `hooks/hooks.json`. Each entry maps an event matcher to the Node command, routed through the `run-node.sh` resolver shim (GH#53 — the harness hook shell does not source `~/.zshrc`, so a bare `node` may be unresolvable even when it works in your terminal):
 
 ```json

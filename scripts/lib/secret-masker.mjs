@@ -172,7 +172,7 @@ const NEVER_MASK_KEYS = new Set([
  *    same rule as every other suffix: each suffix has its bare form.
  *  - a key ending `_URL` / `_URI` qualifies ONLY when its VALUE carries a
  *    password in the userinfo, a query parameter or a semicolon property
- *    (`CREDENTIAL_URL_RE` and `QUERY_PASSWORD_URL_RE` below). This is the one
+ *    (`credentialUrlRe` and `queryPasswordUrlRe` below). This is the one
  *    value-dependent branch of filter 2: the key name alone cannot tell
  *    `DATABASE_URL=postgres://u:p@h/db` from `API_BASE_URL=https://h/v1`, and
  *    masking the second shreds every log line that names the endpoint.
@@ -189,7 +189,7 @@ const NEVER_MASK_KEYS = new Set([
 const SECRET_KEY_RE =
   /^(?:[A-Z][A-Z0-9_]*(?:_TOKEN|_KEY|_SECRET|_PASSWORD|_DSN|_CREDENTIAL[A-Z_]*)|TOKEN|KEY|SECRET|PASSWORD|DSN)$/;
 
-/** Key names whose value may be a URL; they qualify only via `CREDENTIAL_URL_RE` / `QUERY_PASSWORD_URL_RE`. */
+/** Key names whose value may be a URL; they qualify only via `credentialUrlRe` / `queryPasswordUrlRe`. */
 const URL_KEY_RE = /^[A-Z][A-Z0-9_]*_UR[LI]$/;
 
 /**
@@ -198,7 +198,7 @@ const URL_KEY_RE = /^[A-Z][A-Z0-9_]*_UR[LI]$/;
  * Kept to the one known wrapper rather than any `word:` chain: the strict form
  * is linear by construction and admits no `a:b:c://` shape nobody emits.
  */
-const URL_SCHEME_SRC = String.raw`^(?:jdbc:)?[A-Za-z][A-Za-z0-9+.-]*:\/\/`;
+const URL_SCHEME_SRC = '^(?:jdbc:)?[A-Za-z][A-Za-z0-9+.-]*:\\/\\/';
 
 /**
  * A URL whose userinfo carries a NON-EMPTY password: `scheme://user:password@`.
@@ -214,7 +214,7 @@ const URL_SCHEME_SRC = String.raw`^(?:jdbc:)?[A-Za-z][A-Za-z0-9+.-]*:\/\/`;
  * `host:port/path@x` URL read as userinfo, the over-masking this filter exists
  * to prevent. Revisit trigger: a SEC-008 incident in either form.
  */
-const CREDENTIAL_URL_RE = new RegExp(String.raw`${URL_SCHEME_SRC}[^\s/@:]*:[^\s/@]+@`);
+const credentialUrlRe = () => new RegExp(String.raw`${URL_SCHEME_SRC}[^\s/@:]*:[^\s/@]+@`);
 
 /**
  * A password in a query parameter or a semicolon-delimited property, as in
@@ -222,7 +222,7 @@ const CREDENTIAL_URL_RE = new RegExp(String.raw`${URL_SCHEME_SRC}[^\s/@:]*:[^\s/
  * a constant-length password key at subsequent delimiters. Fragments are ignored.
  */
 const PASSWORD_PARAM_SRC = '(?:password|passwd|pwd|pass)';
-const QUERY_PASSWORD_URL_RE = new RegExp(
+const queryPasswordUrlRe = () => new RegExp(
   `${URL_SCHEME_SRC}(?:` +
     String.raw`[^\s?#]*\?(?:[^\s#]*&)?${PASSWORD_PARAM_SRC}=[^\s&#]|` +
     String.raw`[^\s#;]*;(?:[^\s#]*;)?${PASSWORD_PARAM_SRC}=[^\s&#;])`,
@@ -264,7 +264,7 @@ function qualifiesAsNeedle(key, value) {
   const named =
     SECRET_KEY_RE.test(upper) ||
     (URL_KEY_RE.test(upper) &&
-      (CREDENTIAL_URL_RE.test(value) || QUERY_PASSWORD_URL_RE.test(value)));
+      (credentialUrlRe().test(value) || queryPasswordUrlRe().test(value)));
   if (!named) return false; // 2 — key-name heuristic (URL keys: value must carry a password)
   if (value.length < MIN_MASKABLE_LENGTH) return false; // 3 — degenerate-value guard
   return true;

@@ -437,9 +437,9 @@ What it proves, in the four assertions of
    `stdout=""`; with it → `exit=0`, 634 bytes, `permissionDecision: deny`).
 3. The installed guard still allows a benign command with empty stdout — so a
    packed guard that denies everything is caught too.
-4. Every `$CLAUDE_PLUGIN_ROOT/…` path the installed `hooks/hooks.json` wires (28
-   at the time of writing, incl. `hooks/run-node.sh`) exists inside the installed
-   tree.
+4. Every `$CLAUDE_PLUGIN_ROOT/…` path the installed `hooks/hooks.json` wires
+   (incl. `hooks/run-node.sh`), and every hook file `hooks/dispatch.mjs` runs
+   for it, exists inside the installed tree.
 
 `tests/scripts/pack-policy-floor.test.mjs` does **not** subsume this: it reads
 the pack**list** (`npm pack --dry-run --json`), which is a manifest claim about

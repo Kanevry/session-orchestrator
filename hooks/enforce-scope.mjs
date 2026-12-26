@@ -1151,7 +1151,10 @@ function matchedAbsoluteGrant(resolvedPath, allowedPaths) {
 // that second reason: at module top level its `process.exit(0)` exited every
 // process that merely imported this hook. bootstrap() is inside too — loading
 // the guard sources is work a disabled hook and a bare importer must not do.
-if (isMainModule(import.meta.url)) {
+if (isMainModule(import.meta.url)) runHook();
+
+/** The entry body; `hooks/dispatch.mjs` calls it without the guard above. */
+export async function runHook() {
   // #211: exit 0 immediately (silent allow) when this hook is disabled via profile/env
   if (!shouldRunHook('enforce-scope')) process.exit(0);
 
@@ -1175,7 +1178,7 @@ if (isMainModule(import.meta.url)) {
   }
 
   // SECURITY-REQ-01 (fail-closed): any unhandled rejection → structured deny, never bare exit 1
-  main().catch((e) => {
+  return main().catch((e) => {
     emitDeny(
       'Internal hook error — request blocked for safety',
       `${e?.message ?? String(e)}`,

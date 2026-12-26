@@ -69,6 +69,13 @@ hardware-sharing:
 #   responses-repos:
 #     - ~/work/my-repo
 
+# Optional. Consent to wave tasks on `agy:` (Gemini), for every repo on this host.
+# Such a run can read almost every file your account can read; what it reads goes to
+# Google. Absent = every `agy:` wave task is refused; the agy-model above does not
+# agree to it. Read only from ~/.config/session-orchestrator/owner.yaml.
+# foreign-dispatch:
+#   allow: [agy]
+
 # Optional. Notification switches for THIS user/host (#1936).
 # stop: false = no desktop notification ("Session stopped — your turn",
 # OSC 9 + OSC 777) when a session stops. Useful when you run many sessions

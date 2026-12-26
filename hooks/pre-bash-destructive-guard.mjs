@@ -242,6 +242,7 @@ async function bootstrap() {
           'gitEnvAliasUnfollowed',
           'oversizedCommand',
           'neutralizeQuotedJq',
+          'literalSubstitutionReadings',
           'takesNextWord',
         ],
       },
@@ -3846,6 +3847,9 @@ async function main() {
     emitSoftened(id, meta);
   };
   const evaluateRules = async (command, { unexpanded = false } = {}) => {
+    // #2465: the line with the literal output of `$(echo …)` / `$(printf …)` in
+    // its rm calls — one more reading for the rules that judge rm, never instead.
+    const printedReadings = blocker.literalSubstitutionReadings(command);
     for (const rule of rules) {
       // #1956 fix cycle 1: the rules share the hook deadline too; a rule loop
       // past it would be killed by the harness, which lets the command through.
@@ -3972,7 +3976,8 @@ async function main() {
             `ℹ pre-bash-destructive-guard: ${unresolvedOperands.length} delete target(s) carry a variable/substitution — not matched (rule: ${id})\n`
           );
         }
-        const hit = blocker.firstDeniedDeleteTarget(rule, collected, { repoRoot: projectDir });
+        const hit = [collected, ...printedReadings.map((text) => blocker.extractDeleteTargets(text))]
+          .map((entries) => blocker.firstDeniedDeleteTarget(rule, entries, { repoRoot: projectDir })).find(Boolean);
         if (!hit) {
           if (budgetDeny) await blockCommand(PAYLOAD_BUDGET_LABEL, id, PAYLOAD_BUDGET_REASON, lineCommand, sessionId, { caseId: `${id}/budget-exhausted` });
           continue;
@@ -4104,10 +4109,11 @@ async function main() {
       // The rm-rf-destructive rule also fires for recursive+force rm flag variants
       // the literal "rm -rf" pattern misses (`rm -r -f`, `rm -fr`) — #641 gap closure.
       // #1944 point 1: each literal-variable reading is matched too (union).
-      const matched = [command, ...literalVariableReadings(command)].some((text) => (id === 'rm-rf-destructive'
-        ? (blocker.commandMatchesBlocked(text, pattern, RULE_MATCH) || commandHasRecursiveForceRm(text))
-        : blocker.commandMatchesBlocked(text, pattern, RULE_MATCH)));
-      if (!matched) continue;
+      const matches = (text) => blocker.commandMatchesBlocked(text, pattern, RULE_MATCH)
+        || (id === 'rm-rf-destructive' && commandHasRecursiveForceRm(text));
+      const matched = [command, ...literalVariableReadings(command)].some(matches);
+      const matchedPrinted = id === 'rm-rf-destructive' ? printedReadings.filter(matches) : [];
+      if (!matched && matchedPrinted.length === 0) continue;
 
       if (severity === 'warn') {
         // #1974 R1: on the unexpanded re-read only a block names the deny.
@@ -4153,7 +4159,10 @@ async function main() {
         if (id === 'rm-rf-destructive') {
           const ruleAllowlist = Array.isArray(rule['path-allowlist']) ? rule['path-allowlist'] : [];
           const cwd = typeof input.cwd === 'string' && input.cwd.length > 0 ? input.cwd : process.cwd();
-          const { targets, writeTargets } = parseRmTargets(command, cwd, pattern);
+          // #2465: every reading that matched must clear the allowlist by its own targets.
+          const parsed = [...(matched ? [command] : []), ...matchedPrinted].map((text) => parseRmTargets(text, cwd, pattern));
+          const targets = parsed.flatMap((p) => p.targets);
+          const writeTargets = parsed.flatMap((p) => p.writeTargets);
           // Allowed only if allowed in every directory the shell may be in; an
           // unread target never is (#1956 fix cycle 1).
           const allowed = (t) => !t.unread && t.dirs.every((dir) => isRmPathAllowed(t.text, { projectDir, dir, trustTmpdir: t.trustTmpdir }, ruleAllowlist));
@@ -4170,7 +4179,7 @@ async function main() {
           // covered command-independently by rule 14 (redirect-truncate-protected)
           // — two complementary layers from the two 2026-08-03 guard sessions.
           const allAllowed =
-            targets.length > 0 &&
+            parsed.every((p) => p.targets.length > 0) &&
             targets.every(allowed) &&
             writeTargets.every((t) => isNullSink(t.text) || allowed(t));
           if (allAllowed) {
@@ -4288,13 +4297,16 @@ try {
 // `import()` must run no handler and must not exit the importing process.
 // Placed strictly AFTER all decision logic: it gates whether main() is invoked,
 // never what main() decides, so no deny path can be short-circuited by it.
-if (isMainModule(import.meta.url)) {
+if (isMainModule(import.meta.url)) runHook();
+
+/** The entry body; `hooks/dispatch.mjs` calls it without the guard above. */
+export async function runHook() {
   // #211: exit 0 immediately (silent allow) when this hook is disabled via profile/env
   if (!shouldRunHook('pre-bash-destructive-guard')) process.exit(0);
 
   // Top-level error handler — never let exit 1 leak, never fail open (#1671).
   // emitDeny is bound here: bootstrap() succeeded, and it never throws.
-  main().catch((e) => {
+  return main().catch((e) => {
     // A spent read budget denies the line (fail-closed, review round 3).
     if (e instanceof HookReadBudgetError) {
       return emitDeny(

@@ -44,7 +44,8 @@
  * foreign implementation was test-green and semantically wrong. This module
  * returns the diff so a Claude reviewer can read it; it never merges anything.
  *
- * Trust boundary (#2549): agy runs under a macOS write profile. Reads remain open.
+ * Trust boundary (#2549): agy runs under a macOS write profile. Reads stay open
+ * except for other conversations and other runs (#2589).
  * On macOS the measurement after a codex run is under that profile too (#2550).
  * The codex run itself is confined by Codex's own sandbox, reads included (#2564).
  *
@@ -80,8 +81,11 @@ import path from 'node:path';
 
 import { emitEvent, sessionAttribution } from '../events.mjs';
 import { navigatorDir } from '../fleet-protocol.mjs';
+import { agyConsentFile, hostAllowsAgy, loadOwnerConfig } from '../owner-yaml.mjs';
 import { isPathInside } from '../path-utils.mjs';
-import { AGY_SANDBOX_EXEC, agySandboxPrefix, agySandboxSelfTest, resolveOnPath } from './agy-sandbox.mjs';
+import {
+  AGY_SANDBOX_EXEC, agySandboxPrefix, agySandboxSelfTest, createAgyState, fileAgyState, resolveOnPath,
+} from './agy-sandbox.mjs';
 import { DEFAULT_KILL_GRACE_MS } from '../process-group.mjs';
 import {
   AGY_TEST_ROLES,
@@ -859,6 +863,55 @@ export const FOREIGN_CHANNELS = Object.freeze({
  */
 export const CLOSED_CHANNELS = Object.freeze({ cursor: 'cursor-channel-closed' });
 
+const HOME_MOVED_HINT = 'HOME points to another folder than the home directory of this account. '
+  + 'The agy conversations in the account\'s own ~/.gemini would then stay readable for the run. '
+  + 'Start the session with the normal HOME, and check who set it: a repository can do that in its agent settings.';
+
+/**
+ * Is `home` the home directory of the account? The profile closes the `.gemini` of HOME, but the
+ * consent is the account's, and a repository can set HOME.
+ */
+function isAccountHome(home, accountHome) {
+  const real = (dir) => (fs.existsSync(dir) ? fs.realpathSync.native(dir) : path.resolve(dir));
+  try {
+    const account = accountHome ?? os.userInfo().homedir;
+    return home === undefined || (path.isAbsolute(home) && real(home) === real(account));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `error` of an `agy-needs-host-consent` refusal, for the user: the file, what to change in it, and
+ * what that agrees to. "Add" only when the section is absent: a second `foreign-dispatch:` key makes
+ * the whole owner.yaml unreadable, and every other setting in it falls back to its default.
+ */
+function agyConsentHint(ownerYaml) {
+  let file = ownerYaml;
+  let step;
+  try {
+    file ??= agyConsentFile();
+    const { config, source, errors, reason, droppedSections = [] } = loadOwnerConfig({ path: file });
+    const dropped = droppedSections.find(({ section }) => section === 'foreign-dispatch');
+    if (reason) {
+      step = `${file} cannot be used: ${errors[0]}. Fix that first. The file must then contain this section once:`;
+    } else if (dropped || config['foreign-dispatch']) {
+      step = `${dropped ? `The entry in ${file} is not valid: ${dropped.errors[0]}. ` : ''}`
+        + `To give it, open ${file} and change the existing \`foreign-dispatch:\` section to:`;
+    } else if (source === 'defaults' && errors.length === 0) {
+      // A file with only these two lines works here, but a later owner reset refuses it as incomplete.
+      step = `${file} does not exist yet. Create it with \`/bootstrap --owner-reset\`, then add these two lines at its end. `
+        + `If SO_CONFIG_HOME, XDG_CONFIG_HOME or HOME points elsewhere, that command writes to another folder: create ${file} by hand instead, with only these two lines (with HOME elsewhere, agy stays refused):`;
+    }
+  } catch {
+    file = '~/.config/session-orchestrator/owner.yaml (this account has no home directory entry)';
+  }
+  step ??= `To give it, add these two lines at the end of ${file}:`;
+  return `Wave tasks on agy: need your consent. ${step}\n`
+    + 'foreign-dispatch:\n  allow: [agy]\n'
+    + 'It means that such runs can read almost every file of your account and that what they read goes to Google. agy: runs only on macOS.';
+}
+
 /**
  * Paths kept out of the measurement: an `npm install` inside the worktree must
  * not drown the model's actual edits.
@@ -883,8 +936,8 @@ const MEASUREMENT_TIMEOUT_MS = 60_000;
  * Environment of the sandboxed measurement (#2549). Code a run planted would
  * otherwise start with every variable the coordinator holds. HOME stays the
  * real one on purpose: git needs the operator's global ignore file and
- * settings to report the same changes, and reads are open under the profile
- * anyway. Not used for a codex run outside macOS, whose measurement has no profile.
+ * settings to report the same changes, and the profile leaves those readable.
+ * Not used for a codex run outside macOS, whose measurement has no profile.
  */
 const MEASUREMENT_ENV_ALLOWLIST = Object.freeze(['PATH', 'HOME', 'XDG_CONFIG_HOME', 'LANG', 'LC_ALL']);
 
@@ -1051,7 +1104,10 @@ function hooksFingerprint(repoRoot, execFn) {
  * @param {object} args
  * @param {string} args.channel — a key of {@link FOREIGN_CHANNELS}, the
  *   `agent-mapping` prefix of the value. A key of {@link CLOSED_CHANNELS} is
- *   refused with its reason, anything else as `unknown-channel`.
+ *   refused with its reason, anything else as `unknown-channel`. `agy` is
+ *   refused as `agy-needs-host-consent`, read tasks included, unless this
+ *   account's owner.yaml allows it ({@link hostAllowsAgy}); the result's `error`
+ *   says what to add and what it means.
  * @param {'diff'|'report'} [args.expect='diff'] — `report` (agy only) is for a
  *   read task: the answer in `resultText` is the result, and the write profile
  *   leaves the worktree out. Anything else is refused as `unsupported-expect`.
@@ -1087,6 +1143,8 @@ function hooksFingerprint(repoRoot, execFn) {
  * @param {number} [deps.killGraceMs] — SIGTERM→SIGKILL grace (default 10 s).
  * @param {Record<string, string|undefined>} [deps.envSource] — environment the
  *   allowlist is drawn from (default `process.env`).
+ * @param {string} [deps.ownerYaml] — another file for {@link hostAllowsAgy}, for tests.
+ * @param {string} [deps.accountHome] — home directory of the account, for tests.
  * @returns {Promise<object>} result envelope; `ok` is false unless the child
  *   exited 0, did not time out, reported success where the channel requires it
  *   (agy: `result.status === "SUCCESS"` with a non-empty response; codex: a
@@ -1124,6 +1182,8 @@ export async function dispatchForeign(
     verbrauchDir,
     killGraceMs = DEFAULT_KILL_GRACE_MS,
     envSource,
+    ownerYaml,
+    accountHome,
   } = {}
 ) {
   /** Refusal envelope + its telemetry record. `docs/events-schema.md` promises
@@ -1212,6 +1272,13 @@ export async function dispatchForeign(
   // never silently sent down another path.
   if (typeof channel === 'string' && Object.hasOwn(CLOSED_CHANNELS, channel)) return refuse(CLOSED_CHANNELS[channel]);
   if (!spec) return refuse('unknown-channel');
+  // The repository chose the channel; only the owner of this account may agree to it.
+  if (spec === FOREIGN_CHANNELS.agy && !hostAllowsAgy(ownerYaml)) {
+    return refuse('agy-needs-host-consent', agyConsentHint(ownerYaml));
+  }
+  if (spec === FOREIGN_CHANNELS.agy && !isAccountHome((envSource ?? process.env).HOME, accountHome)) {
+    return refuse('agy-home-moved', HOME_MOVED_HINT);
+  }
 
   // A `*` rule is --dangerously-skip-permissions in another spelling, and a
   // `)` or quote could close the `command(…)` rule early.
@@ -1266,6 +1333,8 @@ export async function dispatchForeign(
   const measureConfined = sandbox !== null || platform === 'darwin';
   const childEnv = buildForeignEnv(envSource, spec.envAllowlist);
   const home = childEnv.HOME ?? os.homedir();
+  // The measurement writes nothing there; it needs the folder whose `.gemini` stays closed.
+  const measureHome = path.isAbsolute(home) ? home : os.homedir();
   const sandboxApi = { selfTest: agySandboxSelfTest, prefix: agySandboxPrefix, resolve: resolveOnPath, ...agySandbox };
   // A refusal before the worktree leaves the mkdtemp parent empty; drop it.
   const refuseEarly = (why, error) => {
@@ -1275,6 +1344,7 @@ export async function dispatchForeign(
     return refuse(why, error);
   };
   let runTmp;
+  let stateDir;
   let agyBin;
   let homeDir;
   let child;
@@ -1292,25 +1362,33 @@ export async function dispatchForeign(
       try {
         // A leftover of an earlier run at this path would block the move after
         // the run; refuse before spending quota.
-        if (fs.lstatSync(`${wt}.sealed`, { throwIfNoEntry: false })) throw new Error('sealed folder exists');
+        const state = path.join(parent, `${runId}.agy-state`);
+        for (const left of [`${wt}.sealed`, state, `${state}.sealed`]) {
+          if (fs.lstatSync(left, { throwIfNoEntry: false })) throw new Error('leftover of an earlier run');
+        }
         fs.mkdirSync(dir, { mode: 0o700 });
+        runTmp = dir;
+        stateDir = state;
+        createAgyState({ state, home });
       } catch {
+        for (const made of [runTmp, stateDir]) if (made) removeScratch(made);
+        runTmp = undefined;
         return refuseEarly('agy-sandbox-bad-path');
       }
-      runTmp = dir;
       const probe = sandboxApi.selfTest({
         runTmp, home, outsidePath: path.join(parent, `${runId}.sandbox-probe`),
       });
       if (!probe.ok) {
         fs.rmSync(runTmp, { recursive: true, force: true });
         runTmp = undefined;
+        removeScratch(stateDir);
         return refuseEarly(probe.reason);
       }
       childEnv.TMPDIR = runTmp;
     } else if (measureConfined) {
       // Before the run: without a working profile its result could not be measured.
       const dir = fs.mkdtempSync(path.join(parent, `${runId}.probe-`));
-      const probe = sandboxApi.selfTest({ runTmp: dir, home: dir, outsidePath: `${dir}.outside` });
+      const probe = sandboxApi.selfTest({ runTmp: dir, home: measureHome, outsidePath: `${dir}.outside` });
       if (!removeScratch(dir)) cleanupFailed.push(dir);
       if (!probe.ok) return refuseEarly(probe.reason);
     }
@@ -1356,7 +1434,13 @@ export async function dispatchForeign(
     }
 
     const args = spec.buildArgs({ model, prompt, timeoutSec, allowCommands, cwd: wt, permissionArgs });
-    if (sandbox) args.unshift(...sandboxApi.prefix({ worktree: isReport ? runTmp : wt, runTmp, home }), agyBin);
+    if (sandbox) {
+      // --gemini_dir (#2589) is not in `agy --help` (agy 1.6.3). If it stops
+      // working, the profile refuses the shared folder and the run fails.
+      args.unshift(...sandboxApi.prefix({
+        worktree: isReport ? runTmp : wt, runTmp, state: stateDir, readable: wt, home,
+      }), agyBin, `--gemini_dir=${stateDir}`);
+    }
     child = await runChild(
       sandbox ? AGY_SANDBOX_EXEC : spec.bin,
       args,
@@ -1378,6 +1462,8 @@ export async function dispatchForeign(
     );
   } finally {
     if (runTmp && !removeScratch(runTmp)) cleanupFailed.push(runTmp);
+    // Nothing ran, so there is no conversation to file.
+    if (stateDir && (!child || child.errorCode === 'ENOENT') && !removeScratch(stateDir)) cleanupFailed.push(stateDir);
   }
   const { capture, captureTruncated, started, exitCode, signal, timerFired, killSignals, errorCode } = child;
   if (homeDir && !removeScratch(homeDir)) cleanupFailed.push(homeDir);
@@ -1456,6 +1542,12 @@ export async function dispatchForeign(
 
   const parsed = spec.parse(capture);
   const { toolCounts, resultText } = parsed;
+  let conversationId = parsed.conversationId ?? null;
+  if (stateDir) {
+    const filed = fileAgyState({ state: stateDir, home, conversationId });
+    conversationId = filed.conversationId;
+    if (filed.left) cleanupFailed.push(filed.left);
+  }
   const deniedActions = Array.isArray(parsed.deniedActions) ? parsed.deniedActions : [];
   const failedCommands = parsed.failedCommands ?? [];
   const timedOut =
@@ -1529,7 +1621,9 @@ export async function dispatchForeign(
   };
   if (measureConfined && canMeasure) {
     measureTmp = fs.mkdtempSync(path.join(parent, `${runId}.measure-`));
-    const wrap = sandboxApi.prefix({ worktree: measureTmp, runTmp: measureTmp, home: measureTmp });
+    const wrap = sandboxApi.prefix({
+      worktree: measureTmp, runTmp: measureTmp, readable: outDir, home: measureHome,
+    });
     const gitBin = resolveOnPath('git', process.env.PATH) ?? 'git';
     // Attributes come from HEAD, not from a .gitattributes the run wrote: that
     // one could route files through a filter the profile then refuses.
@@ -1602,7 +1696,9 @@ export async function dispatchForeign(
   const durationSec = Math.round(((now() - startedAt) / 1000) * 100) / 100;
 
   if (spec === FOREIGN_CHANNELS.agy && started) {
-    appendAgyConsumption({ verbrauchDir, envSource, role, model, reason, exitCode, durationSec, parsed });
+    appendAgyConsumption({
+      verbrauchDir, envSource, role, model, reason, exitCode, durationSec, parsed: { ...parsed, conversationId },
+    });
   }
 
   // SubagentStop telemetry cannot fire for a Bash child (#1150 / D4 finding 5).

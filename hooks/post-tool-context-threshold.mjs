@@ -121,9 +121,12 @@ async function main() {
 }
 
 // Entry guard (#1393): run only as the node script the harness execs.
-if (isMainModule(import.meta.url)) {
+if (isMainModule(import.meta.url)) runHook();
+
+/** The entry body; `hooks/dispatch.mjs` calls it without the guard above. */
+export async function runHook() {
   if (!shouldRunHook('post-tool-context-threshold')) process.exit(0);
-  main()
+  return main()
     .catch((err) => {
       process.stderr.write(`post-tool-context-threshold: skipped (${err?.code ?? err?.message ?? 'error'})\n`);
     })

@@ -57,6 +57,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 
 import { emitEvent, emitEventOnce, sessionAttribution } from '../events.mjs';
+import { hostAllowsAgy } from '../owner-yaml.mjs';
 import { AGY_TEST_ROLES, NEVER_FOREIGN_ROLES, isNeverForeignRole, normalizeRole } from './dispatch-common.mjs';
 
 /** Host-local env override for the file path; beats owner.yaml `paths.quota-file`. */
@@ -196,6 +197,9 @@ const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /** Reason word of a pace decision; {@link sessionStartQuotaLine} words it for people. */
 const BEHIND_CLOCK = 'agy-behind-clock';
+
+/** agy would get the work, but this account's owner.yaml does not allow it; the banner says so in words. */
+const NEEDS_CONSENT = 'agy-needs-host-consent';
 
 function expandHome(value) {
   const v = typeof value === 'string' ? value.trim() : '';
@@ -384,18 +388,22 @@ export async function readAgentMapping(readText, parse) {
 /**
  * Prefer the first repo agy entry. An invalid entry blocks the host fallback,
  * and so does an invalid Session Config (`false`, see {@link readAgentMapping}).
+ * Without the host's consent there is no model, whoever names one: neither
+ * `quota-file` nor `agy-model` agrees to anything ({@link hostAllowsAgy}).
  * @param {object|null|undefined|false} agentMapping
  * @param {object|null|undefined} ownerConfig
  * @param {string} [platform] — the agy sandbox requires macOS
- * @returns {{ agyModel: string|null, mappedRoles: string[], agyModelSource: 'agent-mapping'|'owner.yaml'|null, configInvalid?: true, needsMacos?: true }}
+ * @param {string} [ownerYaml] — another file for {@link hostAllowsAgy}, for tests
+ * @returns {{ agyModel: string|null, mappedRoles: string[], agyModelSource: 'agent-mapping'|'owner.yaml'|null, configInvalid?: true, needsMacos?: true, needsConsent?: true }}
  */
-export function resolveAgyRouting(agentMapping, ownerConfig, platform = process.platform) {
+export function resolveAgyRouting(agentMapping, ownerConfig, platform = process.platform, ownerYaml) {
   if (agentMapping === false) return { agyModel: null, mappedRoles: [], agyModelSource: null, configInvalid: true };
   const { agyModel, mappedRoles } = routingFromMapping(agentMapping);
   const candidate = agyModel ?? ownerConfig?.['quota-routing']?.['agy-model'];
   const model = typeof candidate === 'string' ? candidate.trim() : '';
   if (!MODEL_RE.test(model)) return { agyModel: null, mappedRoles, agyModelSource: null };
   if (platform !== 'darwin') return { agyModel: null, mappedRoles, agyModelSource: null, needsMacos: true };
+  if (!hostAllowsAgy(ownerYaml)) return { agyModel: null, mappedRoles, agyModelSource: null, needsConsent: true };
   return { agyModel: model, mappedRoles, agyModelSource: agyModel === null ? 'owner.yaml' : 'agent-mapping' };
 }
 
@@ -423,12 +431,12 @@ export function resolveAgyRouting(agentMapping, ownerConfig, platform = process.
  * the lock only ever turns a `foreign` answer into `unchanged`.
  *
  * @param {{ agyModel?: string|null, mappedRoles?: readonly string[], docsTasks?: ReadonlyArray<{ audience?: string, sources?: readonly string[] }>|null, docsRoleCount?: number|null }} [opts]
- *   — `agyModel`/`mappedRoles`/`configInvalid`/`needsMacos` from {@link resolveAgyRouting}; `docsTasks` from the coordinator;
+ *   — `agyModel`/`mappedRoles`/`configInvalid`/`needsMacos`/`needsConsent` from {@link resolveAgyRouting}; `docsTasks` from the coordinator;
  *   `docsRoleCount` from {@link routeRoles}
  * @returns {{ target: 'unchanged'|'claude'|'foreign'|'hold', reason: string, channel?: 'agy', model?: string }}
  */
 export function decideRoute(role, quota, {
-  agyModel = null, mappedRoles = [], docsTasks = null, docsRoleCount = null, configInvalid = false, needsMacos = false,
+  agyModel = null, mappedRoles = [], docsTasks = null, docsRoleCount = null, configInvalid = false, needsMacos = false, needsConsent = false,
 } = {}) {
   if (!quota) return { target: 'unchanged', reason: 'no-quota' };
   const r = normalizeRole(role);
@@ -457,6 +465,7 @@ export function decideRoute(role, quota, {
   if (typeof agyRest !== 'number') return { target: 'unchanged', reason: 'agy-unmeasured' };
   if (agyRest < AGY_MIN_PCT) return { target: 'unchanged', reason: `agy-quota-low (agy ${agyRest} < ${AGY_MIN_PCT})` };
   if (needsMacos) return { target: 'unchanged', reason: 'agy-needs-macos' };
+  if (needsConsent) return { target: 'unchanged', reason: NEEDS_CONSENT };
   if (typeof agyModel !== 'string' || !MODEL_RE.test(agyModel)) {
     return { target: 'unchanged', reason: 'agy-model-unknown' };
   }
@@ -537,13 +546,13 @@ async function reportUnusableOnce({ located, quota, reason, env, repoRoot, sessi
  * @param {object|null} [args.ownerConfig]
  * @param {string} [args.repoRoot] — absolute; pins the event ledger
  * @param {string} [args.sessionId] — the session's raw id
- * @param {{ now?: () => number, platform?: string, emitOnceFn?: Function }} [deps]
+ * @param {{ now?: () => number, platform?: string, emitOnceFn?: Function, ownerYaml?: string }} [deps]
  * @returns {Promise<string|null>} null when not configured, or when this
  *   session already got the line about an unusable file
  */
 export async function sessionStartQuotaLine(
   { agentMapping = null, env = process.env, ownerConfig, repoRoot, sessionId },
-  { now = Date.now, platform = process.platform, emitOnceFn = emitEventOnce } = {},
+  { now = Date.now, platform = process.platform, emitOnceFn = emitEventOnce, ownerYaml } = {},
 ) {
   const read = readConfiguredQuota({ env, ownerConfig, now });
   const diagnostic = await reportUnusableOnce({ ...read, env, repoRoot, sessionId, now, emitOnceFn });
@@ -554,12 +563,15 @@ export async function sessionStartQuotaLine(
   const role = ROUTINE_ROLES[0];
   // The banner answers for the one docs task that may leave Claude at all.
   const route = decideRoute(role, quota, {
-    ...resolveAgyRouting(agentMapping, ownerConfig, platform),
+    ...resolveAgyRouting(agentMapping, ownerConfig, platform, ownerYaml),
     docsTasks: [{ audience: 'dev', sources: FOREIGN_DOCS_SOURCES }],
   });
   // Every never-foreign role gets the same answer, so one stands for all.
   const holds = decideRoute(NEVER_FOREIGN_ROLES[0], quota).target === 'hold';
   let answer = `${holds ? role : 'routing'} unchanged (${route.reason})`;
+  if (route.reason === NEEDS_CONSENT) {
+    answer += ', agy is set up but not allowed on this machine; how to allow it: docs/session-config-reference.md in the plugin repository, "`agy:` needs your consent"';
+  }
   if (route.target === 'foreign') {
     const points = quota.agy.behind_pct;
     const why = route.reason.startsWith(BEHIND_CLOCK)
@@ -598,13 +610,14 @@ export async function sessionStartQuotaLine(
  * @param {object} [deps]
  * @param {() => number} [deps.now]
  * @param {string} [deps.platform]
+ * @param {string} [deps.ownerYaml] — see {@link resolveAgyRouting}
  * @param {Function} [deps.emitFn]
  * @param {Function} [deps.emitOnceFn]
  * @returns {Promise<{ quota: object, decisions: object[], diagnostic: string|null }>}
  */
 export async function routeRoles(
   { roles, agentMapping = null, docsTasks = null, env = process.env, ownerConfig, repoRoot },
-  { now = Date.now, platform = process.platform, emitFn = emitEvent, emitOnceFn = emitEventOnce } = {},
+  { now = Date.now, platform = process.platform, emitFn = emitEvent, emitOnceFn = emitEventOnce, ownerYaml } = {},
 ) {
   const read = readConfiguredQuota({ env, ownerConfig, now });
   const { located, quota } = read;
@@ -623,7 +636,7 @@ export async function routeRoles(
 
   const normalized = roles.map(normalizeRole);
   const docsRoleCount = normalized.filter((r) => r === 'docs').length;
-  const allowed = { ...resolveAgyRouting(agentMapping, ownerConfig, platform), docsTasks, docsRoleCount };
+  const allowed = { ...resolveAgyRouting(agentMapping, ownerConfig, platform, ownerYaml), docsTasks, docsRoleCount };
   const decisions = [];
   for (const [i, role] of normalized.entries()) {
     const d = decideRoute(roles[i], quota, allowed);

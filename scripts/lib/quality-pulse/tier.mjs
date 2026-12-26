@@ -40,11 +40,11 @@ export const QUALITY_SWEEP_EVENT = 'orchestrator.quality_sweep.completed';
 export const SMALL_MAX_LINES = 4_999;
 export const MEDIUM_MAX_LINES = 50_000;
 
-/** Interval in days per tier. The largest one bounds the banner's events window. */
-export const TIER_INTERVAL_DAYS = Object.freeze({ small: 30, medium: 14, large: 7 });
-
 /** The longest interval any tier can have — what the events ledger must cover. */
-export const MAX_TIER_INTERVAL_DAYS = Math.max(...Object.values(TIER_INTERVAL_DAYS));
+export const MAX_TIER_INTERVAL_DAYS = 30;
+
+/** Interval in days per tier. None may exceed {@link MAX_TIER_INTERVAL_DAYS}, the banner's events window. */
+export const TIER_INTERVAL_DAYS = Object.freeze({ small: MAX_TIER_INTERVAL_DAYS, medium: 14, large: 7 });
 
 /**
  * Paths the size count leaves out although `classifyPath` calls them code:

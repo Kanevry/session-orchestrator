@@ -279,12 +279,15 @@ async function main() {
 
 // Entry guard (#1393): run only as the node script the harness execs — a bare
 // `import()` must run no handler and must not exit the importing process.
-if (isMainModule(import.meta.url)) {
+if (isMainModule(import.meta.url)) runHook();
+
+/** The entry body; `hooks/dispatch.mjs` calls it without the guard above. */
+export async function runHook() {
   // exit 0 immediately when this hook is disabled via profile/env
   if (!shouldRunHook('pre-bash-memory-propose-audit')) process.exit(0);
 
   // Top-level error handler — never let exit 1 leak
-  main().catch((e) => {
+  return main().catch((e) => {
     process.stderr.write(
       `⚠ pre-bash-memory-propose-audit: internal error — ${e?.message || e}\n`,
     );

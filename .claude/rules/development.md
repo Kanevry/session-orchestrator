@@ -88,7 +88,7 @@ category-split fix.)
 
 ## Package Lifecycle & Versioning
 
-Semver: **patch** = fixes / doc / internal refactor (no public-API change); **minor** = additive, backwards-compatible (new exports, optional params, sub-path entrypoints); **major** = removed/renamed exports or changed runtime behaviour — never merge without a migration guide, a `BREAKING CHANGE:` commit footer, and a `MIGRATION-vN.md`. Deprecate with `@deprecated` + a first-call `console.warn`, keeping the old API one minor cycle (≥4 weeks) before removal.
+Semver: **patch** = fixes / doc / internal refactor (no public-API change); **minor** = additive, backwards-compatible (new exports, optional params, sub-path entrypoints); **major** = removed/renamed exports or changed runtime behaviour — never merge without a migration guide, a `BREAKING CHANGE:` commit footer, and a `MIGRATION-vN.md`. A stricter default for an optional outside connection (agy, codex, paid checks) ships as a minor with the notice at the top of the notes; anything that breaks the core ships as a major with a migration guide. Deprecate with `@deprecated` + a first-call `console.warn`, keeping the old API one minor cycle (≥4 weeks) before removal.
 
 **Publishing (this repo):** session-orchestrator is **npm-canonical** (see § Package Management) and ships to the **public** npm registry via `npm publish --access public` — runbook `skills/npm-publish/SKILL.md`. There is no changeset tooling here (`.changeset/` does not exist); bump `package.json` `version` directly. The `pnpm changeset` / `access: restricted` / GitLab-Package-Registry (project 52) flow is a consumer-monorepo baseline convention that does **not** apply to this repo — do not reintroduce it.
 

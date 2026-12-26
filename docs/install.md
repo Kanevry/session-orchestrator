@@ -145,6 +145,10 @@ One known difference: when a guard exits before it has read its whole input,
 the warning of the Codex `apply_patch` adapter names "(EPIPE)" under Node but
 not under Bun, because Bun reports no broken pipe. The decision is the same.
 
+**Not tested with Bun yet.** For shell and edit calls, Claude Code now starts one
+process per event (`hooks/dispatch.mjs`). No complete comparison of that process
+on Bun exists. Node stays the default: Bun is used only if you set `SO_NODE_BIN`.
+
 **What is not supported.** Do not bundle the hooks or compile them to a single
 executable (`bun build`, `bun compile`). The guards find their rule files
 relative to their own location and lose them in a bundle. The MCP server starts

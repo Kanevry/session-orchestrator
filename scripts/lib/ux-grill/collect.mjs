@@ -213,7 +213,7 @@ const CREDENTIAL_PLACEHOLDER = /\$\{LOGIN_(EMAIL|PASSWORD)\}/;
 const WAIT_STATES = Object.freeze(new Set(['visible', 'hidden', 'attached', 'detached']));
 
 /**
- * Expected `window.innerWidth` per `agent-browser set device` name.
+ * Expected viewport width (`VIEWPORT_WIDTH_EVAL`) per `agent-browser set device` name.
  *
  * MEASURED, never guessed (2026-09-12, agent-browser 0.37.1): each name was
  * applied to a page carrying `<meta name=viewport content="width=device-width,
@@ -934,22 +934,23 @@ export function findingsFromTargets(targets, { route, viewport, build, evidence,
  * `Number()`-coerced, since `Number(null)` is `0` and would turn an absent
  * measurement into a measured extent.
  *
- * @param {{scrollWidth: number, innerWidth: number, contentRight?: number|null}} overflow - OVERFLOW_EVAL payload
+ * @param {{scrollWidth: number, innerWidth: number, viewportWidth?: number, contentRight?: number|null}} overflow - OVERFLOW_EVAL payload
  * @param {{route: string, viewport: string, build: string, evidence?: object}} ctx
  * @returns {object|null}
  */
 export function findingFromOverflow(overflow, { route, viewport, build, evidence } = {}) {
   const scrollWidth = Number(overflow?.scrollWidth);
   const innerWidth = Number(overflow?.innerWidth);
+  const viewportWidth = Number.isFinite(overflow?.viewportWidth) ? overflow.viewportWidth : innerWidth;
   const contentRight = Number.isFinite(overflow?.contentRight) ? overflow.contentRight : null;
-  if (!hasHorizontalOverflow({ scrollWidth, innerWidth, contentRight })) return null;
+  if (!hasHorizontalOverflow({ scrollWidth, viewportWidth, contentRight })) return null;
   return makeFinding({
     checkId: CHECK_IDS.HORIZONTAL_OVERFLOW,
     locator: viewportLocator(route, viewport, 'document'),
     severity: SEVERITY_BY_CHECK[CHECK_IDS.HORIZONTAL_OVERFLOW],
     build,
-    message: `page scrolls horizontally: scrollWidth ${scrollWidth} > innerWidth ${innerWidth}`,
-    evidence: { ...(evidence ?? {}), scrollWidth, innerWidth, ...(contentRight === null ? {} : { contentRight }) },
+    message: `page scrolls horizontally: scrollWidth ${scrollWidth} > viewport width ${viewportWidth}`,
+    evidence: { ...(evidence ?? {}), scrollWidth, innerWidth, viewportWidth, ...(contentRight === null ? {} : { contentRight }) },
   });
 }
 

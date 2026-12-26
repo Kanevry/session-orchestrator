@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** Read-only CLI for explicitly supplied, stable snapshot copies (#1462). */
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { TextDecoder } from 'node:util';
 import { auditCheckins } from './lib/fleet-checkin-audit.mjs';
@@ -13,7 +13,7 @@ All five input flags are required. --repo may repeat with distinct explicit keys
 --json emits one JSON report; --help and --version are standalone commands.
 Supply complete registry/check-in snapshot copies with capture times matching --at.
 Only explicit regular files inside --input-root are read; symlinks are refused.
-Use stable trusted copies: simultaneous parent-directory renames are not atomic.
+A folder or file swapped between check and open ends with changed-input-file.
 No discovery, live configuration, referenced-repo reads, events or input writes.
 Exit 0: measured, including findings; 1: invalid arguments, paths or JSON;
 2: unavailable inputs/system I/O; 3: incomplete or not-measurable snapshot evidence.
@@ -55,8 +55,8 @@ function argumentsFor(argv) {
   return args;
 }
 
-/** Inspect every component before reading contents; parent rename races remain
- * outside this portable path-based reader's guarantee (use stable copies). */
+/** Inspect every component before reading contents. openSnapshot() repeats the
+ * no-symlink check at open time, so a swap in between is noticed. */
 async function inspect(root, name) {
   const target = path.resolve(root, name);
   const relative = path.relative(root, target);
@@ -66,31 +66,72 @@ async function inspect(root, name) {
   const parsed = path.parse(target);
   let current = parsed.root;
   let stat;
+  const parents = [];
   const components = target.slice(parsed.root.length).split(path.sep);
   for (let i = 0; i < components.length; i++) {
     current = path.join(current, components[i]);
-    stat = await fs.lstat(current);
+    stat = await fs.lstat(current, { bigint: true });
     if (stat.isSymbolicLink()) throw failure('symlink-input', 1);
     if (i < components.length - 1 && !stat.isDirectory()) throw failure('non-directory-parent', 1);
+    if (i < components.length - 1) parents.push({ dir: current, stat });
   }
   if (!stat?.isFile()) throw failure('non-regular-input', 1);
-  return { target, stat };
+  return { target, stat, parents };
 }
 
-async function readSnapshot({ target, stat }) {
-  // The parent check above and this open are not atomic: a same-user process can swap a parent
-  // directory in between. Fine while the operator names the snapshot files and the result grants
-  // nothing; revisit (#1549) once paths come from a foreign owner or the result gates a decision.
+/** macOS: refuse a symlink in ANY path component. Node has no name for it, and
+ * the kernel rejects it together with O_NOFOLLOW (EINVAL). */
+const O_NOFOLLOW_ANY = 0x20000000;
+
+/**
+ * Open the inspected file without following a symlink in any component (#1549).
+ * `target` is absolute, normalised and was free of symlinks when inspected.
+ *
+ * NAMED CEILING (BV-004): win32 has neither way. There the parents are compared
+ * with their inspected dev/ino after the open; a folder swapped and put back
+ * before that comparison is not seen. REVISIT TRIGGER: the audit reads paths
+ * from a foreign owner on Windows, or its result gates a decision there.
+ */
+async function openSnapshot(target, parents) {
+  const { O_RDONLY, O_NONBLOCK, O_NOFOLLOW, O_DIRECTORY } = constants;
+  if (process.platform === 'darwin') return fs.open(target, O_RDONLY | O_NONBLOCK | O_NOFOLLOW_ANY);
+  if (process.platform === 'win32') {
+    const handle = await openNoFollow(target);
+    try {
+      for (const { dir, stat } of parents) {
+        const now = await fs.lstat(dir, { bigint: true });
+        if (!now.isDirectory() || now.dev !== stat.dev || now.ino !== stat.ino) throw failure('changed-input-file', 1);
+      }
+    } catch (error) { await handle.close(); throw error; }
+    return handle;
+  }
+  // Linux: one folder at a time, each opened relative to the handle before it.
+  // Without /proc the first step fails, so the run ends instead of guessing.
+  const folders = target.split('/').slice(1);
+  const file = folders.pop();
+  let parent = await fs.open('/', O_RDONLY | O_DIRECTORY);
+  try {
+    for (const folder of folders) {
+      const next = await fs.open(`/proc/self/fd/${parent.fd}/${folder}`, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+      const previous = parent;
+      parent = next;
+      await previous.close();
+    }
+    return await fs.open(`/proc/self/fd/${parent.fd}/${file}`, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  } finally { await parent.close(); }
+}
+
+async function readSnapshot({ target, stat, parents }) {
   let handle;
-  try { handle = await openNoFollow(target); }
+  try { handle = await openSnapshot(target, parents); }
   catch (error) {
-    // inspect() already proved a regular non-symlink file: any of these means it changed since.
-    if (['ERR_FILE_CHANGED', 'ELOOP', 'ERR_NOT_REGULAR_FILE'].includes(error?.code)) throw failure('changed-input-file', 1);
+    // inspect() already proved real folders and a regular file: any of these means a swap since.
+    if (['ERR_FILE_CHANGED', 'ELOOP', 'ENOTDIR', 'ERR_NOT_REGULAR_FILE'].includes(error?.code)) throw failure('changed-input-file', 1);
     throw error;
   }
   let bytes;
   try {
-    const actual = await handle.stat();
+    const actual = await handle.stat({ bigint: true });
     if (!actual.isFile() || actual.dev !== stat.dev || actual.ino !== stat.ino) throw failure('changed-input-file', 1);
     bytes = await handle.readFile();
   } finally { await handle.close(); }

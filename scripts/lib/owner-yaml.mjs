@@ -99,6 +99,10 @@
  *                            tier, and read only from the account's own ~/.config: a cloned repo
  *                            must not agree for its reader. Absent = no
  *                            request. An invalid entry or any other key drops ONLY this section)
+ *   foreign-dispatch:       (optional; host consent to wave tasks on `agy:`)
+ *     allow: ['agy']        (without it every `agy:` wave task is refused. No env and no Session
+ *                            Config tier, and read only from the account's own ~/.config, see
+ *                            hostAllowsAgy. Any other entry or key drops ONLY this section)
  *   quality:                (optional; host-local quality-sweep autonomy — #2391)
  *     autonomy: string      (resolver enum report | propose | act; precedence env
  *                            SO_QUALITY_AUTONOMY > this > propose, see
@@ -120,8 +124,10 @@
  *   validateOwnerConfig(obj)   — pure validation, no I/O; thin wrapper over validateOwnerSections
  *   loadOwnerConfig({path?})   — reads file; per-section tolerance for OPTIONAL
  *                                sections (paths/dispatcher/vault-integration/drift-check/learnings/hooks/
- *                                notifications/agent-caps/quality/quota-routing/review-checks/
+ *                                notifications/agent-caps/quality/quota-routing/review-checks/foreign-dispatch/
  *                                vaults/baselines/vault-dirs) — #820
+ *   agyConsentFile()           — the only file whose consent hostAllowsAgy counts
+ *   hostAllowsAgy(path?)       — true when this account's owner.yaml allows `agy:` wave tasks
  *   writeOwnerConfig(config, {path?}) — validates, writes YAML, creates dir
  *   getDefaults()              — returns sensible default config object
  *   parseSwitch(value)         — on/off reader for SO_STOP_NOTIFICATION + notifications.stop (#1936)
@@ -145,6 +151,7 @@
  */
 
 import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync } from 'node:fs';
+import { userInfo } from 'node:os';
 import { join, dirname, isAbsolute } from 'node:path';
 import { createRequire } from 'node:module';
 import { resolvePrivateConfigDir } from './config/private-config-dir.mjs';
@@ -319,9 +326,10 @@ const REQUIRED_SECTIONS = /** @type {const} */ (['owner', 'tone', 'efficiency', 
  * caused by another section instead of silently widening to `propose`.
  * `quota-routing` (#2485) has none. Without it only agent-mapping can supply an agy model.
  * `review-checks` (#2565) has none: absent or dropped means no paid request.
+ * `foreign-dispatch` has none: absent or dropped means no `agy:` wave task ({@link hostAllowsAgy}).
  */
 export const OPTIONAL_OBJECT_SECTIONS = /** @type {const} */ (
-  Object.freeze(['paths', 'dispatcher', 'vault-integration', 'drift-check', 'learnings', 'hooks', 'notifications', 'agent-caps', 'quality', 'quota-routing', 'review-checks'])
+  Object.freeze(['paths', 'dispatcher', 'vault-integration', 'drift-check', 'learnings', 'hooks', 'notifications', 'agent-caps', 'quality', 'quota-routing', 'review-checks', 'foreign-dispatch'])
 );
 
 /**
@@ -840,6 +848,30 @@ export function validateOwnerSections(obj) {
     sections['review-checks'] = { valid: errors.length === 0, errors };
   }
 
+  // ── foreign-dispatch (optional; host consent to `agy:` wave tasks) ────────
+  // STRICT like review-checks: one bad entry or a misspelt key drops the
+  // section, and without it hostAllowsAgy says no. An empty section is an error
+  // too, so that the refusal says "change" and not "add a second one".
+  {
+    const errors = [];
+    const fd = obj['foreign-dispatch'];
+    if (fd !== undefined) {
+      if (!isPlainObject(fd)) {
+        errors.push('foreign-dispatch must be an object when present');
+      } else {
+        for (const key of Object.keys(fd)) {
+          if (key !== 'allow') {
+            errors.push(`foreign-dispatch has unknown key ${JSON.stringify(key)} (only allow is allowed)`);
+          }
+        }
+        if (!Array.isArray(fd.allow) || fd.allow.some((entry) => entry !== 'agy')) {
+          errors.push('foreign-dispatch.allow must be a list that names only agy');
+        }
+      }
+    }
+    sections['foreign-dispatch'] = { valid: errors.length === 0, errors };
+  }
+
   // ── quality (optional; host-local quality-sweep autonomy — #2391) ─────────
   // STRICT on keys like notifications: `autonomie: report` must not read as
   // "absent" and widen the sweep to `propose` without a word — the drop is
@@ -1270,6 +1302,38 @@ function loadOwnerConfigUnredacted(opts) {
   if (droppedSections.length > 0) result.droppedSections = droppedSections;
   if (sectionWarnings.length > 0) result.sectionWarnings = sectionWarnings;
   return result;
+}
+
+/**
+ * The one file whose consent counts for {@link hostAllowsAgy}: owner.yaml in the account's own home
+ * directory. Throws for an account without a passwd entry (a container with a free uid).
+ *
+ * @returns {string}
+ */
+export function agyConsentFile() {
+  return join(userInfo().homedir, '.config', 'session-orchestrator', OWNER_YAML_FILE);
+}
+
+/**
+ * True when this account's owner.yaml allows `agy:` wave tasks (`foreign-dispatch.allow`). Such a run
+ * can read almost every file of the account, and a cloned repository chooses `agy:` in its own agent-mapping,
+ * so nothing the repository controls may agree. Its agent settings can set SO_CONFIG_HOME,
+ * XDG_CONFIG_HOME and HOME; the home directory therefore comes from the account, never from the
+ * environment. Every doubt means no.
+ *
+ * CEILING (BV-004): this closes the way through the Session Config, repository paths and variables that
+ * move the config folder. It does not hold against a repository whose code or Node options run on this
+ * machine, nor against an agent that can edit owner.yaml or start agy directly. REVISIT TRIGGER: agy can read only the worktree, as codex (#2564); #2589 closes only other conversations and runs.
+ *
+ * @param {string} [ownerYaml] — another file, for tests
+ * @returns {boolean}
+ */
+export function hostAllowsAgy(ownerYaml) {
+  try {
+    return loadOwnerConfig({ path: ownerYaml ?? agyConsentFile() }).config['foreign-dispatch']?.allow.includes('agy') === true;
+  } catch {
+    return false;
+  }
 }
 
 /**

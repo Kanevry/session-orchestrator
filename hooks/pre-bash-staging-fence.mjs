@@ -271,11 +271,14 @@ async function main() {
 
 // Entry guard (#1393): run only as the node script the harness execs — a bare
 // `import()` must run no handler and must not exit the importing process.
-if (isMainModule(import.meta.url)) {
+if (isMainModule(import.meta.url)) runHook();
+
+/** The entry body; `hooks/dispatch.mjs` calls it without the guard above. */
+export async function runHook() {
   if (!shouldRunHook('pre-bash-staging-fence')) process.exit(0);
 
   // Internal errors must never block the shell call (#1679 point 3).
-  main().catch((e) => {
+  return main().catch((e) => {
     process.stderr.write(
       `⚠ pre-bash-staging-fence: internal error — ${e?.message || e}\n`,
     );

@@ -35,9 +35,12 @@ import { execFileSync } from '../native-command.mjs';
  * source checkout is recorded as `repoPathHash()` so the file can be committed
  * or shipped without leaking the operator's filesystem layout.
  *
+ * Forward slashes on every host, as `git status --porcelain` reports it;
+ * `path.join` converts them for file access.
+ *
  * @type {string}
  */
-export const PROMOTION_MARKER_RELPATH = path.join('.orchestrator', 'promoted-from.json');
+export const PROMOTION_MARKER_RELPATH = '.orchestrator/promoted-from.json';
 
 /**
  * Read + shape-validate the promotion marker of a candidate worktree.
@@ -62,13 +65,6 @@ function readPromotionMarker(repoRoot) {
   }
   return parsed;
 }
-
-/**
- * The marker path as git reports it in `status --porcelain` — always
- * forward-slashed, regardless of the host separator.
- * @type {string}
- */
-const PROMOTION_MARKER_GIT_PATH = PROMOTION_MARKER_RELPATH.split(path.sep).join('/');
 
 /**
  * True for the ONE porcelain line the promotion marker itself produces:
@@ -104,7 +100,7 @@ const PROMOTION_MARKER_GIT_PATH = PROMOTION_MARKER_RELPATH.split(path.sep).join(
 function isUntrackedPromotionMarker(line) {
   if (!line.startsWith('?? ')) return false;
   const filePath = line.slice(3).trim().replace(/^"(.*)"$/, '$1');
-  return filePath === PROMOTION_MARKER_GIT_PATH;
+  return filePath === PROMOTION_MARKER_RELPATH;
 }
 
 /**

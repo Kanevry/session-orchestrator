@@ -23,7 +23,7 @@ const PWSH7_TIMEOUT_MS = 2500;
 // behaviour change, so the read-back is what gets cut. Revisit if a measured
 // run shows the loop, not the snapshot, overrunning the hook budget.
 const KILL_TREE_BUDGET_MS = 6000;
-const TASKKILL_TIMEOUT_MS = Math.min(OPTIONS.timeout, 2000);
+const TASKKILL_TIMEOUT_MS = 2000; // never above OPTIONS.timeout
 const system32 = (env = process.env) => path.join(env.SystemRoot || 'C:\\Windows', 'System32');
 
 /** Both shells print CreationDate as the same explicit /Date(ms)/ string;

@@ -140,15 +140,27 @@ snapshot bytes or input paths.
 
 The CLI accepts only regular files strictly inside `--input-root`. It checks both
 paths before reading either file's contents, rejects lexical escapes, symlinks
-in the root, parents or final component, and nonregular inputs. Opening uses
-native `O_NOFOLLOW` and `O_NONBLOCK` where the platform has them. Where it lacks
-them (win32), the reader lstats the final path, opens it read-only and compares
-the handle's device/inode (bigint) with the lstat. A swap, a symlink or a
-nonregular file found at open time reports `changed-input-file` (exit 1). It
-verifies the opened file's device/inode against the inspected file. Concurrent parent
-directory renames are not atomically secured by this portable path-based reader:
-use stable trusted snapshot copies. A Linux result is not a universal Windows or
-macOS portability proof.
+in the root, parents or final component, and nonregular inputs.
+
+The open repeats the symlink check for the whole path, so a parent folder
+swapped between check and open is not followed (#1549):
+
+- macOS: one open with `O_NOFOLLOW_ANY`, which refuses a symlink in any
+  component.
+- Linux and other systems with `/proc/self/fd`: folder by folder, each opened
+  with `O_DIRECTORY` and `O_NOFOLLOW` relative to the folder before it. Every
+  folder on the path needs read permission. Without `/proc` the run ends with
+  `input-io-error` (exit 2).
+- Windows has neither. The reader lstats the final path, opens it read-only,
+  compares the handle's device/inode with the lstat, and afterwards compares
+  every parent folder with the device/inode read during the check. Remaining
+  gap: a folder swapped and put back before that comparison is not seen.
+
+A swap, a symlink or a nonregular file found at open time reports
+`changed-input-file` (exit 1). If the file is gone after the swap, the run ends
+with `input-io-error` (exit 2). The opened file's device/inode must also match
+the inspected file. The check covers which file is read, not its contents: a
+file written to during the read is not detected, so use finished snapshot copies.
 
 The pure library exports `auditCheckins({ registry, checkins, repos, at })` and
 `normalizeCandidate(value)`. It reads no filesystem, clock or environment and

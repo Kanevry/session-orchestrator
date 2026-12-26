@@ -47,14 +47,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { hashCommand } from '../hooks/_lib/command-hash.mjs';
+import { expandManifest } from '../hooks/dispatch.mjs';
 import { bunRuntimeWarning } from '../hooks/on-session-start.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { spawn, spawnSync } from './lib/native-command.mjs';
 import { hookProgram } from './lib/program-lookup.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
-const CORPUS_DIR = 'tests/fixtures/hook-corpus';
-const SESSION_ID = '00000000-0000-4000-8000-000000002516';
+export const CORPUS_DIR = 'tests/fixtures/hook-corpus';
+export const SESSION_ID = '00000000-0000-4000-8000-000000002516';
 const NOT_COVERED = ['SessionStart', 'SessionEnd', 'Stop'];
 const CHANNELS = ['stdout', 'stderr', 'exit', 'events', 'state'];
 const RUN_TIMEOUT_MS = 20_000;
@@ -62,7 +63,7 @@ const RUN_TIMEOUT_MS = 20_000;
 const TREE_PARTS = ['hooks', 'scripts', 'package.json', '.orchestrator/policy'];
 const BROKEN_FILE = 'scripts/lib/command-blocker.mjs';
 
-const ISO_TIME = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)/g;
+export const ISO_TIME = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)/g;
 const VOLATILE_KEY = /^(?:timestamp|ts|pid|.*_ms)$/;
 const NORMALIZERS = [
   'plugin root of the side -> <PLUGIN>',
@@ -70,15 +71,15 @@ const NORMALIZERS = [
   'JSON keys timestamp, ts, pid, *_ms dropped in events and state',
 ];
 
-class InvalidRun extends Error {}
+export class InvalidRun extends Error {}
 
 // ---------------------------------------------------------------------------
 // Routes and corpus
 // ---------------------------------------------------------------------------
 
-/** One entry per (event, matcher, hook file) of hooks.json, in file order. */
+/** One entry per (event, matcher, hook file) of hooks.json, in file order; the checks of hooks/dispatch.mjs one by one. */
 export function readRoutes(root) {
-  const manifest = JSON.parse(readFileSync(path.join(root, 'hooks/hooks.json'), 'utf8'));
+  const manifest = expandManifest(JSON.parse(readFileSync(path.join(root, 'hooks/hooks.json'), 'utf8')));
   const routes = new Map();
   for (const [event, groups] of Object.entries(manifest.hooks)) {
     for (const group of groups) {
@@ -93,7 +94,7 @@ export function readRoutes(root) {
   return [...routes.values()];
 }
 
-function matches(matcher, tool) {
+export function matches(matcher, tool) {
   return matcher === '' || matcher === '*' || new RegExp(`^(?:${matcher})$`).test(tool ?? '');
 }
 
@@ -158,7 +159,7 @@ function coverageGaps(root, runs, reached) {
 const SLOT_DIRS = ['project', 'home', 'tmp', 'config', 'navigator', 'vault', 'registry'];
 
 /** Allow-list environment; nothing of the calling session gets through but PATH. */
-function sandboxEnv(slot, side) {
+export function sandboxEnv(slot, side) {
   return {
     PATH: process.env.PATH,
     LC_ALL: 'C',
@@ -198,7 +199,7 @@ function git(cwd, args) {
   if (r.status !== 0) throw new InvalidRun(`git ${args.join(' ')} failed: ${r.stderr ?? r.error?.message}`);
 }
 
-function writeFiles(dir, files) {
+export function writeFiles(dir, files) {
   for (const [rel, content] of Object.entries(files)) {
     mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
     writeFileSync(path.join(dir, rel), typeof content === 'string' ? content : JSON.stringify(content));
@@ -206,7 +207,7 @@ function writeFiles(dir, files) {
 }
 
 /** Replace {{PROJECT}}, {{HOME}}, {{TMP}} and {{PLUGIN}} in every string of a case. */
-function fill(value, slot, side) {
+export function fill(value, slot, side) {
   const at = {
     PROJECT: path.join(slot, 'project'), HOME: path.join(slot, 'home'), TMP: path.join(slot, 'tmp'), PLUGIN: side.root,
   };
@@ -224,7 +225,7 @@ function fill(value, slot, side) {
  * working tree on top of it, `git` holds further git calls. Without `head` the
  * project is a plain directory. Templates are built once per slot and copied.
  */
-function projectTemplate(work, setup) {
+export function projectTemplate(work, setup) {
   const key = createHash('sha256').update(JSON.stringify(setup)).digest('hex').slice(0, 16);
   const dir = path.join(work, 'templates', key);
   if (existsSync(dir)) return dir;
@@ -241,7 +242,7 @@ function projectTemplate(work, setup) {
   return dir;
 }
 
-function resetSlot(slot) {
+export function resetSlot(slot) {
   rmSync(slot, { recursive: true, force: true });
   for (const dir of SLOT_DIRS) mkdirSync(path.join(slot, dir), { recursive: true });
   // A fixed key instead of the random one a hook would create, so that the
@@ -256,19 +257,19 @@ function copyTree(from, to) {
 }
 
 /**
- * A committed copy of the plugin tree whose working copy of the lexer does not
+ * A committed copy of the plugin tree whose working copy of `file` (the lexer) does not
  * load. It throws instead of holding a syntax error: the guards quote the load
  * error in their banner, and the wording of a syntax error belongs to the engine
  * (Node "Unexpected token ';'", Bun "Unexpected ;").
  */
-function brokenTree(work, side) {
-  const dir = path.join(work, `broken-${side.name}`);
+export function brokenTree(work, side, file = BROKEN_FILE) {
+  const dir = path.join(work, `broken-${side.name}`, path.basename(file));
   if (!existsSync(dir)) {
     copyTree(side.root, dir);
     git(dir, ['init', '-q', '-b', 'main']);
     git(dir, ['add', '-A', '-f']);
     git(dir, ['commit', '-q', '-m', 'tree']);
-    writeFileSync(path.join(dir, BROKEN_FILE), "throw new Error('broken on purpose');\n");
+    writeFileSync(path.join(dir, file), "throw new Error('broken on purpose');\n");
   }
   return dir;
 }
@@ -292,10 +293,14 @@ function decisionOf({ status, signal, stdout }) {
 }
 
 function launch(side, hook, stdin, env, cwd) {
+  return finished(spawn('/bin/sh', [path.join(side.root, 'hooks/run-node.sh'), path.join(side.root, 'hooks', `${hook}.mjs`)], spawnOptions(env, cwd)), stdin);
+}
+
+export const spawnOptions = (env, cwd) => ({ cwd, env, stdio: ['pipe', 'pipe', 'pipe'], timeout: RUN_TIMEOUT_MS, killSignal: 'SIGKILL' });
+
+/** Feed a started process its stdin and resolve with its status, signal and output. */
+export function finished(child, stdin) {
   return new Promise((resolve) => {
-    const child = spawn('/bin/sh', [path.join(side.root, 'hooks/run-node.sh'), path.join(side.root, 'hooks', `${hook}.mjs`)], {
-      cwd, env, stdio: ['pipe', 'pipe', 'pipe'], timeout: RUN_TIMEOUT_MS, killSignal: 'SIGKILL',
-    });
     const out = { stdout: [], stderr: [] };
     child.stdout.on('data', (d) => out.stdout.push(d));
     child.stderr.on('data', (d) => out.stderr.push(d));
@@ -308,7 +313,7 @@ function launch(side, hook, stdin, env, cwd) {
   });
 }
 
-function stdinOf(entry, project) {
+export function stdinOf(entry, project) {
   if (typeof entry.stdin === 'string') return entry.stdin;
   return JSON.stringify({
     session_id: SESSION_ID,
@@ -321,7 +326,7 @@ function stdinOf(entry, project) {
 }
 
 /** JSON without its volatile keys; anything else is compared as raw text. */
-function stable(text) {
+export function stable(text) {
   try {
     return JSON.stringify(JSON.parse(text, (k, v) => (VOLATILE_KEY.test(k) ? undefined : v)));
   } catch {
@@ -330,7 +335,7 @@ function stable(text) {
 }
 
 /** What the hooks left below `.orchestrator/`: ledger lines, and every other file. */
-function readTraces(project) {
+export function readTraces(project) {
   const dir = path.join(project, '.orchestrator');
   const events = [];
   const state = [];
@@ -519,7 +524,7 @@ export function heldOutCases(dir, days, { now = Date.now(), home = os.homedir() 
 // CLI
 // ---------------------------------------------------------------------------
 
-function resolveRuntime(value) {
+export function resolveRuntime(value) {
   const bin = path.isAbsolute(value) ? value : hookProgram(value);
   if (!existsSync(bin)) throw new InvalidRun(`runtime not found: ${value}`);
   return bin;
@@ -539,7 +544,7 @@ function versionOf(side) {
   return r.stdout.trim();
 }
 
-function treeState(root) {
+export function treeState(root) {
   const run = (...args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' }).stdout?.trim() ?? '';
   const sha = run('rev-parse', 'HEAD');
   return sha ? `${sha}${run('status', '--porcelain', '--', 'hooks', 'scripts', '.orchestrator/policy') ? ' (dirty)' : ''}` : 'no git';

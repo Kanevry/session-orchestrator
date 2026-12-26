@@ -151,7 +151,7 @@ journeys:
 
 # Viewports. Defaults to exactly these two when the key is absent.
 #
-# Every viewport is VERIFIED after it is applied: `window.innerWidth` must equal
+# Every viewport is VERIFIED after it is applied: the page's viewport width must equal
 # the expectation, else the viewport is skipped as `device-mismatch` rather than
 # captured under a wrong label. The expectation is the `viewport:` width, the
 # built-in width of a known `device:` name (iPhone 15/16 393, iPhone 16 Pro 402,

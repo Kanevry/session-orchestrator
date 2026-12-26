@@ -16,8 +16,6 @@ import { hookProgram } from '../program-lookup.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const execFileAsync = promisify(execFile);
-
 // ---------------------------------------------------------------------------
 // listWorktrees
 // ---------------------------------------------------------------------------
@@ -50,7 +48,7 @@ export async function listWorktreesChecked(opts = {}) {
     const cwd = opts.cwd || process.cwd();
     const result = opts.$
       ? await opts.$({ cwd })`${hookProgram('git')} worktree list --porcelain`
-      : await execFileAsync(hookProgram('git'), ['worktree', 'list', '--porcelain'], { cwd });
+      : await promisify(execFile)(hookProgram('git'), ['worktree', 'list', '--porcelain'], { cwd });
     output = result.stdout;
   } catch (err) {
     return {

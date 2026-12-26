@@ -27,7 +27,7 @@ import { resolveStateMdWriteTarget, updateFrontmatterFields, writeStateMd } from
 
 const MISSION_STATUS_HEADING_RE = /^##\s+Mission Status\s*$/;
 const WRITER_TIMESTAMP_SOURCE = '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z';
-const WRITER_TIMESTAMP_RE = new RegExp(`^${WRITER_TIMESTAMP_SOURCE}$`);
+const writerTimestampRe = () => new RegExp(`^${WRITER_TIMESTAMP_SOURCE}$`);
 
 /**
  * Task-ID grammar, shared by THREE surfaces on purpose: the body writer's own
@@ -47,8 +47,8 @@ const WRITER_TIMESTAMP_RE = new RegExp(`^${WRITER_TIMESTAMP_SOURCE}$`);
  * cannot read").
  */
 const MISSION_STATUS_ID_SOURCE = '[a-z][a-z0-9]*(?:-[a-z0-9]+)*-\\d+';
-const MISSION_STATUS_ID_RE = new RegExp(`^${MISSION_STATUS_ID_SOURCE}$`);
-const CANONICAL_MISSION_STATUS_ENTRY_RE = new RegExp(
+const missionStatusIdRe = () => new RegExp(`^${MISSION_STATUS_ID_SOURCE}$`);
+const canonicalMissionStatusEntryRe = () => new RegExp(
   `^- (${MISSION_STATUS_ID_SOURCE}): (.*) \\(updated (${WRITER_TIMESTAMP_SOURCE})\\)$`
 );
 
@@ -100,7 +100,7 @@ function validateMissionStatusEntry(entry) {
   if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
     return { valid: false, reason: 'not-a-mapping' };
   }
-  if (typeof entry.id !== 'string' || !MISSION_STATUS_ID_RE.test(entry.id)) {
+  if (typeof entry.id !== 'string' || !missionStatusIdRe().test(entry.id)) {
     return { valid: false, reason: 'invalid-id' };
   }
   if (typeof entry.status !== 'string' || entry.status.trim() === '') {
@@ -140,7 +140,7 @@ function findMissionStatusSection(lines) {
 }
 
 function isWriterTimestamp(timestamp) {
-  if (!WRITER_TIMESTAMP_RE.test(timestamp)) return false;
+  if (!writerTimestampRe().test(timestamp)) return false;
   const parsed = new Date(timestamp);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString() === timestamp;
 }
@@ -381,11 +381,12 @@ export function recoverFrontmatterMissionStatusDetailed(frontmatter, body) {
   const entries = [];
   const ids = new Set();
   const skipped = [];
+  const entryRe = canonicalMissionStatusEntryRe();
   for (let i = section.headingIdx + 1; i < section.sectionEnd; i++) {
     const line = lines[i];
     if (line.trim() === '') continue;
 
-    const match = CANONICAL_MISSION_STATUS_ENTRY_RE.exec(line);
+    const match = entryRe.exec(line);
     if (match === null) {
       skipped.push({ line, reason: 'non-canonical' });
       continue;
@@ -487,7 +488,7 @@ export function setMissionStatus(contents, taskId, status) {
  *
  * There are FIVE ways this function declines to write, and until 2026-08-28
  * `setMissionStatusOnDisk` could only name ONE of them — it re-tested
- * `MISSION_STATUS_ID_RE` itself and warned on the grammar case alone. The other
+ * `missionStatusIdRe()` itself and warned on the grammar case alone. The other
  * four (`contents` not a string, a missing/non-string `taskId`, a
  * missing/non-string `status`, STATE.md that does not parse) returned `contents`
  * unchanged, which `writeStateMd` reports as `written: false` — byte-identical
@@ -509,7 +510,7 @@ export function setMissionStatus(contents, taskId, status) {
 export function setMissionStatusDetailed(contents, taskId, status) {
   if (typeof contents !== 'string') return { contents, refused: 'bad-contents', skipped: [] };
   if (!taskId || typeof taskId !== 'string') return { contents, refused: 'bad-id', skipped: [] };
-  if (!MISSION_STATUS_ID_RE.test(taskId)) return { contents, refused: 'id-grammar', skipped: [] };
+  if (!missionStatusIdRe().test(taskId)) return { contents, refused: 'id-grammar', skipped: [] };
   if (!status || typeof status !== 'string') return { contents, refused: 'bad-status', skipped: [] };
   const parsed = parseStateMd(contents);
   if (parsed === null) return { contents, refused: 'unparseable', skipped: [] };
@@ -660,7 +661,7 @@ const REFUSAL_REASONS = Object.freeze({
  * are pre-existing body content, not a defect in THIS write.
  *
  * The refusal WARN is the same seam applied to the OTHER silence. It used to
- * re-test `MISSION_STATUS_ID_RE` here and so covered 1 of the 5 ways
+ * re-test `missionStatusIdRe()` here and so covered 1 of the 5 ways
  * `setMissionStatus` declines; it now reads `refused` off
  * `setMissionStatusDetailed` and covers all five. Exactly ONE line is written
  * per call: a refusal means nothing was written, so the skipped-lines report

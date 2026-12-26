@@ -14,7 +14,7 @@
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
 
-const IS_WINDOWS = process.platform === 'win32';
+const isWindows = () => process.platform === 'win32';
 
 /**
  * Documented attack patterns covered by isPathInside.
@@ -44,7 +44,7 @@ function _assertNonEmptyString(value, fnName, argName) {
 function _normalizeForCompare(p) {
   // Locale-stable lowercasing on Windows to match filesystem case-insensitivity.
   // toLocaleLowerCase('en-US') avoids Turkish-I style divergence from toLowerCase().
-  return IS_WINDOWS ? p.toLocaleLowerCase('en-US') : p;
+  return isWindows() ? p.toLocaleLowerCase('en-US') : p;
 }
 
 /**
@@ -63,7 +63,7 @@ export function isPathInside(child, parent) {
   _assertNonEmptyString(parent, 'isPathInside', 'parent');
 
   // Unconditionally reject UNC paths on Windows as child input.
-  if (IS_WINDOWS && (child.startsWith('\\\\') || child.startsWith('//'))) {
+  if (isWindows() && (child.startsWith('\\\\') || child.startsWith('//'))) {
     return false;
   }
 
@@ -129,7 +129,7 @@ export function normalizeCase(p) {
 export function sameDrive(a, b) {
   _assertNonEmptyString(a, 'sameDrive', 'a');
   _assertNonEmptyString(b, 'sameDrive', 'b');
-  if (!IS_WINDOWS) return true;
+  if (!isWindows()) return true;
   const rootA = path.parse(path.resolve(a)).root.toLowerCase();
   const rootB = path.parse(path.resolve(b)).root.toLowerCase();
   return rootA === rootB;

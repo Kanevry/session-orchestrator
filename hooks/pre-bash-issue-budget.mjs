@@ -504,13 +504,16 @@ async function main() {
 
 // Entry guard (#1393): run only as the node script the harness execs — a bare
 // `import()` must run no handler and must not exit the importing process.
-if (isMainModule(import.meta.url)) {
+if (isMainModule(import.meta.url)) runHook();
+
+/** The entry body; `hooks/dispatch.mjs` calls it without the guard above. */
+export async function runHook() {
   // Opt-out per session via SO_DISABLED_HOOKS=pre-bash-issue-budget; the
   // "minimal"/"off" profiles disable it like every other non-core hook.
   if (!shouldRunHook('pre-bash-issue-budget')) process.exit(0);
 
   // Top-level error handler — fail open, same posture as the sibling hooks.
-  main().catch((e) => {
+  return main().catch((e) => {
     process.stderr.write(
       `⚠ pre-bash-issue-budget: internal error — ${e?.message || e}\n`,
     );
