@@ -25,6 +25,10 @@ type Receipt = { aktion: 'aussenwirkung' | 'kollision'; tool: string; text: stri
 type Assessed = { hit: Outward; cwd: string | null; facts: PushFacts | null; needs: boolean }
 
 const CONFIRM_WINDOW_MS = 30_000
+// A timer may fire a few milliseconds before the wall clock shows its full time.
+const TIMER_SLACK_MS = 50
+// Why the last measurement failed; each refresh replaces them.
+const REFRESH_REASONS = ['not-configured', 'refresh-failed', 'collector-failed', 'invalid-snapshot', 'timeout-collector', 'timeout-plugin-list']
 // Ceiling for retrying `claude plugin list` without a Session Orchestrator root (F13): an install made mid-session shows
 // within 5 minutes, `so-hud.mjs --register-root` at the next refresh (that file is read every time). Revisit if 5 minutes is too slow.
 const PLUGIN_LIST_RETRY_MS = 5 * 60_000
@@ -99,11 +103,35 @@ export const register: Register = (on, options) => {
   let pluginListAt: number | null = null
   // The home beacon-io and `so-hud.mjs --register-root` write under (os.homedir()), from `identity` (GH#104).
   let helperHome: string | null = null
+  // Whether the last `claude plugin list` used up its limit, so the reason stays until the next try.
+  let pluginListTimedOut = false
   // The limit of each beacon-io, plugin-list and collector call (GH#101), read once from SO_HUD_TIMEOUT_MS.
   let timeoutMs: number | null = null
   const limit = async (io: IO) => timeoutMs ??= processTimeoutMs(await io.timeoutEnv())
+  // One call under that limit. A call that fails once its limit is used up, by rejecting or with an exit code, throws
+  // `timeout-<who>` instead (GH#101): judged by the clock, so no wording or exit code of the host is assumed.
+  const limited = async (io: IO, who: 'collector' | 'plugin-list' | 'beacon', argv: string[], init: { stdin?: string } = {}) => {
+    const ms = await limit(io)
+    const started = await io.now()
+    const usedUp = async () => await io.now() - started >= ms - TIMER_SLACK_MS
+    let result: Awaited<ReturnType<IO['run']>>
+    try { result = await io.run(argv, { ...init, timeoutMs: ms }) }
+    catch (error) {
+      if (await usedUp()) throw new Error(`timeout-${who}`)
+      throw error
+    }
+    if (result.exitCode !== 0 && await usedUp()) throw new Error(`timeout-${who}`)
+    return result
+  }
   const helper = async (io: IO, action: string, id = '', input: unknown = null) => {
-    const result = await io.run(['node', `${io.pluginRoot()}/hooks/beacon-io.mjs`, action, id], { stdin: JSON.stringify(input), timeoutMs: await limit(io) })
+    const result = await limited(io, 'beacon', ['node', `${io.pluginRoot()}/hooks/beacon-io.mjs`, action, id], { stdin: JSON.stringify(input) })
+      .catch((error: unknown) => {
+        // Any other failure of the helper replaces an older timeout.
+        if (error instanceof Error && error.message === 'timeout-beacon') problems.add('timeout-beacon')
+        else problems.delete('timeout-beacon')
+        throw error
+      })
+    problems.delete('timeout-beacon')
     if (result.exitCode !== 0) throw new Error('beacon-io')
     return JSON.parse(result.stdout) as unknown
   }
@@ -127,7 +155,11 @@ export const register: Register = (on, options) => {
     const now = found ? null : await io.now()
     if (now !== null && (pluginListAt === null || now - pluginListAt >= PLUGIN_LIST_RETRY_MS)) {
       pluginListAt = now
-      const result = await io.run(['claude', 'plugin', 'list', '--json'], { timeoutMs: await limit(io) })
+      pluginListTimedOut = false
+      const result = await limited(io, 'plugin-list', ['claude', 'plugin', 'list', '--json']).catch((error: unknown) => {
+        pluginListTimedOut = error instanceof Error && error.message === 'timeout-plugin-list'
+        throw error
+      })
       if (result.exitCode === 0) {
         const data = JSON.parse(result.stdout)
         const rows: unknown[] = Array.isArray(data) ? data : Array.isArray(data.plugins) ? data.plugins : []
@@ -138,6 +170,8 @@ export const register: Register = (on, options) => {
       }
     }
     if (found) await io.storeSet('so-root', found)
+    // Until the next try, the miss keeps its reason: "not configured" would hide why nothing was found.
+    else if (pluginListTimedOut) throw new Error('timeout-plugin-list')
     return found
   }
   const write = async (io: IO, change: Partial<SoBeacon> = {}) => {
@@ -174,20 +208,21 @@ export const register: Register = (on, options) => {
       const argv = ['node', `${soRoot}/scripts/so-hud.mjs`, '--json', '--repo-root', await io.cwd()]
       const sid = await io.sessionId()
       const withId = sessionIdFlag && UUID_RE.test(sid)
-      let result = await io.run(withId ? [...argv, '--session-id', sid] : argv, { timeoutMs: await limit(io) })
+      let result = await limited(io, 'collector', withId ? [...argv, '--session-id', sid] : argv)
       if (withId && result.exitCode === 2) {
         sessionIdFlag = false
-        result = await io.run(argv, { timeoutMs: await limit(io) })
+        result = await limited(io, 'collector', argv)
       }
       if (result.exitCode !== 0) throw new Error('collector-failed')
       const value = JSON.parse(result.stdout) as SoSnapshot
       if (value.schema_version !== 1 || !Number.isFinite(Date.parse(value.measured_at)) || !value.wave || !value.state || !value.gate || !value.vault || !Array.isArray(value.peers) || !Array.isArray(value.degraded)) throw new Error('invalid-snapshot')
       current = value
-      for (const reason of ['not-configured', 'refresh-failed', 'collector-failed', 'invalid-snapshot']) problems.delete(reason)
+      for (const reason of REFRESH_REASONS) problems.delete(reason)
     } catch (error) {
-      for (const reason of ['not-configured', 'refresh-failed', 'collector-failed', 'invalid-snapshot']) problems.delete(reason)
+      for (const reason of REFRESH_REASONS) problems.delete(reason)
       const reason = error instanceof Error ? error.message : ''
-      problems.add(['not-configured', 'collector-failed', 'invalid-snapshot'].includes(reason) ? reason : 'refresh-failed')
+      // A beacon timeout is the helper's to set and clear, not a reason of this measurement.
+      problems.add(REFRESH_REASONS.includes(reason) ? reason : 'refresh-failed')
     }
     finally { refreshing = false }
     try {
@@ -423,7 +458,7 @@ export const register: Register = (on, options) => {
     await initialize(io, e.cwd)
     const updateUI = async () => {
       if (interactive && !ending) {
-        $.ui.status(statusText(await snapshot(io), profile, language, [...problems]))
+        $.ui.status(statusText(await snapshot(io), profile, language, [...problems], timeoutMs ?? undefined))
         $.ui.invalidate('ui.render')
       }
     }
@@ -441,7 +476,7 @@ export const register: Register = (on, options) => {
       await initialize(io, await io.cwd())
       const updateUI = async () => {
         if (interactive && !ending) {
-          $.ui.status(statusText(await snapshot(io), profile, language, [...problems]))
+          $.ui.status(statusText(await snapshot(io), profile, language, [...problems], timeoutMs ?? undefined))
           $.ui.invalidate('ui.render')
         }
       }
@@ -467,7 +502,7 @@ export const register: Register = (on, options) => {
     if (passed.has(id)) return { deny: t.again }
     const args = e as unknown as Record<string, unknown>
     const command = COMMAND_TOOLS.has(e.tool) && typeof args.command === 'string' ? args.command : null
-    const traps = command === null ? [] : findTraps(command)
+    const traps = command === null ? [] : findTraps(command, e.tool === 'PowerShell')
     const outward = command === null ? [] : classifyAllOutward(command)
     classes.set(id, { outward: outward.length > 0, sec008: traps.some(trap => trap.klasse === 'sec008') })
     const done = <T,>(value: T): T => { classes.delete(id); return value }
@@ -658,7 +693,7 @@ export const register: Register = (on, options) => {
     let lines: string[] = []
     try {
       const usage = await io.usage()
-      lines = findings(await snapshot(io), usage.context, own?.letzter_request_at ?? null, await io.now(), [...problems], language)
+      lines = findings(await snapshot(io), usage.context, own?.letzter_request_at ?? null, await io.now(), [...problems], language, timeoutMs ?? undefined)
     } catch { /* the profile band still draws */ }
     const showProfile = opened || (chosen === false && !dismissed)
     if (!lines.length && !showProfile) return below

@@ -385,8 +385,9 @@ Dispatch the session-reviewer agent to verify implementation quality before the 
 - `priority`: critical, high, medium, low, or `null` when there is none. Any other value becomes its own issue.
 - `originIssue`: `null` when there is none. `originStaysOpen`: `true` only when this close does NOT close that issue (1.1 decides) and no commit or MR of this session carries `Closes #N` for it, which closes it after the checklist was written.
 - `existing: true`: an issue for exactly this item stays open, so nothing new is filed (a Phase 1.3 item).
+- `confidential: true` keeps an unresolved item in its own confidential issue. Never put it on a shared checklist.
 - `carryover: true`: SPIRAL/FAILED, unfinished planned work (1.2) and planned work that never started and has no issue of its own (1.3); it keeps its own ticket, never a checklist line.
-- `noTicket: true`: every MED/LOW review or discovery finding (#617), unless the operator asked for a ticket.
+- `noTicket: true`: every MED/LOW review or discovery finding (#617), unless the operator asked for a ticket. With `issue-budget.small-findings: collect` such a finding becomes a line in the origin or collector issue instead of a `report`.
 - `attempts`: earlier failed tries at this task.
 
 **2. Plan (mechanical).**
@@ -409,9 +410,9 @@ A coordinator-direct session (housekeeping, Express Path) starts no agent wave a
 
 | `disposition` | Phase 5 does |
 |---|---|
-| `issue` | step 3 files its own issue (carryover, security, owner decision, not classified, unknown priority; from medium up also foreign scope, contract change, blocked, failed twice; a `noTicket` finding below high is a `report` instead) |
+| `issue` | step 3 files its own issue (carryover, security, owner decision, not classified, unknown priority; from medium up, with `issue-budget.small-findings: collect` from high up, also foreign scope, contract change, blocked, failed twice; a `noTicket` finding below high is a `report` instead, with `collect` a `checklist` or `collector` line) |
 | `checklist` | step 3 adds a line to the origin issue, which stays open; no new issue |
-| `collector` | low or unprioritised, and the origin issue is closed by this close or there is none: step 3b adds a line to the one `[Backlog-Sammel]` collector, naming the origin issue |
+| `collector` | low or unprioritised (`small-findings: collect`: also medium), and the origin issue is closed by this close or there is none: step 3b adds a line to the one `[Backlog-Sammel]` collector, naming the origin issue |
 | `keep` | nothing new; the existing issue stays open |
 | `report` | nothing; the Final Report lists it, a review finding under "Unresolved Review Findings", a discovery finding under "Discovery Findings (deferred)" |
 

@@ -97,6 +97,8 @@ const runnerLibraries = new Set([
 ]);
 
 export const RUNNER_API = 'scripts/lib/skill-api.mjs';
+// Loaded by RUNNER_API only, never named in a guide.
+export const UX_GRILL_API = 'scripts/lib/skill-api-ux-grill.mjs';
 
 function runnerMention(file, value, libraries) {
   if (!/^skills\/(?:test-runner|ux-grill|evolve|persona-panel)\//.test(file)) return;

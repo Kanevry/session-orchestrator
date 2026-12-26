@@ -78,11 +78,9 @@ export function classifyVersionMismatch(lockVer, currentVer) {
 /**
  * Checks .orchestrator/bootstrap.lock for freshness and plugin-version drift.
  *
- * Tiered severity:
- *   info  — ageDays < 30 AND (no version mismatch OR patch/minor-only mismatch)
- *   warn  — ageDays 30..89 OR non-parseable version mismatch
- *   alert — ageDays >= 90 OR bootstrappedAt unparseable OR lock missing
- *           OR major plugin-version mismatch
+ * Age is informational. A missing or unreadable lock or timestamp raises
+ * an alert, as does a major version mismatch. Unparseable version
+ * mismatches raise a warning.
  *
  * Legacy lock support: if `bootstrapped-at` is absent, falls back to
  * `timestamp` (present in all pre-#186 locks). If both absent, severity=alert.
@@ -98,13 +96,8 @@ export function classifyVersionMismatch(lockVer, currentVer) {
  * (`details.bootstrappedAt`/`details.pluginVersion` always report the
  * ORIGINAL values, unchanged by a refresh).
  *
- * `details.reason` names the single highest-severity contributor driving the
- * returned severity: `'missing-repoRoot' | 'missing' | 'read-error' |
- * 'stale-age' | 'unparseable-timestamp' | 'version-mismatch-major' |
- * 'version-mismatch-unparseable' | null` (null when severity is `'info'`).
- * When both age and version-drift would independently raise severity, the
- * higher-ranked contributor wins (alert > warn > info); a tie is broken in
- * favor of the age reason.
+ * `details.reason` is null for info. A missing or invalid timestamp
+ * takes precedence over version drift.
  *
  * @param {{repoRoot: string, currentPluginVersion?: string, now?: number}} opts
  * @returns {{ok: boolean, severity: 'info'|'warn'|'alert', message: string, details: object}}
@@ -195,48 +188,17 @@ export function checkBootstrapLockFreshness({
 
   let severity = 'info';
 
-  // #57 — reason-aware tiering. `reason` names the single HIGHEST-severity
-  // contributor (age vs. version-drift) so downstream prose can recommend the
-  // right remediation instead of always pointing at --retroactive. Rank:
-  // alert=2, warn=1, info=0, none=-1. `considerReason` only replaces the
-  // current pick on a STRICT rank increase, so calling the age contributor
-  // before the version contributor implements "tie → age reason".
   let reason = null;
-  let reasonRank = -1;
-  const rank = (s) => (s === 'alert' ? 2 : s === 'warn' ? 1 : s === 'info' ? 0 : -1);
-  const considerReason = (candidateSeverity, candidateReason) => {
-    const r = rank(candidateSeverity);
-    if (r > reasonRank) {
-      reasonRank = r;
-      reason = candidateReason;
-    }
-  };
-
-  // Age-based escalation.
-  if (ageDays !== null && ageDays >= 30) {
-    severity = 'warn';
-    considerReason('warn', 'stale-age');
-  }
-  if (ageDays !== null && ageDays >= 90) {
-    severity = 'alert';
-    considerReason('alert', 'stale-age');
-  }
   if (ageDays === null) {
     severity = 'alert';
-    considerReason('alert', 'unparseable-timestamp');
-  }
-
-  // Version-mismatch escalation (only when mismatch detected).
-  if (versionMismatch && versionMismatchSeverity === 'warn') {
-    if (severity === 'info') severity = 'warn';
-    considerReason('warn', 'version-mismatch-unparseable');
-  }
-  if (versionMismatch && versionMismatchSeverity === 'alert') {
+    reason = 'unparseable-timestamp';
+  } else if (versionMismatchSeverity === 'alert') {
     severity = 'alert';
-    considerReason('alert', 'version-mismatch-major');
+    reason = 'version-mismatch-major';
+  } else if (versionMismatchSeverity === 'warn') {
+    severity = 'warn';
+    reason = 'version-mismatch-unparseable';
   }
-  // 'info'-classified mismatches (minor/patch) do NOT raise severity beyond
-  // whatever age already determined, and do not contribute a reason.
 
   return {
     ok: severity === 'info',

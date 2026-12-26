@@ -31,6 +31,9 @@
  *      unmeasured on the affected route and viewport. An `a11y:color` skip does
  *      the same for the axe colour rules (#2357), an `eval:primary-action` skip
  *      for `primary-action-cut-off` (#2344).
+ *      A redirect leaves no skip: `/app` that ended on `/login` was measured, but
+ *      as another page. A missing finding counts as fixed only if its route ended
+ *      on the same page in both runs, per viewport (#2429).
  *
  * Exports:
  *   compareFingerprints(previousFindings, currentFindings)
@@ -199,6 +202,24 @@ function unmeasuredMatcher(skipped, currentFindings) {
   };
 }
 
+/**
+ * Look up where a finding's route ended in one run: the redirect target on that
+ * viewport, else `null`. Answers `null` instead of a function when the run
+ * recorded no redirect.
+ *
+ * BV-004 ceiling: a missing finding stays `unmeasured` for good on a route that
+ * always redirects if its record is older than `redirects` (it reads as not
+ * redirected) or if the target changes with each run (`/d/1`, `/d/2`). Revisit if
+ * that shows up in a real ledger.
+ */
+function landingLookup(record) {
+  const redirects = (record?.route_coverage?.routes ?? []).flatMap((route) => (route.redirects ?? []).map(({ viewport, to }) => ({
+    prefix: `${locatorPart(route.path)}|${locatorPart(viewport)}|`.slice(0, LOCATOR_MAX_LENGTH), to,
+  })));
+  if (redirects.length === 0) return null;
+  return ({ locator }) => redirects.find(({ prefix }) => String(locator).startsWith(prefix))?.to ?? null;
+}
+
 function hasPrefix(locator, prefixes) {
   // Long stored locators can end before the viewport or its separator.
   for (const prefix of prefixes) {
@@ -233,8 +254,8 @@ function viewportInLocator(locator) {
  *   recordUpdated: number, skippedLines: {current: number, previous: number, ledger: number}
  * }} `fixed` carries FIXED-OR-RUBRIC-CHANGED semantics whenever
  *   `rubricChanged` is true (see module header). `unmeasured` carries previous
- *   findings whose scope this run did not fully measure — they are
- *   NOT in `fixed` and NOT in `persisting`.
+ *   findings whose scope this run did not fully measure, or whose route ended on
+ *   another page — they are NOT in `fixed` and NOT in `persisting`.
  * @throws {TypeError} when `manifestHash`/`build` can be resolved from neither
  *   the arguments nor the ledger — comparing without a compare key would silently
  *   pick an unrelated run as the baseline.
@@ -264,6 +285,8 @@ export function compareRuns({ repoRoot, runId, manifestHash, build, rubricHash, 
 
   const currentRead = readFindings(repoRoot, runId);
   const previousFindings = new Map();
+  const previousLandings = new Map();
+  const landedNow = landingLookup(currentRecord);
   const baselineRubricHashes = new Set();
   const gaps = [];
   let previousRecord = null;
@@ -281,15 +304,23 @@ export function compareRuns({ repoRoot, runId, manifestHash, build, rubricHash, 
     }
     const previousRead = readFindings(repoRoot, record.run_id);
     previousSkippedLines += previousRead.skippedLines;
+    const landedOn = landingLookup(record);
     for (const [fingerprint, finding] of indexByFingerprint(previousRead.findings)) {
-      if (!previousFindings.has(fingerprint) && gaps.every((isGap) => isGap(finding))) {
-        previousFindings.set(fingerprint, finding);
-        baselineRubricHashes.add(record.rubric_hash);
+      const landing = landedOn?.(finding) ?? null;
+      if (!gaps.every((isGap) => isGap(finding, landing))) continue;
+      // A page-wide finding can have one fingerprint on both pages: keep every
+      // page it is still open on.
+      if (previousFindings.has(fingerprint)) {
+        previousLandings.get(fingerprint).add(landing);
+        continue;
       }
+      previousFindings.set(fingerprint, finding);
+      previousLandings.set(fingerprint, new Set([landing]));
+      baselineRubricHashes.add(record.rubric_hash);
     }
-    const isGap = unmeasuredMatcher(record.skipped, previousRead.findings);
-    if (!isGap) break;
-    gaps.push(isGap);
+    const isSkipped = unmeasuredMatcher(record.skipped, previousRead.findings);
+    if (!isSkipped && !landedOn && !landedNow) break;
+    gaps.push((finding, landing) => isSkipped?.(finding) || (landedOn?.(finding) ?? null) !== landing);
   }
   // A first run reports every measured finding as new.
   const result = previousRecord === null
@@ -299,7 +330,9 @@ export function compareRuns({ repoRoot, runId, manifestHash, build, rubricHash, 
   const unmeasured = [];
   const fixed = [];
   for (const finding of result.fixed) {
-    (isUnmeasured?.(finding) ? unmeasured : fixed).push(finding);
+    const landing = landedNow?.(finding) ?? null;
+    const otherPage = [...previousLandings.get(finding.fingerprint)].some((previous) => previous !== landing);
+    (otherPage || isUnmeasured?.(finding) ? unmeasured : fixed).push(finding);
   }
 
   const counts = { new: result.new.length, persisting: result.persisting.length, fixed: fixed.length };

@@ -15,7 +15,9 @@
  * ## Fleet safety — allow is the default, deny is the exception
  *
  * This hook runs on EVERY Edit/Write/MultiEdit/Bash call of every session on the
- * host. Only a positively identified `.orchestrator/STATE.md` target is denied.
+ * host. Only a positively identified `.orchestrator/STATE.md` target is denied,
+ * plus a shell command that names both parts of that path and is too long to read
+ * safely (#2586, `oversizedCommand()` in `scripts/lib/command-blocker.mjs`).
  * Every internal failure — empty or unparsable stdin, a missing `tool_input`, an
  * unknown `tool_name`, a repo module that fails to import, a parser throw — exits
  * 0 with no decision (allow). Repo modules are imported lazily inside `main()` so
@@ -138,6 +140,7 @@ function stateDirOverrideIsOrchestrator() {
 
 /**
  * Collect the `.orchestrator/STATE.md` targets of this payload (empty = allow).
+ * A command that names the path but is too long to split is denied right here.
  *
  * @param {Record<string, unknown>} input
  * @returns {Promise<string[]>}
@@ -149,10 +152,22 @@ async function findViolations(input) {
   if (FILE_TOOLS.has(input.tool_name)) {
     return isOrchestratorStateMd(toolInput.file_path) ? [toolInput.file_path] : [];
   }
-  const { isShellCommandTool } = await import('../scripts/lib/io.mjs');
+  const { isShellCommandTool, emitDeny } = await import('../scripts/lib/io.mjs');
   if (isShellCommandTool(input.tool_name)) {
     const command = toolInput.command;
     if (typeof command !== 'string' || !/STATE\.md/i.test(command)) return [];
+    // The size bound (#2032) comes before the split: past it the split takes
+    // seconds, and a deny the destructive guard has already given waits for it.
+    // That guard may be switched off, so this one answers for its own path.
+    const { oversizedCommand } = await import('../scripts/lib/command-blocker.mjs');
+    const oversized = oversizedCommand(command);
+    if (oversized !== null) {
+      if (!/\.orchestrator/i.test(command)) return [];
+      return emitDeny(
+        `${HOOK_NAME} blocked this command because it cannot tell whether it writes .orchestrator/STATE.md: ${oversized}.`,
+        'Split the command into smaller, simpler Bash calls and retry.',
+      );
+    }
     const { extractBashWriteTargets } = await import('../scripts/lib/scope-gate.mjs');
     const cwd = typeof input.cwd === 'string' ? input.cwd : undefined;
     return extractBashWriteTargets(command, { cwd }).filter(isOrchestratorStateMd);

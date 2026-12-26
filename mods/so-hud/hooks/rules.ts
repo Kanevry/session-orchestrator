@@ -2589,13 +2589,59 @@ const ENV_DRIVE = /^(?:-[A-Za-z]+:)?env:[\\/]?(.*)$/i
 // for the full call (`rg '[Environment]::GetEnvironmentVariables()'`) is refused too; revisit if that shows up.
 const ENV_METHOD = /(?<!=\s*)\[(?:System\.)?Environment\]::GetEnvironmentVariable(s?)\s*\(\s*([^),]*)/gi
 
+// What PowerShell's groups are cut on (GH#99), in one left-to-right pass: a match of one character is a bracket and
+// becomes a statement break, every longer match stays as written. Kept: quoted strings; `${…}`; the group on the right
+// of an assignment or a loop's `in`, also behind a cast or a command (`$x = [string](gc .env)`, `$s = { … }`: nothing is
+// printed); an assigned `if (…) { … } else { … }` whose blocks do not write to the host; a condition (`if (…)`); and a group of which only `.Count`, `.Length` or `.Name` is read; a flat hashtable
+// literal (`@{ type = '.env' }` is data).
+// NAMED CEILING (BV-004): no parser, so a group inside a string
+// (`"$(gc .env)"`), a here-string with a quote of its own and nesting past these shapes are read as before.
+const POWERSHELL_GROUP = /'[^']*'|"(?:[^"`]|`[\s\S])*"?|\$\{[^{}$]*\}|\$\w+[ \t]+in[ \t]+[$@]?\(|@\{[ \t]*\w+[ \t]*=(?:[^{}()'"]|'[^']*'|"[^"]*")*\}|=[ \t]*if[ \t]*\((?:[^()'"]|'[^']*'|"[^"]*"|\([^()]*\))*\)\s*\{(?![^{}]*\b(?:Write-(?!Output)|Out-Host))[^{}]*\}(?:\s*else\s*\{(?![^{}]*\b(?:Write-(?!Output)|Out-Host))[^{}]*\})?|=[^=;|&(){}'"\n]*[({]|\b(?:if|elseif|while)[ \t]*\((?:[^()'"]|'[^']*'|"[^"]*"|\((?:[^()'"]|'[^']*'|"[^"]*"|\([^()]*\))*\))*\)|\((?:[^()'"]|'[^']*'|"[^"]*")*\)\.(?:Count|Length|Name)\b|[(){}]/gi
+// The traps a group can hide that the cut brings out. A `$env:` value is judged with script blocks cut only: cut at
+// parentheses too, an argument such as `IsNullOrEmpty($env:X_TOKEN)` would read as a statement that prints it.
+const GROUP_TRAPS: ReadonlySet<string> = new Set(['sec008-env-datei', 'sec008-env-dump'])
+// `[IO.File]::ReadAllText('.env')` and its siblings (GH#99), outside quotes, not on the right of an assignment (also
+// behind a cast or a command), not after a loop's `in` and not in a condition; group 1 is the method, group 2 the
+// path as written. A path built by an expression or held in a variable is not read.
+const DOTNET_READ = /'[^']*'|"(?:[^"`]|`[\s\S])*"?|\[(?<!(?:=\s*|=[^=;|&(){}'"\n]{0,200}[(\]][ \t]*|\b(?:if|elseif|while)[ \t]*\([^{};\n]{0,200}|\$\w+[ \t]+in[ \t]+[$@]?\(?[ \t]*)\[)(?:System\.)?IO\.File\]::(ReadAllText|ReadAllLines|ReadAllBytes|ReadLines)(?:Async)?[ \t]*\([ \t]*('[^'\n]*'|"[^"\n]*"|[^),\s]+)/gi
+
+/** The `.env` reads through .NET in a PowerShell command. */
+function dotnetReadTraps(line: string): Trap[] {
+  for (const m of line.matchAll(DOTNET_READ)) {
+    const file = (m[2] ?? '').replace(/^["']|["']$/g, '')
+    // Only the count or the length read off the call prints no content.
+    if (m[1] === undefined || !isEnvFile(file) || /^[^()]*\)\.(?:Count|Length)\b/.test(line.slice(m.index + m[0].length))) continue
+    return [{
+      id: 'sec008-env-datei',
+      klasse: 'sec008',
+      title: `[IO.File]::${m[1]}(${file})`,
+      why: 'Gibt Secret-Werte in Transkript und Log aus (SEC-008: never emit, do not mask).',
+      whyEn: 'Prints secret values into the transcript and the log (SEC-008: never emit, do not mask).',
+      fix: `sed -n 's/^\\([A-Z_][A-Z0-9_]*\\)=.*/\\1/p' ${file}   # nur die Schlüssel`,
+      fixEn: `sed -n 's/^\\([A-Z_][A-Z0-9_]*\\)=.*/\\1/p' ${file}   # key names only`,
+    }]
+  }
+  return []
+}
+
 /**
  * Every trap the rules name in a shell command, once per id, in reading order. All of them, not the
  * first: on `locker` a `regel` trap only warns, so `git add -A && cat .env` must still carry the SEC-008 one.
+ * `powershell`: the command is PowerShell's, so its groups and .NET reads are looked into as well (GH#99).
  */
-export function findTraps(command: string): Trap[] {
-  const line = powerShellEnv(dataView(joinContinuations(command)))
+export function findTraps(command: string, powershell = false): Trap[] {
+  const view = dataView(joinContinuations(command))
+  const line = powerShellEnv(view)
   const found = collectTraps(line, 0, line, new Set(), command)
+  if (powershell) {
+    const cut = view.replace(POWERSHELL_GROUP, match => (match.length === 1 ? ';' : match))
+      // A constant string alone as a statement is text in PowerShell, not the shell's `set` or `env`.
+      .replace(/(^|[;\n])[ \t]*(?:'[^']*'|"[^"$`]*")(?=[ \t\r]*(?:[;\n]|$))/g, '$1')
+    if (cut !== view) found.push(...collectTraps(cut, 0, cut).filter(trap => GROUP_TRAPS.has(trap.id)))
+    const blocks = powerShellEnv(view.replace(POWERSHELL_GROUP, match => (match === '{' || match === '}' ? ';' : match)))
+    if (blocks !== line) found.push(...collectTraps(blocks, 0, blocks).filter(trap => trap.id === 'sec008-echo-secret'))
+    found.push(...dotnetReadTraps(view))
+  }
   return found.filter((trap, i) => found.findIndex(other => other.id === trap.id) === i)
 }
 

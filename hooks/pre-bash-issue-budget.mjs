@@ -17,6 +17,9 @@
  * Decision flow:
  *   G1 tool filter — Bash and Monitor are gated.
  *   G2 command is a non-empty string.
+ *   G2b size (#2586) — a command past the blocker's size bound is not split. If
+ *      it names `gh`/`glab` and "issue", its creates cannot be counted:
+ *      `strict` → deny, `warn` → allow with a notice, `off` → allow.
  *   G3 matcher — `gh|glab … issue create|new` plus the REST route
  *      (`gh|glab api … /issues`, #1163) only. PR/MR creation passes.
  *      Verb-resolved since #1145, so a wrapped (`nohup`), absolute-path or
@@ -28,6 +31,11 @@
  *      of issues (#1145). `strict` → deny; `warn` → allow with an explicit
  *      undercount notice. See the block comment above formatLoopDenyReason for
  *      why not "charge 1".
+ *   G4b small findings — with `small-findings: collect`, a create whose labels say
+ *      `priority::low` or no priority at all gets no issue of its own. `strict` →
+ *      deny, nothing charged or parked; `warn` → allow with a notice. The
+ *      exemptions of G5 and confidential issues pass, and so does a low one with
+ *      a `Planned: <reason>` line in its description: charged and recorded.
  *   G5 exemption — priority::critical / carryover class / broken-window /
  *      the overflow collector itself bypass the cap unconditionally, keeping
  *      the session-end promises at SKILL.md:319 and :1113 intact.
@@ -53,6 +61,7 @@
 import { isShellCommandTool, readStdin, emitAllow, emitDeny, emitWarn } from '../scripts/lib/io.mjs';
 import { resolveProjectDir } from '../scripts/lib/platform.mjs';
 import { readJson } from '../scripts/lib/common.mjs';
+import { oversizedCommand } from '../scripts/lib/command-blocker.mjs';
 import { findIssueCreateStatements, findLoopedIssueCreates } from './_lib/vcs-create-matcher.mjs';
 import {
   loadIssueBudgetConfig,
@@ -60,6 +69,8 @@ import {
   chargeIssueBudget,
   classifyExemption,
   formatBlockReason,
+  formatSmallFindingReason,
+  plannedReason,
   readBudgetState,
   writeBudgetState,
   budgetStatePath,
@@ -316,6 +327,26 @@ async function main() {
   const command = input?.tool_input?.command;
   if (typeof command !== 'string' || command.length === 0) return emitAllow();
 
+  // G2b — past the size bound (#2032) splitting takes seconds, and a deny the
+  // destructive guard has already given waits for this check. That guard may be
+  // switched off, so this gate decides for itself, by the rule of the loop deny
+  // above: what it cannot count it refuses, within the configured mode.
+  // NAMED CEILING (BV-004): the names are read from the raw text, so one split by
+  // quotes is missed and a mere mention counts. Revisit on a real false deny.
+  const oversized = oversizedCommand(command);
+  if (oversized !== null) {
+    if (!/\b(?:gh|glab)\b/i.test(command) || !/issue/i.test(command)) return emitAllow();
+    const { mode } = loadIssueBudgetConfig(resolveProjectDir() || process.cwd());
+    if (mode === 'off') return emitAllow();
+    if (mode === 'warn') {
+      return emitWarn(`pre-bash-issue-budget: ${oversized}; issues it creates are NOT counted (mode: warn — allowing).`);
+    }
+    return emitDeny(
+      `pre-bash-issue-budget blocked this command because it cannot count the issues it creates: ${oversized}.`,
+      'Split the command into smaller, simpler Bash calls and retry.',
+    );
+  }
+
   // G3 — shared matcher, PER STATEMENT (#1163). Only ISSUE creation is capped;
   // `pr`/`mr` create pass. An empty list is the old `!isIssueCreate(command)`
   // short-circuit, unchanged.
@@ -383,7 +414,32 @@ async function main() {
     return emitDeny(formatLoopDenyReason(config, { lane: uncountableLane }));
   }
 
+  // G4b — a deny refuses the whole command, so one small finding is enough.
+  const smallOnes = config['small-findings'] === 'collect'
+    ? statements.filter((s) => s.smallPriority !== null && !s.confidential && !classifyExemption(s.text).exempt)
+    : [];
+  // The description may stand in a file, so it is read here and only for these.
+  const planned = new Map(smallOnes.filter((s) => s.smallPriority === 'low').map((s) => {
+    const file = s.restBody?.startsWith('@') ? s.restBody.slice(1) : s.descriptionFile;
+    return [s, plannedReason(buildOverflowRecord({
+      repoRoot: projectDir,
+      description: s.description ?? (s.restBody?.startsWith('@') ? null : s.restBody),
+      descriptionFile: file,
+      cwd: input.cwd,
+      cwdChanged: s.cwdChanged,
+      command: s.text,
+      at: '',
+    }).description)];
+  }));
+  const small = smallOnes.find((s) => !planned.get(s));
   const sessionId = await resolveSessionId(input, projectDir);
+  if (small && config.mode === 'strict') {
+    return emitDeny(formatSmallFindingReason(small.smallPriority, config.overflow, sessionId));
+  }
+  const smallNotice = small
+    ? `pre-bash-issue-budget: created although it has ${small.smallPriority === 'low' ? 'a low priority' : 'no priority label'} ` +
+      '(`small-findings: collect`, mode: warn — allowing). Small findings belong in the `[Backlog-Sammel]` issue.'
+    : null;
 
   // G5 pre-flight — a Bash call is ATOMIC from this hook's point of view: a
   // deny refuses the WHOLE command, so not one of its statements runs. Charging
@@ -426,6 +482,7 @@ async function main() {
       cwdChanged: s.cwdChanged,
       toolCallId,
       statementIndex: i,
+      planned: planned.get(s) ?? null,
       config,
     }),
   );
@@ -446,7 +503,7 @@ async function main() {
       `⚠ pre-bash-issue-budget: session cap exceeded — ${verdict.count}/${verdict.max} ` +
         `issues created (mode: warn — allowing). Set \`issue-budget.mode: strict\` to enforce.\n`,
     );
-    return emitAllow();
+    return smallNotice ? emitWarn(smallNotice) : emitAllow();
   }
 
   if (exemptions.length === statements.length) return emitAllow();
@@ -494,12 +551,12 @@ async function main() {
       `pre-bash-issue-budget: bulk create ${LANE_PHRASES[uncountableLane]} charged as 1 ` +
         `(${verdict.count}/${verdict.max}) — the real number of issues this files is not ` +
         `knowable before the word list is expanded, so the count is an UNDERCOUNT. ` +
-        `Set \`issue-budget.mode: strict\` to deny this shape instead.`,
+        `Set \`issue-budget.mode: strict\` to deny this shape instead.${smallNotice ? `\n${smallNotice}` : ''}`,
     );
   }
 
   // 'allow' / 'off'
-  return emitAllow();
+  return smallNotice ? emitWarn(smallNotice) : emitAllow();
 }
 
 // Entry guard (#1393): run only as the node script the harness execs — a bare

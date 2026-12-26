@@ -178,7 +178,7 @@ Seven hooks call `emitDeny` (`grep -rln "emitDeny" hooks/`). Four bind through
 |---|---|---|---|
 | `pre-bash-destructive-guard.mjs` | `armGuard` | `command-blocker.mjs` — 7 exports: `tokenizeCommand`, `commandMatchesBlocked`, `extractRedirectTargets`, `redirectRuleMatches`, `redirectSpanEnd`, `resolveSegmentVerb`, `splitChainSegments` | healthy · DEGRADED · INACTIVE |
 | `pre-bash-sessions-ledger-guard.mjs` | `armGuard` | `command-blocker.mjs` — 3 exports: `tokenizeCommand`, `resolveSegmentVerb`, `splitChainSegments` | healthy · DEGRADED · INACTIVE |
-| `enforce-commands.mjs` | `armGuard` | `command-blocker.mjs` — 2 exports: `commandMatchesBlocked`, `suggestForCommandBlock` | healthy · DEGRADED (shape-check door only, see below) · INACTIVE |
+| `enforce-commands.mjs` | `armGuard` | `command-blocker.mjs` — 7 exports: `commandMatchesBlocked`, `suggestForCommandBlock`, `neutralizeQuotedJq`, `tokenizeCommand`, `splitChainSegments`, `resolveSegmentVerb`, `extractDeleteTargets` | healthy · DEGRADED (shape-check door only, see below) · INACTIVE |
 | `enforce-scope.mjs` | `armGuard` | none (`headFallback` on 0/5 entries; 3 modules dependency-free, 2 carry relative imports) | healthy · INACTIVE only |
 | `pre-task-scope-disjoint.mjs` (#1020) | `armGuard` | none | healthy · INACTIVE only |
 | `config-protection.mjs` | static `import` | — | healthy · silent disarm (pre-#992 exposure) |

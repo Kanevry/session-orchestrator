@@ -25,6 +25,7 @@
  *   appendRunRecord(repoRoot, record)
  *   readRunRecords(repoRoot, {manifestHash, build, limit})
  *   findPreviousRun(repoRoot, {manifestHash, build, beforeRunId})
+ *   routeCoverage(repoRoot, {declared, measured, redirected, timestamp})
  *   updateRunRecordCompare(repoRoot, runId, compare)
  *   readFindings(repoRoot, runId)
  */
@@ -200,6 +201,57 @@ export function findPreviousRun(repoRoot, { manifestHash, build, beforeRunId } =
     return record;
   }
   return null;
+}
+
+/**
+ * Which manifest routes this run measured, and when each was last measured.
+ *
+ * `last_measured` comes from this run or else from the newest ledger record
+ * that knows the route, across manifest hashes and builds: the question is when
+ * the route was last looked at, not whether two runs are comparable. A record
+ * written before `route_coverage` existed only lists the routes it opened; its
+ * timestamp counts for those.
+ *
+ * @param {string} repoRoot
+ * @param {object} opts
+ * @param {string[]} opts.declared - route paths of the manifest
+ * @param {Set<string>} opts.measured - paths this run measured
+ * @param {Map<string,Array<{viewport: string, to: string}>>} opts.redirected - path →
+ *   where it ended instead, one entry per viewport that redirected
+ * @param {string} opts.timestamp - this run's timestamp
+ * @returns {{declared: number, measured: number, redirected: number,
+ *   routes: Array<{path: string, measured: boolean, last_measured: string|null,
+ *     redirected_to?: string, redirects?: Array<{viewport: string, to: string}>}>}}
+ *   the top-level `redirected` counts routes that redirected and were not measured;
+ *   `redirected_to` is the last of `redirects`
+ */
+export function routeCoverage(repoRoot, { declared, measured, redirected, timestamp }) {
+  const { records } = readRunRecords(repoRoot, { limit: Infinity });
+  const lastSeen = (route) => {
+    for (let i = records.length - 1; i >= 0; i -= 1) {
+      const record = records[i];
+      let seen = null;
+      if (record.route_coverage) {
+        seen = record.route_coverage.routes?.find((entry) => entry?.path === route)?.last_measured;
+      } else if (Array.isArray(record.routes) && record.routes.includes(route)) {
+        seen = record.timestamp;
+      }
+      if (typeof seen === 'string') return seen;
+    }
+    return null;
+  };
+  const routes = [...new Set(declared)].map((route) => ({
+    path: route,
+    measured: measured.has(route),
+    last_measured: measured.has(route) ? timestamp : lastSeen(route),
+    ...(redirected.has(route) ? { redirected_to: redirected.get(route).at(-1).to, redirects: redirected.get(route) } : {}),
+  }));
+  return {
+    declared: routes.length,
+    measured: routes.filter((r) => r.measured).length,
+    redirected: routes.filter((r) => !r.measured && r.redirected_to !== undefined).length,
+    routes,
+  };
 }
 
 /**

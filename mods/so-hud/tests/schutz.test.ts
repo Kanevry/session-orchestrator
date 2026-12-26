@@ -174,7 +174,11 @@ for (const command of ['Get-Content .env', 'gc .env', 'type .env', 'Get-ChildIte
   'Get-Content .\\.env.local', 'gc .\\.env.production', 'type .\\config\\.env.local', 'Get-Content ..\\.env.local', 'Get-Content C:\\Users\\b\\proj\\.env | Select -First 3',
   '"tok: $env:GITHUB_TOKEN"', 'Get-ChildItem Env: | Select-Object Name, Value', 'Get-ChildItem Env: | Format-List',
   // A `-Name` that is a switch's value or a quoted string, or a names listing piped on, is no names-only listing.
-  "gci Env: -Exclude '-Name'", "Get-ChildItem Env: -Filter '-Name'", 'Get-ChildItem Env: "-Name"', 'Get-ChildItem Env: -Name | % { (Get-Item "Env:$_").Value }']) {
+  "gci Env: -Exclude '-Name'", "Get-ChildItem Env: -Filter '-Name'", 'Get-ChildItem Env: "-Name"', 'Get-ChildItem Env: -Name | % { (Get-Item "Env:$_").Value }',
+  // Script blocks, parenthesised and subexpression forms, and .NET file reads.
+  'if ($true) { Get-ChildItem Env: }', 'if ($true) { Write-Output $env:GITHUB_TOKEN }', 'if ($true) { $env:GITHUB_TOKEN }', '1..1 | % { gc .env }', '(Get-ChildItem Env:).Value', '$(Get-ChildItem Env:)', '@(Get-Content .env)', "[IO.File]::ReadAllText('.env')", 'Write-Output ([System.IO.File]::ReadAllLines("$PWD\\.env.local"))',
+  // An assignment does not catch what a block writes to the host, and a condition ends at its statement.
+  '$x = if ($true) { Write-Host $env:GITHUB_TOKEN } else { 1 }', '$x = if ($true) { 1 }; gc .env', "do { 1 } while (0); [IO.File]::ReadAllText('.env')"]) {
   test(`PowerShell ${command} is refused like cat .env; core never runs`, opts(), async ($, on) => {
     const w = world(on)
     expect(JSON.stringify(await $.tool.call(powershell(command)))).toContain('sec008')
@@ -182,7 +186,14 @@ for (const command of ['Get-Content .env', 'gc .env', 'type .env', 'Get-ChildIte
   })
 }
 // Catches: the GH#99 traps refusing reads that print no secret value.
-for (const command of ['$env:PATH', '$env:GITHUB_TOKEN.Length', 'Get-Content .env.example', 'Get-Content .\\.env.example', '"$env:PATH"', "'tok: $env:GITHUB_TOKEN'", 'Get-ChildItem Env: -Name', 'gci env: -name', 'if ($env:GITHUB_TOKEN) { "GITHUB_TOKEN: set" }']) {
+for (const command of ['$env:PATH', '$env:GITHUB_TOKEN.Length', 'Get-Content .env.example', 'Get-Content .\\.env.example', '"$env:PATH"', "'tok: $env:GITHUB_TOKEN'", 'Get-ChildItem Env: -Name', 'gci env: -name', 'if ($env:GITHUB_TOKEN) { "GITHUB_TOKEN: set" }',
+  // One harmless neighbour per new form: names or counts only, a value kept in a variable, a template, quoted text.
+  'if ($true) { Get-ChildItem Env: -Name }', '$s = { gc .env }', '1..1 | % { gc .env.example }', '(Get-ChildItem Env:).Count', '(gci env:).Name', '$x = (Get-Content .env)', "if ((Get-Content .env) -match 'A') { 'yes' }",
+  'Write-Host "use (gc .env)"', "[IO.File]::ReadAllText('.env.example')", "$x = [IO.File]::ReadAllText('.env')", "Write-Host \"[IO.File]::ReadAllText('.env')\"", "Write-Output @{ type = '.env' }", "if ([IO.File]::ReadAllText('.env') -match 'A') { 'yes' }",
+  '$(Get-ChildItem Env: -Name)', '@(Get-Content .env.example)', 'if ($true) { $t = $env:GITHUB_TOKEN }', '[string]::IsNullOrEmpty($env:GITHUB_TOKEN)', 'foreach ($l in (Get-Content .env)) { $n++ }',
+  // A string alone in a block is text; a cast or a command before the group still assigns; .NET has the same exemptions.
+  "if ($env:GITHUB_TOKEN) { 'set' } else { 'unset' }", '$x = ConvertFrom-StringData (Get-Content .env -Raw)', '$x = [string](gc .env)', "[IO.File]::ReadAllText('.env').Length", "foreach ($l in [IO.File]::ReadAllLines('.env')) { $n++ }",
+  '$token = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } else { $env:GL_TOKEN }', "if (-not [IO.File]::ReadAllText('.env').Contains('X')) { 'missing' }"]) {
   test(`PowerShell ${command} runs`, opts(), async ($, on) => {
     const w = world(on)
     await $.tool.call(powershell(command))

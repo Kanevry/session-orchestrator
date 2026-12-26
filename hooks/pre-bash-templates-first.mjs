@@ -13,6 +13,8 @@
  *   G2 command is a non-empty string.
  *   G3 regex match against /^\s*(gh|glab)\s+(pr|mr|issue)\s+(create|new)\b/.
  *      No match → exit 0 (the call is not a create/new operation).
+ *      A command past the blocker's size bound (#2586) is not split: the raw
+ *      text decides, and G5 is skipped.
  *   G3a Session Config: disabled or excluded host → allow; read/parse error
  *       → warn and continue enforcement. Parsed only after a create match.
  *   G4 policy load: .orchestrator/policy/templates-policy.json.
@@ -44,6 +46,7 @@ import { resolveProjectDir, resolveConfigFile } from '../scripts/lib/platform.mj
 import { readJson, resolveInstructionFile } from '../scripts/lib/common.mjs';
 import { readProcessLocalSessionIds } from '../scripts/lib/session-identity/own-session.mjs';
 import { hasReadInSession } from './_lib/transcript-history.mjs';
+import { oversizedCommand } from '../scripts/lib/command-blocker.mjs';
 import { resolveHost, matchesBypass } from './_lib/vcs-create-matcher.mjs';
 import { resolvePolicyPath, resolveAckFilePath } from './_lib/templates-ack-file.mjs';
 
@@ -100,6 +103,23 @@ import path from 'node:path';
  * This hook no longer contributes an unbounded term to the envelope at all.
  */
 const COMMAND_ECHO_MAX = 512;
+
+/** A create call in raw text, for a command too long to split (#2586). */
+const RAW_CREATE_RE = /\b(gh|glab)\s+(?:pr|mr|issue)\s+(?:create|new)\b/i;
+
+/**
+ * The host of a create call in a command too long to split. NAMED CEILING
+ * (BV-004): a call with a flag or quotes between these words is missed, and a
+ * mere mention counts. Revisit on a real false deny.
+ *
+ * @param {string} command
+ * @returns {'github'|'gitlab'|null}
+ */
+function hostFromRawText(command) {
+  const program = RAW_CREATE_RE.exec(command)?.[1].toLowerCase();
+  if (!program) return null;
+  return program === 'gh' ? 'github' : 'gitlab';
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -236,7 +256,10 @@ async function main() {
   if (typeof command !== 'string' || command.length === 0) return emitAllow();
 
   // G3 — regex gate. Non-matching commands pass through unconditionally.
-  const host = resolveHost(command);
+  // Past the size bound (#2032) the split takes seconds, and a deny another check
+  // has already given waits for this one.
+  const oversized = oversizedCommand(command) !== null;
+  const host = oversized ? hostFromRawText(command) : resolveHost(command);
   if (!host) return emitAllow();
 
   const projectDir = resolveProjectDir();
@@ -291,8 +314,8 @@ async function main() {
   // Enforcement off → allow without inspection.
   if (policy.enforcement === 'off') return emitAllow();
 
-  // G5 — bypass-pattern check.
-  if (matchesBypass(command, policy.bypass_patterns)) {
+  // G5 — bypass-pattern check. It splits the command too, so a too long one has no bypass.
+  if (!oversized && matchesBypass(command, policy.bypass_patterns)) {
     process.stderr.write(
       `ℹ pre-bash-templates-first: bypass-pattern matched, allowing '${command.slice(0, 80)}'\n`,
     );

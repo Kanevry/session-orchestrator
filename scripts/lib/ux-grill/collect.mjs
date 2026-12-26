@@ -69,7 +69,7 @@ import {
   screenshotName,
   screenshotsDir,
 } from './paths.mjs';
-import { appendRunRecord } from './run-record.mjs';
+import { appendRunRecord, routeCoverage } from './run-record.mjs';
 import { execFile } from '../native-command.mjs';
 
 /** Binary driven by this module. Resolved via PATH — the global install is `/opt/homebrew/bin/agent-browser`. */
@@ -358,18 +358,8 @@ const ORIGIN_REFUSAL = Object.freeze({
  *   Either key means: enter no credential.
  */
 async function pageOnBaseOrigin(run, baseUrl) {
-  let url;
-  try {
-    const result = await run(['get', 'url', '--json']);
-    if (result?.code !== 0 || result?.processFailure) return 'unreadable';
-    const parsed = parseEvalOutput(result.stdout);
-    const reply = parsed.ok ? parsed.value : null;
-    const raw = reply && typeof reply === 'object' && reply.success === true ? reply.data?.url : undefined;
-    if (typeof raw !== 'string') return 'unreadable';
-    url = new URL(raw);
-  } catch {
-    return 'unreadable';
-  }
+  const url = await readPageUrl(run);
+  if (url === null) return 'unreadable';
   if (url.origin === 'null') return 'off-origin';
   try {
     absoluteSameOrigin(baseUrl, url.href);
@@ -377,6 +367,35 @@ async function pageOnBaseOrigin(run, baseUrl) {
   } catch {
     return 'off-origin';
   }
+}
+
+/** The open page's URL, or `null` for a throw, a process failure or unexpected output. */
+async function readPageUrl(run) {
+  try {
+    const result = await run(['get', 'url', '--json']);
+    if (result?.code !== 0 || result?.processFailure) return null;
+    const parsed = parseEvalOutput(result.stdout);
+    const reply = parsed.ok ? parsed.value : null;
+    const raw = reply && typeof reply === 'object' && reply.success === true ? reply.data?.url : undefined;
+    return typeof raw === 'string' ? new URL(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where a route ended when that is not the page it asked for, else `null`. Only
+ * the path (and a `#/` router path) is kept, never a query; another origin is
+ * named `off-origin` without its address. A slash at the end is no redirect, nor
+ * is the bare `#/` a hash router adds to its start page.
+ */
+function redirectTarget(finalUrl, requested) {
+  const asked = new URL(requested);
+  if (finalUrl.origin !== asked.origin) return 'off-origin';
+  const trim = (text) => text.replace(/(?<=.)\/+$/, '');
+  const router = (hash) => (hash.startsWith('#/') ? trim(hash.split('?')[0].slice(1)) : '/');
+  const where = (url) => `${trim(url.pathname)}${router(url.hash) === '/' ? '' : `#${router(url.hash)}`}`;
+  return where(finalUrl) === where(asked) ? null : where(finalUrl);
 }
 
 /**
@@ -1462,6 +1481,9 @@ export async function collect({
   const journeyResults = [];
   const ranViewports = [];
   const ranRoutes = new Set();
+  const measuredRoutes = new Set();
+  const redirectedRoutes = new Map();
+  const viewportModes = [];
   const targetSizeExempt = { inline: 0, hit_area: 0, partial: false };
   let isFirstOpen = true;
   let hasAppDocument = false;
@@ -1491,9 +1513,11 @@ export async function collect({
     return run(['open', url]);
   };
   const relative = (absolute) => path.relative(runDir, absolute);
-  const measurePage = async (routePath, viewport, { 'title-pattern': titlePattern, primary } = {}, isRoute = false) => {
+  const measurePage = async (routePath, viewport, { 'title-pattern': titlePattern, primary, url } = {}, isRoute = false) => {
     const vpName = String(viewport.name ?? 'viewport');
     const scope = { kind: 'route', name: routePath, viewport: vpName };
+    let usableValue = false;
+    const sawValue = () => { usableValue = true; measured = true; };
     /** A measurement that did not happen is a SKIP, never a silent zero. */
     const measureFailed = (call, message) => {
       const what = `${displayName(routePath)}|${displayName(vpName)}|${call}`;
@@ -1502,11 +1526,22 @@ export async function collect({
     const measuredValue = (call, payload) => {
       const value = payload.ok ? (payload.value ?? null) : null;
       if (value === null) measureFailed(call);
-      else measured = true;
+      else sawValue();
       return value;
+    };
+    // #2429: a protected route that lands on /login measured the login page.
+    // BV-004 ceiling: an unreadable address counts as not redirected. Revisit
+    // when a run reports a redirected route as measured.
+    const noteRedirect = async () => {
+      const finalUrl = isRoute ? await readPageUrl(run) : null;
+      const to = finalUrl === null ? null : redirectTarget(finalUrl, url);
+      if (to !== null) redirectedRoutes.set(routePath, [...(redirectedRoutes.get(routePath) ?? []), { viewport: vpName, to }]);
+      return to !== null;
     };
     if (!await runWaits(run, waits, baseUrl)) {
       measureFailed('wait', isRoute ? undefined : 'The state readiness wait failed.');
+      // The redirect is often why the awaited element never came.
+      await noteRedirect();
       return;
     }
     if (!isRoute && waits.length && await pageOnBaseOrigin(run, baseUrl) !== null) {
@@ -1519,6 +1554,8 @@ export async function collect({
     // Command measurements can also return a nested result, including null.
     const titleValue = measuredValue('get:title', readEvalPayload(await run(['get', 'title', '--json'])));
     const title = titleValue === null ? '' : readTitle(titleValue);
+
+    const redirected = await noteRedirect();
 
     const axePath = path.join(aDir, `${stem}.json`);
     const settle = readEvalPayload(await run(['eval', AXE_SETTLED_EVAL, '--json']));
@@ -1533,7 +1570,7 @@ export async function collect({
         const action = rows[index];
         if (action?.selector === selector) actions.push(action);
         const usable = action?.selector === selector && action.found && action.cut;
-        if (usable) measured = true;
+        if (usable) sawValue();
         if (!usable || action.covered === null) {
           measureFailed(PRIMARY_ACTION_SKIP_CALL, `Could not measure ${usable ? 'whether something covers ' : ''}${displayName(selector)}.`);
         }
@@ -1554,7 +1591,7 @@ export async function collect({
     const targets = boxes === null ? null : targetsRead.value;
     if (boxes === null) measureFailed('eval:target-size');
     else {
-      measured = true;
+      sawValue();
       countTargetExemptions(targetSizeExempt, boxes);
     }
     if (targets?.truncated === true || targets?.exempt_budget_exhausted === true) {
@@ -1563,6 +1600,7 @@ export async function collect({
     if (targets?.truncated === true) measureFailed('eval:target-size:truncated');
     const overflow = measuredValue('eval:overflow', await evalJson(run, measuresNs.OVERFLOW_EVAL));
     const errors = measuredValue('errors', readEvalPayload(await run(['errors', '--json'])));
+    if (isRoute && !redirected && usableValue) measuredRoutes.add(routePath);
 
     const measurePath = path.join(mDir, `${stem}.json`);
     fs.writeFileSync(measurePath, `${JSON.stringify({ route: routePath, viewport: vpName, title, targets, overflow, primary: actions }, null, 2)}\n`, 'utf8');
@@ -1620,12 +1658,15 @@ export async function collect({
   try {
     // Device widths need the app's viewport meta. Keep the first login/route
     // open independent: a journey or this preparation can load the page first.
+    // Answers whether it opened the base URL just now.
     const ensureAppDocument = async () => {
-      if (hasAppDocument || !isFirstOpen) return;
+      if (hasAppDocument || !isFirstOpen) return false;
       if (!commandSucceeded(await run(['open', baseUrl]))) {
         throw new CollectError('base-url-unreachable', 'cannot open base URL — is the build running?');
       }
+      return true;
     };
+    const reopenApp = async () => commandSucceeded(await run(['open', baseUrl]));
 
     for (const viewport of viewports) {
       const vpName = String(viewport?.name ?? 'viewport');
@@ -1644,7 +1685,7 @@ export async function collect({
           continue;
         }
       }
-      const applied = await applyViewport(run, viewport, measuresNs, ensureAppDocument);
+      const applied = await applyViewport(run, viewport, measuresNs, ensureAppDocument, reopenApp);
       if (!applied.ok) {
         const { reason } = applied;
         const what = `viewport:${displayName(vpName)}${reason === SKIP_REASONS.MEASURE_FAILED ? '|eval:viewport-width' : ''}`;
@@ -1652,6 +1693,7 @@ export async function collect({
         continue;
       }
       ranViewports.push(vpName);
+      viewportModes.push(viewportMode(viewport, vpName, applied.width));
       if (login) {
         // #2354: the session stayed signed in across viewports and /login redirected before fill.
         // A failed login aborts the run, so every earlier applied viewport logged in successfully.
@@ -1691,7 +1733,7 @@ export async function collect({
           continue;
         }
         isFirstOpen = false;
-        await measurePage(routePath, viewport, route ?? {}, true);
+        await measurePage(routePath, viewport, { ...route, url: routeUrls.get(route) }, true);
       }
 
       for (const journey of journeys) {
@@ -1731,13 +1773,21 @@ export async function collect({
     'utf8',
   );
 
+  const timestamp = now().toISOString();
   const runRecord = makeRunRecord({
     runId,
     manifestHash,
     rubricHash,
     build,
-    timestamp: now().toISOString(),
+    timestamp,
     viewports: ranViewports,
+    viewportModes,
+    routeCoverage: routeCoverage(repoRoot, {
+      declared: routes.map((route) => String(route?.path ?? '/')),
+      measured: measuredRoutes,
+      redirected: redirectedRoutes,
+      timestamp,
+    }),
     routes: [...ranRoutes],
     journeys: journeyResults,
     targetSizeExempt,
@@ -1933,7 +1983,7 @@ function viewportFailureMessage(result) {
  * @returns {Promise<{ok: boolean, width: number|null, reason?: string, message?: string, expectedWidth?: number|null}>}
  *   `reason` ∈ `apply-failed` | `measure-failed` | `device-mismatch`
  */
-async function applyViewport(run, viewport, measuresNs, ensureAppDocument) {
+async function applyViewport(run, viewport, measuresNs, ensureAppDocument, reopenApp) {
   const size = parseViewport(viewport?.viewport);
   let expected = Number.isFinite(Number(viewport?.['expected-width'])) ? Number(viewport['expected-width']) : null;
   let applyResult;
@@ -1944,21 +1994,67 @@ async function applyViewport(run, viewport, measuresNs, ensureAppDocument) {
     applyResult = await run(['set', 'device', String(viewport.device)]);
     expected = expected ?? DEVICE_WIDTHS[String(viewport.device)] ?? null;
   } else {
-    return { ok: false, width: null, reason: SKIP_REASONS.DEVICE_MISMATCH };
+    return {
+      ok: false, width: null, reason: SKIP_REASONS.DEVICE_MISMATCH,
+      message: 'Set viewport: <width>x<height> or device: <name>.',
+    };
   }
   if (!commandSucceeded(applyResult)) {
     return { ok: false, width: null, reason: SKIP_REASONS.APPLY_FAILED, message: viewportFailureMessage(applyResult) };
   }
-  if (!size) await ensureAppDocument();
+  const openedNow = size ? false : await ensureAppDocument();
 
-  const measuredRead = await evalJson(run, measuresNs.VIEWPORT_WIDTH_EVAL);
-  if (!measuredRead.ok) return { ok: false, width: null, reason: SKIP_REASONS.MEASURE_FAILED };
-  const measuredRaw = measuredRead.value;
-  const measured = Number(measuredRaw && typeof measuredRaw === 'object' ? measuredRaw.innerWidth : measuredRaw);
-  if (!Number.isFinite(measured)) return { ok: false, width: null, reason: SKIP_REASONS.MEASURE_FAILED };
+  let measured = await readViewportWidth(run, measuresNs);
+  // #2429: without a fresh open the width is read from whatever page the previous
+  // viewport ended on, or not at all. Judge the device on the app's base URL before giving up.
+  if (!size && !openedNow && expected !== null && measured !== expected && await reopenApp()) {
+    measured = await readViewportWidth(run, measuresNs);
+  }
+  if (measured === null) return { ok: false, width: null, reason: SKIP_REASONS.MEASURE_FAILED };
   return measured === expected
     ? { ok: true, width: measured }
-    : { ok: false, width: measured, expectedWidth: expected, reason: SKIP_REASONS.DEVICE_MISMATCH };
+    : {
+      ok: false, width: measured, expectedWidth: expected, reason: SKIP_REASONS.DEVICE_MISMATCH,
+      message: mismatchMessage(viewport, size, measured, expected),
+    };
+}
+
+/** The page's viewport width ({@link VIEWPORT_WIDTH_EVAL}), or `null` when it could not be read. */
+async function readViewportWidth(run, measuresNs) {
+  const read = await evalJson(run, measuresNs.VIEWPORT_WIDTH_EVAL);
+  if (!read.ok) return null;
+  const width = Number(read.value && typeof read.value === 'object' ? read.value.innerWidth : read.value);
+  return Number.isFinite(width) ? width : null;
+}
+
+/** Why the width is wrong and what the operator can do about it. */
+function mismatchMessage(viewport, size, measured, expected) {
+  if (expected === null) {
+    return `Device "${displayName(viewport.device)}" has no known width. Set expected-width or use one of: ${Object.keys(DEVICE_WIDTHS).join(', ')}.`;
+  }
+  const widths = `Measured ${measured} px, expected ${expected} px.`;
+  if (size) {
+    return expected === size[0]
+      ? `${widths} The browser did not take the size ${size.join('x')}.`
+      : `${widths} Make viewport and expected-width agree.`;
+  }
+  // 980 px is the layout width of a page without a viewport meta tag (see DEVICE_WIDTHS);
+  // the app may also just not have opened.
+  const cause = measured === 980 ? ' The page probably has no viewport meta tag.' : '';
+  return `${widths}${cause} Check that the app runs and sets width=device-width.`;
+}
+
+/**
+ * How an applied viewport was emulated. `viewport: WxH` only resizes the window
+ * and wins over a `device:` in the same entry, so such a run must not be reported
+ * as that device. Measured on agent-browser 0.43.0: after an earlier device the
+ * phone's user agent stays, the device pixel ratio goes back to 1.
+ */
+function viewportMode(viewport, name, width) {
+  const sized = parseViewport(viewport.viewport) !== null;
+  const device = viewport.device ? String(viewport.device) : null;
+  if (!sized) return { viewport: name, mode: 'device', width, device };
+  return { viewport: name, mode: 'width-only', width, ...(device ? { ignored_device: device } : {}) };
 }
 
 /**

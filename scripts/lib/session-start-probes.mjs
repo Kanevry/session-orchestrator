@@ -665,12 +665,7 @@ export const PROBES = [
         ? null
         : 'no-bootstrap-lock',
     args: ({ repoRoot }) => ({ repoRoot, currentPluginVersion: pluginVersion() }),
-    // Age wins a tie, so keep a simultaneous version warning visible too.
-    repeatFacts: ({ details }) => [
-      { key: details.reason },
-      ...(details.reason === 'stale-age' && details.versionMismatchSeverity === 'warn'
-        ? [{ key: 'version-mismatch-unparseable' }] : []),
-    ],
+    repeatFacts: ({ details }) => [{ key: details.reason }],
   },
   {
     id: 'vault-staleness',
@@ -966,6 +961,10 @@ export const PROBES = [
     // Ceiling: several findings of one `check` (ci-audit-job) share one key,
     // and the banner shows the first three findings, not the new one first.
     repeatFacts: (r) => (r?.findings ?? []).map((f) => ({ key: f.check, amount: f.amount })),
+    // Worktrees share state. Keep every check until its own week ends.
+    // Ceiling: another finding under a shared key stays silent until then, and
+    // the larger baseline ends with the week, so one extra report can follow.
+    repeatKeep: () => [''],
   },
   {
     id: 'mirror-issues',
@@ -1289,7 +1288,7 @@ async function loadConfig(repoRoot) {
  */
 export const REPEAT_INTERVAL_DAYS = 7;
 
-/** A fact's magnitude at least this multiple of its last REPORTED value is news. */
+/** A fact's magnitude at least this multiple of its stored baseline is news. */
 export const REPEAT_GROWTH_FACTOR = 2;
 
 const REPEAT_STATE_FILE = 'probe-repeat.json';
@@ -1324,11 +1323,24 @@ async function writeRepeatState(file, state) {
   } catch { /* never block session start */ }
 }
 
-/** The stored facts whose key starts with one of the unmeasured prefixes. */
-function keptFacts(facts, prefixes) {
-  return Object.fromEntries(
-    Object.entries(facts ?? {}).filter(([key]) => prefixes.some((prefix) => key.startsWith(prefix))),
-  );
+function shownAt(prev, key) {
+  return prev?.at?.[key] ?? prev?.reportedAt ?? 0;
+}
+
+function withinRepeatInterval(prev, key, nowMs) {
+  const age = nowMs - shownAt(prev, key);
+  return age >= 0 && age < REPEAT_INTERVAL_DAYS * 86_400_000;
+}
+
+/** Keep unmeasured prefixes. The empty prefix keeps all worktree findings for one week. */
+function keptState(prev, prefixes, nowMs) {
+  const worktrees = prefixes.includes('');
+  const facts = Object.fromEntries(Object.entries(prev?.facts ?? {}).filter(([key]) =>
+    worktrees ? withinRepeatInterval(prev, key, nowMs) : prefixes.some((prefix) => key.startsWith(prefix)),
+  ));
+  if (!worktrees || !prev?.at) return { ...prev, facts };
+  const at = Object.fromEntries(Object.entries(prev.at).filter(([key]) => Object.hasOwn(facts, key)));
+  return { reportedAt: prev.reportedAt, facts, ...(Object.keys(at).length ? { at } : {}) };
 }
 
 /**
@@ -1338,16 +1350,13 @@ function keptFacts(facts, prefixes) {
  * optionally with a numeric `amount` — never message text, which carries
  * counters that drift every day ("60d" → "61d"). Report when: no valid prior
  * state, the last report is `REPEAT_INTERVAL_DAYS` old (or in the future), a
- * key is new, or an amount reached `REPEAT_GROWTH_FACTOR` × its last REPORTED
- * value. The baseline moves only on a report, so slow growth still surfaces.
- * Keys that vanished are dropped while suppressed, so a finding that clears
- * and comes back is reported as new. A finding without any usable fact is
- * always reported.
+ * key is new, or an amount reached `REPEAT_GROWTH_FACTOR` × its baseline.
+ * Suppressed readings never raise the baseline. A finding without any
+ * usable fact is always reported.
  *
- * `keep` names key prefixes this run could not measure (a cache part not yet
- * refreshed): their reported keys are carried over, not dropped, so the same
- * finding is not "new" again once it can be read. A report that did not show
- * them must not restart their week either, so they keep their own time in `at`.
+ * Missing keys normally clear. `keep` preserves unmeasured cache prefixes
+ * or all worktree checks (''). Carried keys keep their own time in `at`
+ * so a report about another key cannot extend their week.
  *
  * @param {object|undefined} prev — `{ reportedAt: number, facts: {[key]: number|null}, at?: {[key]: number} }`
  * @param {Array<{key: string, amount?: number}>} facts
@@ -1364,14 +1373,22 @@ export function judgeRepeat(prev, facts, nowMs, keep = []) {
     const had = current[f.key];
     current[f.key] = had === undefined ? amt : (amt === null ? had : Math.max(had ?? amt, amt));
   }
-  const carried = keptFacts(prev?.facts, keep);
-  // 0 (never) for a damaged state: an unknown time must not read as "just shown".
-  const shownAt = (key) => prev?.at?.[key] ?? prev?.reportedAt ?? 0;
-  const unshown = Object.keys(carried).filter((key) => !Object.hasOwn(current, key));
-  const at = Object.fromEntries(unshown.map((key) => [key, shownAt(key)]));
+  const retained = keptState(prev, keep, nowMs);
+  const carried = retained.facts;
+  const reported = { ...carried, ...current };
+  const at = {};
+  for (const [key, base] of Object.entries(carried)) {
+    // A smaller reading alongside a new finding must not make the original
+    // worktree look twice as large on its next run.
+    if (!Object.hasOwn(current, key)
+      || (keep.includes('') && Number.isFinite(base) && (current[key] === null || current[key] < base))) {
+      reported[key] = base;
+      at[key] = shownAt(prev, key);
+    }
+  }
   const fresh = {
     report: true,
-    next: { reportedAt: nowMs, facts: { ...carried, ...current }, ...(unshown.length > 0 ? { at } : {}) },
+    next: { reportedAt: nowMs, facts: reported, ...(Object.keys(at).length ? { at } : {}) },
   };
   // No usable fact (an extractor reading a renamed field yields `[]` or
   // `{key: undefined}`s) means the gate cannot tell old from new: report,
@@ -1381,14 +1398,13 @@ export function judgeRepeat(prev, facts, nowMs, keep = []) {
   if (!prev || !Number.isFinite(prev.reportedAt) || !prevFacts || typeof prevFacts !== 'object') return fresh;
   for (const [key, amt] of Object.entries(current)) {
     if (!Object.hasOwn(prevFacts, key)) return fresh;
-    const age = nowMs - shownAt(key);
-    if (!(age >= 0 && age < REPEAT_INTERVAL_DAYS * 86_400_000)) return fresh;
+    if (!withinRepeatInterval(prev, key, nowMs)) return fresh;
     const base = prevFacts[key];
     if (amt !== null && Number.isFinite(base) && base > 0 && amt >= base * REPEAT_GROWTH_FACTOR) return fresh;
   }
   const kept = { ...carried };
   for (const key of Object.keys(current)) kept[key] = prevFacts[key] ?? current[key];
-  return { report: false, next: { reportedAt: prev.reportedAt, facts: kept, ...(prev.at ? { at: prev.at } : {}) } };
+  return { report: false, next: { ...retained, facts: kept } };
 }
 
 // ---------------------------------------------------------------------------
@@ -1645,11 +1661,10 @@ export async function runSessionStartProbes(opts = {}, deps = {}) {
             repeatDirty = true;
           }
         } else if (display && severity === 'ok' && Object.hasOwn(repeatState, probe.id)) {
-          // Cleared: its return is news again. What this run could not
-          // measure is not cleared and stays.
-          const carried = keptFacts(repeatState[probe.id]?.facts, probe.repeatKeep?.(result) ?? []);
-          if (Object.keys(carried).length === 0) delete repeatState[probe.id];
-          else repeatState[probe.id] = { ...repeatState[probe.id], facts: carried };
+          // A clean worktree can still have active reports from another checkout.
+          const carried = keptState(repeatState[probe.id], probe.repeatKeep?.(result) ?? [], clock());
+          if (Object.keys(carried.facts).length === 0) delete repeatState[probe.id];
+          else repeatState[probe.id] = carried;
           repeatDirty = true;
         }
       }

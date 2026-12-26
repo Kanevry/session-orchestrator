@@ -9,6 +9,8 @@
  *   G1 tool filter — Bash and PowerShell tools are gated
  *   G2 command present + string
  *   G3 wave-scope.json exists
+ *   G3c (#2586) a dispatched subagent removes or overwrites the wave's own
+ *      control files → deny, under `warn` too and before G4; `off` skips it
  *   G4 command-guard gate enabled
  *   G5 enforcement != "off"
  *   G6 blocked pattern match against .blockedCommands[], or
@@ -72,12 +74,15 @@ import { pathToFileURL } from 'node:url';
 let readJson;
 // #1504 point 6 — bound from scope-gate below.
 let resolveScopeContext;
+let canonicalizeGrantPrefix;
 let extractBashWriteTargets;
 let pathMatchesPattern;
 /** @type {typeof import('../scripts/lib/session-identity/own-session.mjs').readProcessLocalSessionIds} */
 let readProcessLocalSessionIds;
 /** @type {typeof import('../scripts/lib/session-identity/own-session.mjs').classifyManifestSession} */
 let classifyManifestSession;
+/** @type {typeof import('../scripts/lib/session-identity/own-session.mjs').classifyCaller} */
+let classifyCaller;
 /**
  * The `command-blocker.mjs` namespace, imported DIRECTLY (not via the
  * hardening.mjs barrel — which does not carry the `headFallback` recovery, and
@@ -165,7 +170,10 @@ async function bootstrap() {
       blocker: {
         specifier: lib('command-blocker.mjs'),
         headFallback: true,
-        requires: ['commandMatchesBlocked', 'suggestForCommandBlock', 'neutralizeQuotedJq'],
+        requires: [
+          'commandMatchesBlocked', 'suggestForCommandBlock', 'neutralizeQuotedJq',
+          'tokenizeCommand', 'splitChainSegments', 'resolveSegmentVerb', 'extractDeleteTargets',
+        ],
       },
       // #1153 P1. Bound through the same loader as every other repo dependency,
       // so a SyntaxError in the identity module banners GUARD INACTIVE instead
@@ -183,8 +191,8 @@ async function bootstrap() {
   ({ readStdin, emitAllow, emitDeny, emitWarn, isShellCommandTool } = modules.io);
   ({ readJson } = modules.common);
   ({ extractBashWriteTargets, pathMatchesPattern } = modules.hardening);
-  ({ resolveScopeContext } = modules.scopeGate);
-  ({ readProcessLocalSessionIds, classifyManifestSession } = modules.sessionIdentity);
+  ({ resolveScopeContext, canonicalizeGrantPrefix } = modules.scopeGate);
+  ({ readProcessLocalSessionIds, classifyManifestSession, classifyCaller } = modules.sessionIdentity);
   blocker = modules.blocker;
   degradedLabels = degraded;
 }
@@ -345,6 +353,30 @@ async function main() {
     : [];
   const gateOn = scope?.gates?.['command-guard'] !== false;
 
+  // G3c (#2586) — the shell twin of enforce-scope's #1361: a wave agent must not
+  // remove or rewrite the files that carry its own limits. A subagent shares the
+  // coordinator's session id, so `--clean` cannot refuse it; only the payload's
+  // `agent_id` can. Denied under `warn` too, because wave-scope-commit-guard
+  // blocks on the same manifest there, and before G4, because the path guard
+  // reads it as well. Cheap tests first: only a subagent's command that names a
+  // control file is parsed, so an error in here cannot deny any other call.
+  //
+  // Not on Codex: a main thread without `agent_id` is measured there only for
+  // `codex exec` 0.160.1 (docs/codex-setup.md, "Measured payload"), not for the
+  // TUI. If that sent one, this would lock `/close` out of its own cleanup.
+  // Revisit once a TUI payload is measured for both the main thread and a subagent.
+  if (
+    enforcement !== 'off' && (process.env.SO_PLATFORM || '').trim() !== 'codex'
+    && isShellCommandTool(input.tool_name)
+    && classifyCaller(input) === 'subagent' && WAVE_CONTROL_NAME_RE.test(command)
+    && touchesWaveControl(command, context.manifestRoot, input.cwd)
+  ) {
+    return emitDeny(
+      'The wave scope files belong to the coordinator; a wave agent must not remove or overwrite them',
+      'Leave these files alone. If you need a path outside your scope, report it to the coordinator; build fixtures in a temp directory.',
+    );
+  }
+
   // bash-write-guard (#800) — OPT-IN, WARN-ONLY, default OFF.
   //
   // INVERTED DEFAULT (deliberate divergence from the command-guard convention
@@ -401,6 +433,145 @@ async function main() {
 
   // G7 — no match → allow
   return flushNotices(notices);
+}
+
+/** Text a command must contain before G3c parses it (also matches wave-scope-binding.mjs). */
+const WAVE_CONTROL_NAME_RE = /wave-scope|filescopes/;
+/** Root-relative control paths: the manifest, and `filescopes/` with everything in it. */
+const WAVE_CONTROL_PATH_RE = /^\.(?:claude|codex|cursor|pi)\/(?:wave-scope\.json|filescopes)(?:\/|$)/;
+const SCOPE_BINDING_RE = /(?:^|[\\/])wave-scope-binding\.mjs$/;
+
+/** A word whose value the shell decides: a variable, a substitution, a glob or `~`. */
+const UNREADABLE_PATH_RE = /[$`*?{]|^~/;
+
+/**
+ * One statement's tokens as shell text again, so the target extractors can read
+ * it on its own. A word with a substitution becomes a literal: the lexer lists
+ * the substitution's body as statements of its own. A here-doc body is left out:
+ * it is data, never a target.
+ *
+ * @param {Array<object>} tokens
+ * @returns {string}
+ */
+function statementText(tokens) {
+  const literal = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+  let heredocs = 0;
+  return tokens.flatMap((token) => {
+    if (token.redirect?.mode === 'heredoc') {
+      heredocs++;
+      return [];
+    }
+    if (token.substitutions?.length > 0) return [literal(token.text)];
+    if (token.parts) {
+      return [token.parts.map(({ text, quote }) => {
+        if (quote === 'none') return text;
+        return quote === 'double' ? `"${text.replace(/["\\]/g, '\\$&')}"` : literal(text);
+      }).join('')];
+    }
+    if (!token.quoted) return [token.text];
+    // A quoted token without parts is a here-doc body, one per operator.
+    if (heredocs > 0) {
+      heredocs--;
+      return [];
+    }
+    return [literal(token.text)];
+  }).join(' ');
+}
+
+/**
+ * Does the command run `wave-scope-binding.mjs --clean` on, or delete, move or
+ * write a control file of, the wave whose manifest lives in `root` (#2586)?
+ *
+ * Only the wave's OWN files count: a fixture in another directory, or the state
+ * dir of an isolated agent checkout, stays writable. So the statements are read
+ * in order, each with the directory that `cd`, `pushd` and `popd` left behind; a
+ * subshell gives it back. After `cd "$TMP"` the directory is unknown: a relative
+ * target there is allowed, `--clean` is not.
+ *
+ * NAMED CEILING (BV-004): an accident guard, like its siblings (`SECURITY.md`).
+ * Not seen: `cp` onto the manifest, a path in a variable or glob, deleting the
+ * whole state dir, `find -delete`, `--clean` inside `bash -c '…'`, `node -e`,
+ * script files and a script a shell reads from stdin. A `cd` inside `bash -c '…'`
+ * is not followed, a `cd x &` counts although it leaves the directory as it was,
+ * and a `$( … )` body is read with the directory the line ends in.
+ * Revisit when one of these shows up in a real wave.
+ *
+ * @param {string} command
+ * @param {string} root — the checkout holding the governing manifest
+ * @param {unknown} cwd — hook input `cwd`, the base of relative targets
+ * @returns {boolean}
+ */
+function touchesWaveControl(command, root, cwd) {
+  /** @type {string|null} null = unknown */
+  let base = typeof cwd === 'string' && path.isAbsolute(cwd) ? cwd : root;
+  let lineEnd; // the directory the line ends in; every `$( … )` body starts there
+  const subshells = [];
+  const pushed = [];
+  const realRoot = canonicalizeGrantPrefix(root);
+  const absolute = (file) => (base === null && !path.isAbsolute(file) ? null : path.resolve(base ?? root, file));
+
+  const isControl = (target) => {
+    // `null` is a delete operand the parser could not resolve (a variable).
+    const file = typeof target === 'string' ? absolute(target) : null;
+    if (file === null) return false;
+    // The directory by its real path, the last name as written: `rm` acts on a
+    // symlink itself, and `/var` against `/private/var` must still compare equal.
+    const real = path.join(canonicalizeGrantPrefix(path.dirname(file)), path.basename(file));
+    return WAVE_CONTROL_PATH_RE.test(path.relative(realRoot, real).split(path.sep).join('/'));
+  };
+
+  const cleansOwn = (segment) => {
+    if (!/^(?:node|bun|wave-scope-binding\.mjs)(?:\.exe)?$/.test(blocker.resolveSegmentVerb(segment).verb ?? '')) return false;
+    const script = segment.findIndex((token) => SCOPE_BINDING_RE.test(token.text));
+    const args = script === -1 ? [] : segment.slice(script + 1).map((token) => token.text);
+    if (!args.includes('--clean')) return false;
+    const at = args.findLastIndex((arg) => /^--state-dir(?:=|$)/.test(arg));
+    const dir = at === -1 ? '' : args[at].slice('--state-dir='.length) || args[at + 1];
+    // A missing or unreadable value may be this wave's state dir: refuse.
+    if (!dir || UNREADABLE_PATH_RE.test(dir) || absolute(dir) === null) return true;
+    return isControl(path.join(dir, 'wave-scope.json'));
+  };
+
+  const touches = (statement) => {
+    if (!statement.some((token) => WAVE_CONTROL_NAME_RE.test(token.text))) return false;
+    const text = statementText(statement);
+    return blocker.splitChainSegments(blocker.tokenizeCommand(text)).some(cleansOwn)
+      // Without a cwd a leading `$PWD/` comes back relative, and isControl resolves it.
+      || extractBashWriteTargets(text).some(isControl)
+      || blocker.extractDeleteTargets(text).some((entry) => isControl(entry.target));
+  };
+
+  const follow = (statement) => {
+    if (!statement.some((token) => /^(?:cd|pushd|popd)$/.test(token.text))) return;
+    // In a pipeline it runs in a subshell and moves nothing.
+    if (statement.some((token) => !token.quoted && token.text === '|')) return;
+    // The split peels `{`, `then` and the like off the command word.
+    const [segment = []] = blocker.splitChainSegments(statement);
+    const { verb, index } = blocker.resolveSegmentVerb(segment);
+    if (verb === 'popd' && pushed.length > 0) base = pushed.pop();
+    if (verb !== 'cd' && verb !== 'pushd') return;
+    if (verb === 'pushd') pushed.push(base);
+    const dir = segment.slice(index + 1).find((token) => token.parts && !/^-./.test(token.text))?.text;
+    base = !dir || dir === '-' || UNREADABLE_PATH_RE.test(dir) ? null : absolute(dir);
+  };
+
+  let statement = [];
+  for (const token of [...blocker.tokenizeCommand(command), { text: ';', quoted: false }]) {
+    if (token.quoted || (token.operator === undefined && !/^(?:;|&&?|\|\|)$/.test(token.text))) {
+      statement.push(token);
+      continue;
+    }
+    if (touches(statement)) return true;
+    follow(statement);
+    statement = [];
+    if (token.subshellSide === 'open') subshells.push(base);
+    else if (token.subshellSide === 'close' && subshells.length > 0) base = subshells.pop();
+    else if (token.operator === 'substitution') {
+      if (lineEnd === undefined) lineEnd = base;
+      base = lineEnd;
+    }
+  }
+  return false;
 }
 
 /**

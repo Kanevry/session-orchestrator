@@ -79,9 +79,11 @@ function restPlan({ repoRoot, values }) {
   const transcript = locateOwnTranscript({ uuid: values['raw-session-id'], projectRoot: repoRoot });
   const measurement = measureContext(transcript?.path);
   const threshold = _parseContextThreshold(markdown);
+  const budget = loadIssueBudgetConfig(repoRoot);
   const plan = planRestWave({
     items,
-    restWaves: loadIssueBudgetConfig(repoRoot)['rest-waves'],
+    restWaves: budget['rest-waves'],
+    smallFindings: budget['small-findings'],
     roundsRun,
     skip: values.skip ?? null,
     context: {

@@ -449,15 +449,15 @@ Details:
   bootstrappedAt:       <ISO timestamp used for age calculation — ORIGINAL provenance, unchanged by a refresh>
   refreshedAt:          <ISO timestamp of the last /bootstrap --refresh-lock, or null>
   versionMismatch:      true | false
-  reason:               missing-repoRoot | missing | read-error | stale-age | unparseable-timestamp
+  reason:               missing-repoRoot | missing | read-error | unparseable-timestamp
                          | version-mismatch-major | version-mismatch-unparseable | null (#57)
 Remediation: reason-aware (#57) — see below.
 ```
 
-**Default Severity:** info <30d, warn 30–89d or version-mismatch, alert ≥90d or unparseable.
+**Default Severity:** Age is informational. An unparseable version mismatch raises a warning. A missing or unreadable lock or timestamp, or a major version mismatch, raises an alert.
 
-**Remediation (reason-aware, #57):** `/bootstrap --retroactive` only helps when the lock is missing entirely (`reason: 'missing'`) — once a lock already has valid `version`/`tier` fields, re-running `--retroactive` is an idempotent no-op (see the Retroactive Flow's idempotency guard in `skills/bootstrap/SKILL.md`) and never actually refreshes anything. For a present-but-stale/drifted lock, branch on `result.details.reason`:
-- `stale-age` or `unparseable-timestamp` → `/bootstrap --refresh-lock` to acknowledge and reset the freshness clock.
+**Remediation (reason-aware, #57):** `/bootstrap --retroactive` only helps when the lock is missing entirely (`reason: 'missing'`) — once a lock already has valid `version`/`tier` fields, re-running `--retroactive` is an idempotent no-op (see the Retroactive Flow's idempotency guard in `skills/bootstrap/SKILL.md`) and never actually refreshes anything. Branch on `result.details.reason`:
+- `unparseable-timestamp` → `/bootstrap --refresh-lock` to record a valid timestamp.
 - `version-mismatch-major` or `version-mismatch-unparseable` → check for a plugin update first (git pull / marketplace update), then `/bootstrap --refresh-lock` to acknowledge the current version.
 - `missing` → `/bootstrap --retroactive` (or `/bootstrap` for a fresh scaffold) — this is the one case where no lock exists to refresh.
 

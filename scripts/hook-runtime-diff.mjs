@@ -10,6 +10,10 @@
  * else). A side is a runtime plus a plugin tree, so the same comparison answers
  * "Node against Bun" and "this tree against that one".
  *
+ * Claude Code starts most of these hooks through `hooks/dispatch.mjs <route>`,
+ * all in one process. So every case of such a route also runs through the
+ * dispatcher (`--hook dispatch`: only those runs).
+ *
  *   npm run test:hook-runtime -- --a node --b bun
  *   node scripts/hook-runtime-diff.mjs --a node --b node --b-root <other tree>
  *   node scripts/hook-runtime-diff.mjs --b bun --case runtime-project-env-file
@@ -47,7 +51,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { hashCommand } from '../hooks/_lib/command-hash.mjs';
-import { expandManifest } from '../hooks/dispatch.mjs';
+import { CHECK_FAILED, checksOf, expandManifest, ROUTES } from '../hooks/dispatch.mjs';
 import { bunRuntimeWarning } from '../hooks/on-session-start.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { spawn, spawnSync } from './lib/native-command.mjs';
@@ -119,6 +123,31 @@ export function readCorpus(dir) {
   return cases;
 }
 
+const expectOf = (entry, hook) => (typeof entry.expect === 'object' ? entry.expect[hook] : entry.expect) ?? 'allow';
+
+/**
+ * Pair each case with the dispatcher route that hooks.json starts for its event
+ * and tool, and count the cases per route of ROUTES. The dispatcher runs every
+ * check of the route, so a case written for some of them says nothing about the
+ * others: without a declared deny its `expect` is null, compared but not judged.
+ */
+function planDispatch(cases, root) {
+  const { hooks } = JSON.parse(readFileSync(path.join(root, 'hooks/hooks.json'), 'utf8'));
+  const runs = [];
+  const reached = new Map(Object.keys(ROUTES).map((name) => [name, 0]));
+  for (const entry of cases) {
+    const commands = (hooks[entry.event] ?? []).filter((g) => matches(g.matcher ?? '', entry.tool)).flatMap((g) => g.hooks.map((h) => h.command));
+    for (const [name, { checks }] of Object.entries(ROUTES)) {
+      if (!commands.some((command) => checksOf(command) === checks)) continue;
+      reached.set(name, reached.get(name) + 1);
+      const declared = checks.map(({ file }) => path.basename(file, '.mjs'))
+        .filter((hook) => entry.hooks === '*' || entry.hooks.includes(hook)).map((hook) => expectOf(entry, hook));
+      runs.push({ entry, hook: `dispatch ${name}`, expect: declared.find((e) => e !== 'allow') ?? (entry.hooks === '*' ? 'allow' : null) });
+    }
+  }
+  return { runs, reached };
+}
+
 /** Pair each case with the hooks it runs on, and record which routes it reaches. */
 function planRuns(cases, routes, onlyHook) {
   const runs = [];
@@ -130,8 +159,7 @@ function planRuns(cases, routes, onlyHook) {
     for (const route of hit) reached.set(route, reached.get(route) + 1);
     for (const hook of new Set(hit.map((r) => r.hook))) {
       if (onlyHook && hook !== onlyHook) continue;
-      const expect = typeof entry.expect === 'object' ? entry.expect[hook] ?? 'allow' : entry.expect ?? 'allow';
-      runs.push({ entry, hook, expect });
+      runs.push({ entry, hook, expect: expectOf(entry, hook) });
     }
   }
   return { runs, reached };
@@ -292,8 +320,10 @@ function decisionOf({ status, signal, stdout }) {
   return status === 2 ? 'deny' : 'allow';
 }
 
+/** `hook` is a file name without `.mjs`, or `dispatch <route>`. */
 function launch(side, hook, stdin, env, cwd) {
-  return finished(spawn('/bin/sh', [path.join(side.root, 'hooks/run-node.sh'), path.join(side.root, 'hooks', `${hook}.mjs`)], spawnOptions(env, cwd)), stdin);
+  const [file, ...route] = hook.split(' ');
+  return finished(spawn('/bin/sh', [path.join(side.root, 'hooks/run-node.sh'), path.join(side.root, 'hooks', `${file}.mjs`), ...route], spawnOptions(env, cwd)), stdin);
 }
 
 export const spawnOptions = (env, cwd) => ({ cwd, env, stdio: ['pipe', 'pipe', 'pipe'], timeout: RUN_TIMEOUT_MS, killSignal: 'SIGKILL' });
@@ -381,7 +411,8 @@ async function runSide(ctx, side, slot, { entry, hook }) {
   const traces = readTraces(project);
   return {
     decision,
-    died: Boolean(raw.signal) || ![0, 2].includes(raw.status),
+    // The dispatcher answers for a check that failed and exits 0; only a broken tree may have one.
+    died: Boolean(raw.signal) || ![0, 2].includes(raw.status) || (!entry.plugin && CHECK_FAILED.test(raw.stderr)),
     stdout: norm(raw.stdout),
     stderr: norm(raw.stderr),
     exit: `status ${raw.status}, decision ${decision}`,
@@ -452,6 +483,12 @@ export const MUTANTS = {
     only: true,
     apply: (dir) => replaceOnce(path.join(dir, 'hooks', `${GUARD}.mjs`), `if (!shouldRunHook('${GUARD}')) process.exit(0);`,
       `if (!shouldRunHook('${GUARD}')) process.exit(0);\n  process.stderr.write('mutant\\n');`),
+  },
+  // Every hook file still denies on its own; only the process Claude Code starts does not.
+  'dispatch-deny-dropped': {
+    channel: 'exit',
+    hook: 'dispatch',
+    apply: (dir) => replaceOnce(path.join(dir, 'hooks/dispatch.mjs'), "if (specific.permissionDecision === 'deny') denials.push(", 'if (false) denials.push('),
   },
 };
 
@@ -607,8 +644,18 @@ async function main(argv) {
     if (mutant && !heldOut) cases = cases.filter((c) => c.file === 'core.json');
     for (const id of opt.case) if (!cases.some((c) => c.id === id)) throw new InvalidRun(`no corpus case ${id}`);
     if (opt.case.length) cases = cases.filter((c) => opt.case.includes(c.id));
-    const onlyHook = mutant ? GUARD : opt.hook;
+    const onlyHook = mutant ? mutant.hook ?? GUARD : opt.hook;
     const { runs, reached } = planRuns(cases, routes, onlyHook);
+    // A tree from before the dispatcher can only be compared hook by hook. A tree
+    // whose hooks.json starts a dispatcher it does not have is broken, not old.
+    const hasDispatcher = ({ name, root }) => {
+      if (existsSync(path.join(root, 'hooks/dispatch.mjs'))) return true;
+      if (readFileSync(path.join(root, 'hooks/hooks.json'), 'utf8').includes('dispatch.mjs')) throw new InvalidRun(`side ${name}: hooks.json starts hooks/dispatch.mjs, which is missing`);
+      return false;
+    };
+    const dispatched = (!onlyHook || onlyHook === 'dispatch') && sides.map(hasDispatcher).every(Boolean)
+      ? planDispatch(cases, rootA) : null;
+    runs.push(...dispatched?.runs ?? []);
     if (runs.length === 0) throw new InvalidRun('no case to run');
     const full = !heldOut && !onlyHook && opt.case.length === 0;
 
@@ -621,8 +668,10 @@ async function main(argv) {
     say(`not covered: ${NOT_COVERED.join(', ')}`);
     say(`routes (${routes.length}), ${new Set(routes.map((r) => r.hook)).size} hook files:`);
     for (const [route, count] of reached) say(`  ${route.event} ${route.matcher || '*'} ${route.hook}: ${count} cases`);
+    say(`through hooks/dispatch.mjs: ${dispatched ? [...dispatched.reached].map(([name, count]) => `${name} ${count} cases`).join(', ') : 'not compared'}`);
     if (heldOut) say(`held-out: ${heldOut.files} transcripts (${heldOut.unreadable} unreadable), ${heldOut.calls} calls, ${heldOut.cases.length} distinct commands, ${cases.length} compared`);
     const gaps = full ? coverageGaps(rootA, runs, reached) : [];
+    if (full) for (const [name, count] of dispatched?.reached ?? []) if (count === 0) gaps.push(`dispatcher route ${name}: no case`);
     for (const gap of gaps) say(`COVERAGE GAP ${gap}`);
     if (opt.list) return gaps.length ? 2 : 0;
 
@@ -637,7 +686,7 @@ async function main(argv) {
       if (b.died) died.b += 1;
       // Held-out: hook and keyed mark only, like DEVIATION; the exit text could carry command output.
       if (a.died || b.died) say(`DIED ${run.hook} | case ${run.entry.id}${heldOut ? '' : ` | a ${a.exit} | b ${b.exit}`}`);
-      if (!heldOut && a.decision !== run.expect) stale.push(`${run.entry.id} / ${run.hook}: declared ${run.expect}, side a gave ${a.decision}`);
+      if (!heldOut && run.expect !== null && a.decision !== run.expect) stale.push(`${run.entry.id} / ${run.hook}: declared ${run.expect}, side a gave ${a.decision}`);
       if (channels.length === 0) return;
       deviations += 1;
       for (const c of channels) red[c] += 1;

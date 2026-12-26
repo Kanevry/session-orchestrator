@@ -220,7 +220,7 @@ export function readSessionTypeFromStateMd(repoRoot) {
  * resolution used (`null` when STATE.md is absent or carries no session-type).
  *
  * @param {string} repoRoot
- * @returns {{ "max-per-session": number, "max-per-session-raw": number|Record<string, number>, "session-type-resolved": string|null, mode: string, overflow: string, "rest-waves": number }}
+ * @returns {{ "max-per-session": number, "max-per-session-raw": number|Record<string, number>, "session-type-resolved": string|null, mode: string, overflow: string, "rest-waves": number, "small-findings": string }}
  */
 export function loadIssueBudgetConfig(repoRoot) {
   const defaults = {
@@ -230,6 +230,7 @@ export function loadIssueBudgetConfig(repoRoot) {
     mode: 'strict',
     overflow: 'collect-issue',
     'rest-waves': 1,
+    'small-findings': 'issue',
   };
   let parsed;
   try {
@@ -324,6 +325,8 @@ function _coerceState(data, accountingSessionId) {
     // Coerced here and NOT elsewhere: this function is the only reader, so a key
     // it drops is a key that does not survive a round trip.
     charged: Array.isArray(data.charged) ? data.charged.filter(_isChargeRecord) : [],
+    // Present only when a small issue passed as planned work (`small-findings: collect`).
+    ...(Array.isArray(data.planned) && data.planned.length > 0 ? { planned: data.planned } : {}),
   };
 }
 
@@ -529,6 +532,7 @@ export function buildOverflowRecord({
  *   repo?: string|null,
  *   cwd?: string|null,
  *   cwdChanged?: boolean,
+ *   planned?: string|null,
  *   config?: { "max-per-session": number, mode: string, overflow: string },
  *   now?: string,
  * }} opts
@@ -555,6 +559,7 @@ export function chargeIssueBudget({
   cwdChanged = false,
   toolCallId = null,
   statementIndex = 0,
+  planned = null,
   config,
   now = new Date().toISOString(),
 }) {
@@ -614,6 +619,11 @@ export function chargeIssueBudget({
       overflowCount: state.overflow.length,
       reason,
     };
+  }
+
+  // The reason stays on record, so a glance at the file shows whether the way out is overused.
+  if (planned !== null && (state.count < max || mode === 'warn')) {
+    state.planned = [...(state.planned ?? []), { title, reason: planned, at: now }].slice(-CHARGED_LEDGER_MAX);
   }
 
   if (state.count < max) {
@@ -846,6 +856,45 @@ export function formatBlockReason(v) {
     `and broken-window closure issues — those are never deferred.`,
     `To raise the cap for this repo, edit \`issue-budget.max-per-session\` in the Session Config;`,
     `\`mode: warn\` reports without blocking, \`mode: off\` disables the gate.`,
+  ].join('\n');
+}
+
+/**
+ * The reason on a `Planned: <reason>` (or `Geplant: <Grund>`) line of an issue
+ * description: planned or requested work is no follow-up, so it may have a low
+ * priority and an issue of its own. A reason below ten characters is none.
+ *
+ * @param {string|null|undefined} description
+ * @returns {string|null}
+ */
+export function plannedReason(description) {
+  return /^(?:planned|geplant):[ \t]*(\S.{9,})$/im.exec(description ?? '')?.[1].trim().slice(0, 200) ?? null;
+}
+
+/**
+ * Message for an issue that `small-findings: collect` keeps from being created.
+ * Nothing is counted or parked: the agent still has the text and picks one way.
+ *
+ * @param {'low'|'missing'} priority
+ * @param {string} [overflowSink] — `issue-budget.overflow`
+ * @param {string|null} [sessionId] — accounting key used by session-end
+ * @returns {string}
+ */
+export function formatSmallFindingReason(priority, overflowSink = 'collect-issue', sessionId = null) {
+  const id = sessionId || '<session-id>';
+  return [
+    `issue-budget: ${priority === 'low' ? 'a low-priority finding gets' : 'an issue without a priority label gets'} no issue of its own here (\`small-findings: collect\`).`,
+    'Nothing was created or counted. Choose one option.',
+    '  1. Fix it now.',
+    '  2. Drop it and say why in one sentence.',
+    overflowSink === 'vault-note'
+      ? `  3. Add one line to this session's note \`vault/00-inbox/${id}-backlog-sammel.md\`.`
+      : `  3. Add one line to \`[Backlog-Sammel] ${id}, N zurückgestellte Punkte\`. Create the issue if needed.`,
+    'Medium review findings belong there too.',
+    'High, critical or confidential findings and unfinished planned work (`[Carryover]`) get their own issues.',
+    priority === 'missing'
+      ? 'If this is one of those or no follow-up at all, set its `priority::` label on the command and retry.'
+      : 'For planned or requested work, include a line `Planned: <reason>` in the description. Give at least 10 characters. Pass the description directly in the command or specify an existing file by its absolute path. On retry, the hook counts the issue and records the reason.',
   ].join('\n');
 }
 

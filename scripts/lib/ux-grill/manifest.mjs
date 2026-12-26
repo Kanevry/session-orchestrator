@@ -655,7 +655,7 @@ function titlePatternFor(title) {
  *
  * `personas` carries exactly ONE entry when both login env NAMES are given, and
  * is empty otherwise ("ohne Login", PRD § 2 S1). `journeys` is always empty —
- * journeys are hand-written after the bootstrap run.
+ * the skill adds the confirmed journeys and goals after writing (SKILL.md § 0.2).
  *
  * The result is asserted to round-trip through {@link parseManifest} before it
  * is returned (PRD § 3 AC 1): a bootstrap manifest the parser rejects would
@@ -720,9 +720,9 @@ export function buildBootstrapManifest({
   const body = [
     '# UX Manifest (bootstrapped)',
     '',
-    'Written by `/ux-grill` from the discovered navigation. Fill in the gaps:',
-    'persona `goal`, `guarded-url-envs` (env NAMES of every endpoint the app',
-    'talks to), `seed-command`, and at least one entry under `journeys`.',
+    'Written by `/ux-grill` from the discovered navigation. Check and complete:',
+    'persona `goal`, `journeys`, `guarded-url-envs` (env NAMES of every endpoint',
+    'the app talks to) and `seed-command`.',
     '',
     'Credentials are env NAMES only — the values belong in the file named by',
     '`env-file`, never in this file. Prefer a path outside the repo',

@@ -2,9 +2,16 @@
  * Buffered HTTP response subset for hook networking (#1612). Stdlib requests
  * avoid Undici async-handle teardown crashes on Windows at process.exit().
  * Internal configured endpoints only; no redirects are followed (SEC-014).
+ *
+ * The transport is loaded when a request starts. Most hooks load this file
+ * through events.mjs, few ever send, and an `import` of node:http reads all its
+ * exports, which loads the whole bundled Undici (about 12 ms of CPU per hook
+ * run). `require` and not `await import()`: the request starts in the same tick,
+ * before a hook that does not wait for it calls process.exit().
  */
-import http from 'node:http';
-import https from 'node:https';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
 
 export async function httpRequest(url, {
   method = 'GET', headers = {}, body, timeoutMs = 3000, maxBytes = 1024 * 1024,
@@ -15,7 +22,7 @@ export async function httpRequest(url, {
     throw new Error('HTTP request requires http: or https:');
   }
   return new Promise((resolve, reject) => {
-    const transport = target.protocol === 'https:' ? https : http;
+    const transport = target.protocol === 'https:' ? require('node:https') : require('node:http');
     const req = transport.request(target, { method, headers, agent: false }, res => {
       const chunks = [];
       let bytes = 0;

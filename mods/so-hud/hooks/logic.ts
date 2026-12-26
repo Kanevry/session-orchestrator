@@ -29,16 +29,44 @@ const measurementProblems = new Set(['refresh-failed', 'collector-failed', 'inva
 function measurementFailure(problems: readonly string[]): string[] {
   return problems.filter(p => measurementProblems.has(p))
 }
+// The reasons for a call that used up its limit (GH#101), by the call that did: what stopped, and what to do about it.
+const TIMEOUTS: Readonly<Record<string, Record<Lang, readonly [string, string]>>> = {
+  'timeout-collector': {
+    de: ['Collector', 'SO_HUD_TIMEOUT_MS erhöhen (bis 60000)'],
+    en: ['collector', 'raise SO_HUD_TIMEOUT_MS (up to 60000)'],
+  },
+  'timeout-plugin-list': {
+    de: ['claude plugin list', 'soRoot setzen oder node scripts/so-hud.mjs --register-root, sonst SO_HUD_TIMEOUT_MS erhöhen (bis 60000)'],
+    en: ['claude plugin list', 'set soRoot or run node scripts/so-hud.mjs --register-root, else raise SO_HUD_TIMEOUT_MS (up to 60000)'],
+  },
+  'timeout-beacon': {
+    de: ['Beacon-Helfer', 'SO_HUD_TIMEOUT_MS erhöhen (bis 60000)'],
+    en: ['beacon helper', 'raise SO_HUD_TIMEOUT_MS (up to 60000)'],
+  },
+}
+/** One full sentence per timed-out call, with the limit that applied. Longer than a field: bounded at 240. */
+function timeoutTexts(problems: readonly string[], language: Lang, timeoutMs: number): string[] {
+  return problems.flatMap(problem => {
+    const entry = TIMEOUTS[problem]?.[language]
+    if (!entry) return []
+    const [what, remedy] = entry
+    return [displayText(language === 'en' ? `Timed out: ${what} stopped after ${timeoutMs} ms; ${remedy}`
+      : `Zeitüberschreitung: ${what} nach ${timeoutMs} ms abgebrochen; ${remedy}`, 240)]
+  })
+}
 export function time(at: string | null): string {
   if (!at || !Number.isFinite(Date.parse(at))) return '?'
   const d = new Date(at)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
-export function statusText(s: SoSnapshot | null, profile: SoProfile, language: Lang = 'de', problems: readonly string[] = []): string {
+export function statusText(s: SoSnapshot | null, profile: SoProfile, language: Lang = 'de', problems: readonly string[] = [], timeoutMs = PROCESS_TIMEOUT_MS): string {
   const t = tables[language]
   if (!s) {
     const failed = measurementFailure(problems)
-    return displayText(`SO ${failed.length ? `${t.measurement} (${failed.join(', ')})` : t.setup} · ${profile}`)
+    // A collector or plugin-list timeout is why there is no measurement; a beacon timeout only comes on top.
+    const explained = problems.includes('timeout-collector') || problems.includes('timeout-plugin-list')
+    const reason = failed.length ? `${t.measurement} (${failed.join(', ')})` : explained ? null : t.setup
+    return displayText(`SO ${[reason, ...timeoutTexts(problems, language, timeoutMs), profile].filter(Boolean).join(' · ')}`, 800)
   }
   const g = s.gate.last
   const vault = s.vault
@@ -68,7 +96,7 @@ function agentsText(agents: SoSnapshot['agents'] | undefined): string | null {
   const stale = typeof decayed === 'number' && Number.isSafeInteger(decayed) && decayed > 0 ? ` (+${decayed} ?)` : ''
   return `${typeof running === 'number' && Number.isSafeInteger(running) && running >= 0 ? running : '?'} Agents${stale}`
 }
-export function findings(s: SoSnapshot | null, context: { percent?: number; tokens?: number }, lastRequest: string | null, now: number, problems: readonly string[] = [], language: Lang = 'de'): string[] {
+export function findings(s: SoSnapshot | null, context: { percent?: number; tokens?: number }, lastRequest: string | null, now: number, problems: readonly string[] = [], language: Lang = 'de', timeoutMs = PROCESS_TIMEOUT_MS): string[] {
   const t = tables[language]
   const failed = measurementFailure(problems)
   const out: string[] = failed.length ? [`${t.measurement}: ${failed.join(', ')}`] : []
@@ -81,7 +109,7 @@ export function findings(s: SoSnapshot | null, context: { percent?: number; toke
   if (s?.vault.enabled && s.vault.last_run && (s.vault.last_run.aborted || (s.vault.last_run.failed ?? 0) > 0)) out.push(`${t.mirror}: ${s.vault.last_run.aborted ?? s.vault.last_run.failed}`)
   if ((context.percent ?? -1) >= 80) out.push(`${t.context} ${context.percent} %`)
   if (lastRequest && now - Date.parse(lastRequest) >= 3_600_000 && (context.tokens ?? 0) >= 100_000) out.push(t.cold)
-  return out.map(value => displayText(value))
+  return [...timeoutTexts(problems, language, timeoutMs), ...out.map(value => displayText(value))]
 }
 export const validId = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(v)
 /**

@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.32.0] - 2026-12-26
+
+### Added
+
+- **`issue-budget.small-findings: collect` keeps small findings out of the tracker** (GL-1947). A new issue with `priority::low` or without a priority label is refused, and the message names what to do instead: fix it, drop it with a reason, or add a line to the session's one collector issue. `/close` also puts medium follow-ups there. High and critical findings, unfinished planned work and confidential issues keep an issue of their own, and so does planned or requested work with a line `Planned: <reason>` in its description. The default `issue` changes nothing.
+
+### Changed
+
+- **`/ux-grill` proposes journeys and personas on the first run and says what it did not measure** (GL-2429). The first run proposes up to 5 journeys and 3 personas from the PRD, the design context and the navigation, each with its source, and writes what you confirm. Each run record now says which manifest routes were measured, which ended on another page such as `/login`, and when each was last measured. A skipped phone viewport names the measured width and what to do. A `viewport:` size is recorded as `width-only`, never as the named device.
+- **`so-hud` names a call that hit its time limit** (GL-2193, GH#101): the collector, the plugin list or the beacon helper, with the limit that applied and what to change. It used to say only that the measurement failed, or that nothing was set up.
+- **Hook runs cost about a tenth less CPU** (GL-2092). The three hook runs of an `ls` call took 311 ms of CPU together instead of 359 ms (median of 30, macOS, Node 26; 257 instead of 293 ms with Node 24). Hooks load Node's HTTP modules only when they send something, and the launcher starts three fewer short processes per run when `node` is a link, as with Homebrew. It accepts no `node` that it refused before.
+- **Two start warnings repeat less often** (GL-2196). A `project-hygiene` finding that is missing in one worktree is no longer reported as new in the next one within its seven days. The age of `bootstrap.lock` no longer raises a warning or an alert. A missing or unreadable lock or timestamp, another major version and an unreadable version still do.
+
+### Fixed
+
+- **A wave agent is stopped before it removes the limits of its own wave** (GL-2586). This guards against accidents: a path in a variable or inside a script file is not seen. In Claude Code, `enforce-commands` denies a subagent's `wave-scope-binding.mjs --clean` and shell commands that delete, move or overwrite the wave's `wave-scope.json` or `filescopes/`, under `enforcement: warn` too. Fixtures in other directories, the coordinator, `/close`, `enforcement: off` and Codex are unchanged. The issue budget, the `STATE.md` guard and the template check no longer split a command that is too long to read safely; they decide by whether it names what they watch.
+- **The destructive guard recognises more `git checkout` calls that can only name files** (GL-2583). If it cannot measure such a call, it denies it. Calls whose word may be a branch are judged as before.
+- **A guard that crashes blocks the call also under an inherited `errexit`** (GL-2430). If the environment carried `SHELLOPTS` with `errexit`, bash ended the launcher with 1, which Claude Code does not treat as a block.
+- **`/ux-grill` no longer calls a finding fixed because its page redirected** (GL-2429). If `/app` lands on `/login` this time, its earlier findings on that viewport are `unmeasured`. The run record names the redirect also when a readiness `wait` failed because of it.
+- **`/ux-grill` measures click areas more exactly and faster** (GL-2146). A 24 to 43 px target with a 44 px pseudo-element, and a checkbox, radio or switch built from a `button` with a large label, are no longer reported. The check does at most 300,000 hit tests per page; past that, small targets stay reported and `target_size_exempt.partial` is set.
+- **`/ux-grill` finds two problems it used to miss** (GL-2146): a target that a small box with `overflow: hidden` cuts down, and horizontal scrolling that is only as wide as a visible scrollbar (`100vw`). A link inside a sentence is now also exempt when `div` elements wrap the text in a list item or table cell. The next comparison can show new findings for unchanged pages.
+- **The `so-hud` secret gate reads more PowerShell forms** (GL-2193, GH#99). For the `PowerShell` tool it also finds `.env` and `Env:` reads in script blocks, parentheses and `[IO.File]` calls. `docs/mods.md` lists what is still not covered. Not run on Windows yet.
+
 ## [5.31.0] - 2026-12-26
 
 **BREAKING if you map wave tasks to `agy:<model>`: they now need your consent, once per machine.** Such a run can read almost every file your account can read, and what it reads goes to Google. Until now a repository's `agent-mapping` could switch it on alone. Add these two lines to `~/.config/session-orchestrator/owner.yaml`:

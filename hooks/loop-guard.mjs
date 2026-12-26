@@ -156,8 +156,8 @@ function resolveSessionKey(input) {
  * The ring key: session key plus the subagent's `agent_id` when the payload
  * carries one (#2435). Claude Code puts `agent_id` on every hook event fired
  * inside a subagent and omits it on the main thread (measured on 2.1.270, see
- * classifyCaller in hooks/enforce-scope.mjs). Without a usable `agent_id` the
- * key stays the session key, so the main thread keeps its previous ring.
+ * classifyCaller in scripts/lib/session-identity/own-session.mjs). Without a usable
+ * `agent_id` the key stays the session key, so the main thread keeps its previous ring.
  *
  * @param {object|null} input
  * @returns {string}

@@ -14,7 +14,7 @@ const measured: Omit<SoSnapshot, 'age_ms'> = {
   peers: [], vault: { enabled: false, mode: 'warn', last_run: null, board: null }, degraded: [],
 }
 const UUID = '3f1c2b9a-6d4e-4f7a-9b2c-1e5d8a7c6b40'
-function world(on: On, collector: 'ok' | 'failed' | 'invalid' | 'missing' | 'pre-1730' = 'ok', env: Record<string, string> = { HOME: '/home/test' }, registered = '', identityHome?: string) {
+function world(on: On, collector: 'ok' | 'failed' | 'invalid' | 'missing' | 'pre-1730' = 'ok', env: Record<string, string> = { HOME: '/home/test' }, registered = '', identityHome?: string, slow?: { call: 'collector' | 'list' | 'write'; ends: 'exit' | 'throw' }) {
   const writes: SoBeacon[] = []
   const statuses: string[] = []
   const calls = { pluginList: 0, collector: [] as string[][], reads: [] as string[], timeouts: [] as (number | undefined)[] }
@@ -27,8 +27,15 @@ function world(on: On, collector: 'ok' | 'failed' | 'invalid' | 'missing' | 'pre
   on('session.cwd', () => ({ value: '/repo' }))
   on('session.model', () => ({ value: 'sonnet' }))
   on('session.usage', () => ({ value: { startedAt: Date.parse(at), context: { window: 200000, tokens: 40000, percent: 20 }, rateLimits: [] } }))
-  on('process.run', (_$, e) => {
+  on('process.run', async (_$, e) => {
     let stdout = 'null'
+    // A call that uses up its limit: the clock passes it, then the call ends either way a host can report that.
+    if (slow && e.argv.some(a => a === slow.call || (slow.call === 'collector' && a.endsWith('/scripts/so-hud.mjs')))) {
+      if (slow.call === 'list') calls.pluginList++
+      await clock.advance(e.init?.timeoutMs ?? 0)
+      if (slow.ends === 'throw') throw new Error('killed')
+      return { value: { exitCode: 143, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     if (e.argv.includes('identity')) stdout = JSON.stringify({ pid: 123, home: identityHome })
     else if (e.argv.includes('write')) writes.push(JSON.parse(e.init?.stdin ?? '{}') as SoBeacon)
     else if (e.argv.some(a => a.endsWith('/scripts/so-hud.mjs'))) {
@@ -104,6 +111,36 @@ for (const failure of ['failed', 'invalid', 'missing'] as const) {
     }
   })
 }
+// Catches (GH#101): a call stopped by its limit reading as collector-failed, refresh-failed or "not set up", so the
+// owner never learns that SO_HUD_TIMEOUT_MS or soRoot would help.
+for (const ends of ['exit', 'throw'] as const) {
+  test(`a collector over its limit (${ends}) says so, with the limit and the remedy`, { options: { soRoot: '/so' } }, async ($, on) => {
+    const { statuses } = world(on, 'ok', { HOME: '/home/test', SO_HUD_TIMEOUT_MS: '9000' }, '', undefined, { call: 'collector', ends })
+    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+    const status = statuses.at(-1) ?? ''
+    expect(status).toContain('Zeitüberschreitung: Collector nach 9000 ms')
+    expect(status).toContain('SO_HUD_TIMEOUT_MS')
+    expect(status).not.toContain('collector-failed')
+  })
+}
+// Catches: the 5-minute pause after a timed-out `claude plugin list` reading as "not set up" from the next refresh on.
+test('a plugin list over its limit stays the reason until the next try, not "not set up"', { options: { language: 'en' } }, async ($, on) => {
+  const { statuses, calls, clock } = world(on, 'missing', { HOME: '/home/test' }, '', undefined, { call: 'list', ends: 'throw' })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await clock.advance(16_000)
+  expect(calls.pluginList).toBe(1)
+  const status = statuses.at(-1) ?? ''
+  expect(status).toContain('Timed out: claude plugin list stopped after 3000 ms')
+  expect(status).toContain('soRoot')
+  expect(status).not.toContain('not configured')
+})
+// Catches: a beacon helper over its limit leaving only `beacon-write-failed`, with no sign that the limit was why.
+test('a beacon write over its limit is named as such in the snapshot', { options: { soRoot: '/so' }, plugins: [consumer] }, async ($, on) => {
+  world(on, 'ok', { HOME: '/home/test' }, '', undefined, { call: 'write', ends: 'exit' })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  const result = JSON.parse((await $.turn.complete(probe)).text)
+  expect(result.snapshot.degraded).toContain('timeout-beacon')
+})
 // Catches (GH#89): on native Windows only USERPROFILE is set and `--register-root` writes a drive path; the mod read
 // only HOME and accepted only a leading `/`, so the registered root was never used (a plugin list call would throw here).
 test('a drive-letter root registered under USERPROFILE is used without HOME', { options: {} }, async ($, on) => {

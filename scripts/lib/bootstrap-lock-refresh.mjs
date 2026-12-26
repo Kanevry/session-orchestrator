@@ -3,7 +3,7 @@
  * Provenance-honest `.orchestrator/bootstrap.lock` refresh writer.
  *
  * `checkBootstrapLockFreshness()` (bootstrap-lock-freshness.mjs) can only ever
- * *diagnose* a stale/drifted lock — it is read-only by design. Before #57 the
+ * *diagnose* timestamp or version issues — it is read-only by design. Before #57 the
  * only remediation the surrounding prose offered was `/bootstrap --retroactive`,
  * which is a no-op once the lock already has valid `version`/`tier` fields
  * (see the Retroactive Flow's idempotency guard in `skills/bootstrap/SKILL.md`)

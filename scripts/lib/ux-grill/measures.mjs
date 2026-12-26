@@ -205,7 +205,7 @@ export function classifyTargetSize({ width, height } = {}) {
  *
  * Returns `{ targets: Array<{selector, tag, width, height, class, verdict}>,
  * scanned: number, truncated: boolean, exempt_budget_exhausted: boolean }`.
- * The budget flag indicates that some undersized targets skipped exemption checks.
+ * The budget flag indicates that exemption checks were skipped or cut short.
  * Undersized targets include boolean
  * `exempt.inline` and `exempt.hit_area` flags. A verified hit area can still
  * have a `target` verdict when only the 24 px minimum is met.
@@ -228,7 +228,8 @@ export function classifyTargetSize({ width, height } = {}) {
  *    and is neither off-screen nor covered at its centre point (#2382); a
  *    control below the fold counts as visible
  *
- * An associated label within 8 CSS px can enlarge a checkbox or radio target
+ * An associated label within 8 CSS px can enlarge a checkbox or radio target,
+ * or a `button` with the role checkbox, radio or switch,
  * when hit testing finds a contiguous square that activates that control.
  * Hit testing cannot see below the fold; there the square counts by geometry
  * alone (#2464), for labels and for pseudo hit areas alike. An overlay or an
@@ -261,6 +262,11 @@ export const TARGET_SIZE_EVAL = `(() => {
   // BV-004: after 1000 undersized targets, skip further exemption checks and
   // retain their findings. Revisit if skipped checks produce false positives on real routes.
   const MAX_CANDIDATES = 1000;
+  // BV-004: hit tests of all square searches on the page, room for about 115
+  // free 44 px searches in view; a covered label costs up to its whole area.
+  // Later targets keep their findings and the budget flag is set. Revisit if a
+  // real page exhausts it.
+  const MAX_HITS = 300000;
   const MAX_DEPTH = 5;         // must equal SELECTOR_MAX_DEPTH
   const MAX_SELECTOR = 160;    // must equal SELECTOR_MAX_LENGTH
   // BV-004: consider labels within 8 CSS px. Revisit if a verified control
@@ -338,6 +344,46 @@ export const TARGET_SIZE_EVAL = `(() => {
     return !(hit === el || el.contains(hit));
   };
 
+  // BV-004: cap by padding-box size only. Partial carousel slides keep
+  // their size; collapsed and screen-reader boxes (<= 1 px) impose no cap.
+  const clipExtent = (overflow, size) =>
+    (overflow === 'hidden' || overflow === 'clip') && size > 1 ? size : Infinity;
+  const clipLimits = (el, clipCounts) => {
+    let width = Infinity;
+    let height = Infinity;
+    let position = getComputedStyle(el).position;
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      if (node.tagName === 'BODY' || node.tagName === 'HTML') break;
+      const cs = getComputedStyle(node);
+      // BV-004: only transforms model non-positioned containing blocks.
+      // A fixed box escapes all ancestors up to the nearest transform.
+      const transformed = cs.transform && cs.transform !== 'none';
+      if (!transformed && (position === 'fixed' ||
+          (position === 'absolute' && cs.position === 'static'))) continue;
+      const x = clipExtent(cs.overflowX, node.clientWidth);
+      const y = clipExtent(cs.overflowY, node.clientHeight);
+      width = Math.min(width, x);
+      height = Math.min(height, y);
+      if (clipCounts && Math.min(x, y) < TARGET) {
+        const clip = clipCounts.get(node) ?? { count: 0, limit: Math.min(x, y) };
+        clip.count++;
+        clipCounts.set(node, clip);
+      }
+      position = cs.position;
+    }
+    return { width, height };
+  };
+
+  const cappedBox = (rect, limits) => {
+    const width = Math.min(rect.width, limits.width);
+    const height = Math.min(rect.height, limits.height);
+    if (width === rect.width && height === rect.height) return rect;
+    // BV-004: anchor label unions at the original origin; the visible
+    // fragment may start elsewhere when clipped on the left or top.
+    const { left, top } = rect;
+    return { left, top, width, height, right: left + width, bottom: top + height };
+  };
+
   const inlineDisplay = (display) => display === 'inline' || display === 'contents';
 
   const isInlineLink = (el, rect) => {
@@ -345,7 +391,13 @@ export const TARGET_SIZE_EVAL = `(() => {
         el.closest('nav, menu, [role~=navigation], [role~=menu], [role~=menubar], [role~=tablist]')) return false;
     let block = el.parentElement;
     while (block && inlineDisplay(getComputedStyle(block).display)) block = block.parentElement;
-    if (!block?.matches('p, li, td, dd')) return false;
+    if (!block?.matches('p, li, td, dd')) {
+      if (!block?.matches('div')) return false;
+      // BV-004: only div wrappers inside list items or cells imply prose.
+      let parent = block.parentElement;
+      while (parent?.matches('div')) parent = parent.parentElement;
+      if (!parent?.matches('li, td, dd')) return false;
+    }
     const lineHeight = parseFloat(getComputedStyle(block).lineHeight);
     if (Number.isFinite(lineHeight) && rect.height > lineHeight) return false;
 
@@ -394,39 +446,47 @@ export const TARGET_SIZE_EVAL = `(() => {
     bottom: Math.max(...boxes.map(b => b.bottom)),
   });
 
-  const reachableSquare = (boxes, owners, { left, top, right, bottom }, limit) => {
+  let hits = 0;
+  // Answers the larger of the known size and the square found, up to the limit.
+  const reachableSquare = (boxes, owners, { left, top, right, bottom }, limit, known = 0) => {
+    const width = Math.floor(right - left);
+    const height = Math.floor(bottom - top);
+    const most = Math.min(limit, width, height);
+    let best = known;
+    if (!(most > best)) return best;
     // Each cell stores the largest solid square ending there. Stop once
-    // the requested threshold is met. One hit per CSS pixel can miss subpixel
+    // no larger one is possible. Lines run across the short side, so a free wide
+    // label costs about 44 short lines. One hit per CSS pixel can miss subpixel
     // occlusion. Revisit the pitch if a browser fixture demonstrates that case.
-    const row = new Uint8Array(Math.max(0, Math.floor(right - left)) + 1);
-    let best = 0;
-    for (let y = top; y + 1 <= bottom; y++) {
-      // BV-004: elementFromPoint only answers inside the viewport, so a cell
-      // at or below the bottom edge counts by geometry alone (#2464). Below the
-      // fold, a label or pseudo box under an overlay, or one whose click an
-      // interactive descendant takes, is therefore still credited (overflow
-      // clipping is checked geometrically in pseudoSquareSize). Each row costs
-      // one pass over the union width, so a very tall union below the fold
-      // costs time in proportion to its height. Revisit when a run misses a
-      // covered target below the fold or a target-size eval gets slow.
-      const inView = y + 0.5 < innerHeight;
+    const wide = width > height;
+    const line = new Uint8Array(Math.min(width, height) + 1);
+    for (let n = 0; n < Math.max(width, height); n++) {
       let diagonal = 0;
-      for (let i = 1; i < row.length; i++) {
-        const x = left + i - 1;
-        const above = row[i];
+      for (let i = 1; i < line.length; i++) {
+        const x = left + (wide ? n : i - 1);
+        const y = top + (wide ? i - 1 : n);
+        // BV-004: elementFromPoint only answers inside the viewport, so a cell
+        // at or below the bottom edge counts by geometry alone (#2464). Below the
+        // fold, a label or pseudo box under an overlay, or one whose click an
+        // interactive descendant takes, is therefore still credited (overflow
+        // clipping is checked geometrically in pseudoSquareSize). Revisit when
+        // a run misses a covered target below the fold.
+        const inView = y + 0.5 < innerHeight;
+        if (inView && hits >= MAX_HITS) return best;
+        const before = line[i];
         const inside = boxes.some(b => x >= b.left && x + 1 <= b.right && y >= b.top && y + 1 <= b.bottom);
-        row[i] = inside && (!inView || hitOwner(x + 0.5, y + 0.5, owners)) ? 1 + Math.min(diagonal, above, row[i - 1]) : 0;
-        diagonal = above;
-        best = Math.max(best, row[i]);
-        if (best === limit) return best;
+        line[i] = inside && (!inView || (hits++, hitOwner(x + 0.5, y + 0.5, owners))) ? 1 + Math.min(diagonal, before, line[i - 1]) : 0;
+        diagonal = before;
+        best = Math.max(best, line[i]);
+        if (best === most) return best;
       }
     }
     return best;
   };
 
-  const labeledSize = (el, rect) => {
-    if (Math.min(rect.width, rect.height) >= TARGET) return rect;
-    const boxes = [rect];
+  const labeledSize = (el, rect, ownBox, clipCounts) => {
+    if (Math.min(ownBox.width, ownBox.height) >= TARGET) return ownBox;
+    const boxes = [ownBox];
     const owners = [el];
     for (const label of el.labels) {
       const box = label.getBoundingClientRect();
@@ -434,12 +494,21 @@ export const TARGET_SIZE_EVAL = `(() => {
       const gapY = Math.max(0, rect.top - box.bottom, box.top - rect.bottom);
       if (!box.width || !box.height || Math.hypot(gapX, gapY) > MAX_LABEL_GAP ||
           hiddenByAncestor(label) || getComputedStyle(label).pointerEvents === 'none') continue;
-      boxes.push(box);
+      boxes.push(cappedBox(box, clipLimits(label, clipCounts)));
       owners.push(label);
     }
-    if (boxes.length === 1) return rect;
-    const best = reachableSquare(boxes, owners, visibleBounds(boxes), TARGET);
-    return best > Math.min(rect.width, rect.height) ? { width: best, height: best } : rect;
+    if (boxes.length === 1) return ownBox;
+    // Adjacent boxes cannot jointly exceed a clip shared by every owner.
+    let limit = TARGET;
+    for (const clip of clipCounts.values()) {
+      if (clip.count === owners.length) limit = Math.min(limit, clip.limit);
+    }
+    // Each label first on its own pixel grid: on the grid of the union, a
+    // 44 px label half a pixel off holds only 43 whole cells.
+    const own = Math.min(ownBox.width, ownBox.height);
+    const best = [...boxes.slice(1).map(box => [box]), boxes]
+      .reduce((known, group) => reachableSquare(group, owners, visibleBounds(group), limit, known), own);
+    return best > own ? { width: best, height: best } : ownBox;
   };
 
   // Resolve a positioned pseudo's border box relative to the host padding box.
@@ -453,11 +522,14 @@ export const TARGET_SIZE_EVAL = `(() => {
   };
   /**
    * A reachable 24 px square near the target centre sets exempt.hit_area.
-   * The 44 px check searches the full union of host and pseudo boxes, cut at the
-   * left, top and right viewport edges and, if the host clips, at its padding box.
+   * The 44 px check searches the union of host and pseudo boxes around the target's
+   * centre, cut at the left, top and right viewport edges and, if the host clips, at
+   * its padding box.
    * If only the 24 px check passes, target-size-target remains a finding.
+   * Below the needed size there is nothing to gain, and no hit test runs.
    */
-  const pseudoSquareSize = (el, rect) => {
+  const pseudoSquareSize = (el, rect, needed, limits) => {
+    if (Math.min(limits.width, limits.height) < needed) return 0;
     const host = getComputedStyle(el);
     if (!['relative', 'absolute', 'fixed', 'sticky'].includes(host.position)) return 0;
     const boxes = [rect];
@@ -489,16 +561,24 @@ export const TARGET_SIZE_EVAL = `(() => {
     }
     if (boxes.length === 1) return 0;
     const bounds = visibleBounds(boxes);
-    const extent = Math.min(bounds.right - bounds.left, bounds.bottom - bounds.top);
-    if (extent < FLOOR) return 0;
+    const extent = Math.min(limits.width, limits.height, bounds.right - bounds.left, bounds.bottom - bounds.top);
+    if (extent < needed) return 0;
     // Test the 24 px square nearest the target's centre. A remote patch beyond
     // an overlay cannot rescue a split square around the intended click point.
     const left = Math.max(bounds.left, Math.min(rect.left + (rect.width - FLOOR) / 2, bounds.right - FLOOR));
     const top = Math.max(bounds.top, Math.min(rect.top + (rect.height - FLOOR) / 2, bounds.bottom - FLOOR));
     const square = { left, top, right: left + FLOOR, bottom: top + FLOOR };
     if (reachableSquare(boxes, [el], square, FLOOR) < FLOOR) return 0;
-    if (extent >= TARGET && reachableSquare(boxes, [el], bounds, TARGET) === TARGET) return TARGET;
-    return FLOOR;
+    if (extent < TARGET) return FLOOR;
+    // Within 44 px of the centre every such square contains the centre, so a
+    // detached box (a tooltip) cannot vouch for the target.
+    const midX = rect.left + rect.width / 2;
+    const midY = rect.top + rect.height / 2;
+    const near = {
+      left: Math.max(bounds.left, midX - TARGET), top: Math.max(bounds.top, midY - TARGET),
+      right: Math.min(bounds.right, midX + TARGET), bottom: Math.min(bounds.bottom, midY + TARGET),
+    };
+    return reachableSquare(boxes, [el], near, TARGET) === TARGET ? TARGET : FLOOR;
   };
 
   const els = document.querySelectorAll(SELECTOR);
@@ -517,7 +597,8 @@ export const TARGET_SIZE_EVAL = `(() => {
     if (tag === 'label' && el.control) {
       const control = el.control;
       const controlRect = control.getBoundingClientRect();
-      if (classify(controlRect.width, controlRect.height) !== 'floor' &&
+      const controlBox = cappedBox(controlRect, clipLimits(control));
+      if (classify(controlBox.width, controlBox.height) !== 'floor' &&
           !isHiddenTarget(control, controlRect) && !isOffscreenOrCovered(control, controlRect)) continue;
     }
     if ((tag === 'select' || tag === 'input') &&
@@ -527,9 +608,11 @@ export const TARGET_SIZE_EVAL = `(() => {
     // Classify on the RAW float and round only for reporting: rounding first
     // promotes a 23.6 x 23.6 px box to 24 x 24 and reclassifies a 'floor'
     // violation as 'target' (or as compliant at 43.6).
-    const size = tag === 'input' && (el.type === 'checkbox' || el.type === 'radio') && el.labels?.length
-      ? labeledSize(el, rect)
-      : rect;
+    const choice = tag === 'input' ? el.type : tag === 'button' ? el.getAttribute('role') : '';
+    const clipCounts = ['checkbox', 'radio', 'switch'].includes(choice) && el.labels?.length ? new Map() : null;
+    const limits = clipLimits(el, clipCounts);
+    const ownBox = cappedBox(rect, limits);
+    const size = clipCounts ? labeledSize(el, rect, ownBox, clipCounts) : ownBox;
     let verdict = classify(size.width, size.height);
     const width = Math.round(size.width);
     const height = Math.round(size.height);
@@ -537,8 +620,10 @@ export const TARGET_SIZE_EVAL = `(() => {
     candidates++;
     const checkExemptions = candidates <= MAX_CANDIDATES;
     const inline = checkExemptions && tag === 'a' && isInlineLink(el, rect);
-    const pseudoSize = checkExemptions && !inline && verdict === 'floor' ? pseudoSquareSize(el, rect) : 0;
-    const hitArea = pseudoSize >= FLOOR;
+    // The hit area counts only if it lifts the verdict: 24 px for floor, 44 px for target.
+    const needed = verdict === 'floor' ? FLOOR : TARGET;
+    const pseudoSize = checkExemptions && !inline ? pseudoSquareSize(el, rect, needed, limits) : 0;
+    const hitArea = pseudoSize >= needed;
     if (inline) verdict = null;
     else if (hitArea) verdict = classify(pseudoSize, pseudoSize);
     else {
@@ -556,11 +641,11 @@ export const TARGET_SIZE_EVAL = `(() => {
     });
   }
 
-  return { targets, scanned, truncated, exempt_budget_exhausted: candidates > MAX_CANDIDATES };
+  return { targets, scanned, truncated, exempt_budget_exhausted: candidates > MAX_CANDIDATES || hits >= MAX_HITS };
 })()`;
 
 /**
- * Page-side width the layout is held to. On an emulated device a too-wide page
+ * Page-side device width. On an emulated device a too-wide page
  * grows `window.innerWidth` along with `scrollWidth` (#2588, measured
  * 2026-12-25, agent-browser 0.43.0, `iPhone 15`: 508/508, `clientWidth` 393).
  * Media queries keep the real width, so an `innerWidth` they do not confirm is
@@ -573,8 +658,9 @@ const VIEWPORT_WIDTH_SOURCE = "(matchMedia('(min-width: ' + window.innerWidth + 
  * Page-side horizontal-overflow measurement. Feed the result to
  * {@link hasHorizontalOverflow}.
  *
- * `viewportWidth` is the width the verdict compares against; `innerWidth` is
- * reported raw, because the two differ on an emulated device (#2588).
+ * In standards mode `viewportWidth` excludes the vertical scrollbar. Quirks
+ * mode keeps the device width because `clientWidth` measures html's own box.
+ * Raw `innerWidth` can also grow on an emulated device (#2588).
  *
  * `bodyScrollWidth` is reported alongside the documentElement value purely as
  * diagnostic context for the operator (it localises the overflow to the body
@@ -594,7 +680,8 @@ const VIEWPORT_WIDTH_SOURCE = "(matchMedia('(min-width: ' + window.innerWidth + 
  */
 export const OVERFLOW_EVAL = `(() => {
   const scrollWidth = document.documentElement.scrollWidth;
-  const viewportWidth = ${VIEWPORT_WIDTH_SOURCE};
+  const viewportWidth = document.compatMode === 'CSS1Compat'
+    ? document.documentElement.clientWidth : ${VIEWPORT_WIDTH_SOURCE};
   let contentRight = null;
   if (document.body && scrollWidth > viewportWidth) {
     try {

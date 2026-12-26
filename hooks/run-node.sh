@@ -108,14 +108,13 @@ run_hook() {
   if [ "$map_status" != true ]; then
     exec "$@"
   fi
-  "$@"
-  hook_status=$?
+  if "$@"; then hook_status=0; else hook_status=$?; fi
   case "$hook_status" in
     0 | 2) exit "$hook_status" ;;
   esac
   hook_name=${2-}
   hook_name=${hook_name##*/}
-  echo "session-orchestrator: guard hook ${hook_name:-?} exited $hook_status instead of 0 or 2 (it failed to load or crashed), so the tool call is blocked. Node's error is printed above. Every session on this host that loads this plugin checkout is blocked the same way, and no hook profile switch applies before the module loads. Fix it from a terminal outside the session: finish updating the plugin checkout (an interrupted pull or a renamed module is the usual cause), or run the hook script with node to see the error." >&2
+  echo "session-orchestrator: guard hook ${hook_name:-?} exited $hook_status instead of 0 or 2 (it failed to load or crashed), so the tool call is blocked. Node's error is printed above. Every session on this host that loads this plugin checkout is blocked the same way, and no hook profile switch applies before the module loads. Fix it from a terminal outside the session: finish updating the plugin checkout (an interrupted pull or a renamed module is the usual cause), or run the hook script with node to see the error." >&2 || :
   exit 2
 }
 
@@ -136,16 +135,45 @@ absolute_dir() {
 project_dir=${CLAUDE_PROJECT_DIR:-}
 absolute_dir "$project_dir" || project_dir=$working_dir
 
+# A check that has to enter a directory needs a subshell, so that the hook gets
+# its cwd, PWD and OLDPWD unchanged, and every subshell is a process per hook
+# run. The checks in this shell (home_in_project, proven_location) therefore
+# decide only what they can prove without entering a directory and leave
+# everything else to the subshells broad_project and trusted_location. Windows
+# (drive roots, short names) and a cwd without a name always take the subshells.
+# Variables these checks set start with so_shim_: another name could be an
+# exported variable of the caller, and the hook would see the new value.
+so_shim_in_place=false
+if [ "${OS:-}" != Windows_NT ]; then
+  case "$working_dir" in /*) so_shim_in_place=true ;; esac
+fi
+
 at_or_below() {
-  ancestor=$1
+  so_shim_ancestor=$1
   while :; do
-    [ "$ancestor" -ef "$2" ] && return 0
-    case "$ancestor" in
+    [ "$so_shim_ancestor" -ef "$2" ] && return 0
+    case "$so_shim_ancestor" in
       /) return 1 ;;
-      */*) ancestor=${ancestor%/*}; ancestor=${ancestor:-/} ;;
+      */*) so_shim_ancestor=${so_shim_ancestor%/*}; so_shim_ancestor=${so_shim_ancestor:-/} ;;
       *) return 1 ;;
     esac
   done
+}
+
+# 0: the project is a filesystem root, the home or above it. 1: it is not.
+# 2: not known here. `..` walks up the physical directories, as the names in PWD
+# do after `cd -P`; the first `/.` needs the same permission as that `cd`.
+home_in_project() {
+  [ "$so_shim_in_place" = true ] || return 2
+  [ "$project_dir" -ef "$project_dir/.." ] && return 0
+  absolute_dir "${HOME:-}" || return 1
+  so_shim_up=$HOME/.
+  while [ -d "$so_shim_up" ]; do
+    [ "$so_shim_up" -ef "$project_dir" ] && return 0
+    [ "$so_shim_up" -ef "$so_shim_up/.." ] && return 1
+    so_shim_up=$so_shim_up/..
+  done
+  return 2
 }
 
 # Same rule as hookProgram: compare the physical home with the project once.
@@ -162,7 +190,17 @@ broad_project() (
   absolute_dir "$home_dir" && CDPATH= cd -P "$home_dir" && at_or_below "$PWD" "$project_dir"
 )
 exclude_tree=true
-if broad_project 2>/dev/null; then exclude_tree=false; fi
+# bash takes errexit from an inherited SHELLOPTS and would end this shell at a
+# plain non-zero status, before the guard has blocked. So a status that may be
+# non-zero is read behind `||` or `if`, here and in run_hook, and a message that
+# cannot be written (stderr closed) does not keep the shell from `exit 2`.
+so_shim_home=0
+home_in_project || so_shim_home=$?
+case "$so_shim_home" in
+  0) exclude_tree=false ;;
+  1) ;;
+  *) if broad_project 2>/dev/null; then exclude_tree=false; fi ;;
+esac
 
 outside_project() {
   case "/$1/" in
@@ -178,9 +216,62 @@ outside_project() {
 
 trusted_program() {
   # Keep missing PATH candidates in this shell; only an actual executable
-  # needs a subshell in which to change directories.
+  # can need a subshell in which to change directories.
   [ -f "$1" ] && [ -x "$1" ] || return 1
-  trusted_location "$1"
+  so_shim_candidate=$1
+  # Links already followed are proven, so the subshell goes on from the last one.
+  proven_location || trusted_location "$so_shim_candidate"
+}
+
+# True when the spelled path is the physical one, except for the case of ASCII
+# letters: no component is a link, and the parent of each is the one spelled
+# before it (that also excludes `..` and paths by inode such as /.vol). Then the
+# checks on the spelling are the checks on the physical directory. Listed
+# characters only; a path with any other one goes to the subshell.
+physical_dir() {
+  case "$1" in
+    [!/]* | *[!/ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._+@\ -]*) return 1 ;;
+  esac
+  so_shim_dir=$1
+  while [ -n "$so_shim_dir" ]; do
+    so_shim_up=${so_shim_dir%/*}
+    [ ! -L "$so_shim_dir" ] && [ "$so_shim_dir/.." -ef "${so_shim_up:-/}" ] || return 1
+    so_shim_dir=$so_shim_up
+  done
+}
+
+# trusted_location without a subshell. It only accepts: a failure means "not
+# proven here", never "rejected".
+proven_location() {
+  [ "$so_shim_in_place" = true ] || return 1
+  while :; do
+    so_shim_parent=${so_shim_candidate%/*}
+    [ -n "$so_shim_parent" ] && physical_dir "$so_shim_parent" && outside_project "$so_shim_parent" || return 1
+    [ -L "$so_shim_candidate" ] || return 0
+    # One process: `exec` replaces the substitution's shell. PATH is the system
+    # one, since the inherited PATH is untrusted. The value is printed twice
+    # because the substitution drops trailing newlines: only a value without any
+    # newline gives two equal lines.
+    so_shim_target=$(PATH=/usr/bin:/bin:/usr/sbin:/sbin; exec readlink "$so_shim_candidate" "$so_shim_candidate" 2>/dev/null) || return 1
+    so_shim_link=${so_shim_target%%'
+'*}
+    [ -n "$so_shim_link" ] && [ "$so_shim_target" = "$so_shim_link
+$so_shim_link" ] || return 1
+    case "$so_shim_link" in
+      /*) so_shim_candidate=$so_shim_link ;;
+      *)
+        # The parent is physical, so a leading `..` is its spelled parent. The
+        # next round checks the folder this leads to.
+        while :; do
+          case "$so_shim_link" in
+            ../*) so_shim_link=${so_shim_link#../}; so_shim_parent=${so_shim_parent%/*} ;;
+            *) break ;;
+          esac
+        done
+        so_shim_candidate=$so_shim_parent/$so_shim_link
+        ;;
+    esac
+  done
 }
 
 trusted_location() (
@@ -303,7 +394,7 @@ if [ -n "${SO_NODE_BIN-}" ]; then
 fi
 
 if [ "$fail_closed" = true ]; then
-  echo "session-orchestrator: $diagnostic The tool call is blocked. Fix: install Node.js 24+, expose it on the harness PATH as an absolute directory (relative PATH entries are never searched), or set SO_NODE_BIN=/abs/path/to/node." >&2
+  echo "session-orchestrator: $diagnostic The tool call is blocked. Fix: install Node.js 24+, expose it on the harness PATH as an absolute directory (relative PATH entries are never searched), or set SO_NODE_BIN=/abs/path/to/node." >&2 || :
   exit 2
 fi
 

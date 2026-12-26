@@ -616,6 +616,96 @@ function fieldsFromTokens(tokens, shape, literalCatPaths) {
   return { title, description, descriptionFile, repo: flagValue(tokens, flags.repo) };
 }
 
+/** Flags of `gh`/`glab` issue creates that take no value, so a word after them stands alone. */
+const BOOLEAN_FLAGS = new Set(['--confidential', '-c', '--web', '-w', '--yes', '-y', '--no-editor', '--silent', '--paginate', '-i']);
+
+/** Flags whose value is free text or a name: the word after them is never a flag. */
+const TEXT_FLAGS = new Set(['--title', '-t', '--description', '-d', '--body', '-b', '--body-file', '--description-file', '-F',
+  '--repo', '-R', '--milestone', '-m', '--assignee', '-a', '--template', '-T', '--project', '-p', '--weight', '--due-date', '--epic']);
+
+/** The `key=value` payload fields of a REST create, for every spelling pflag takes. */
+function apiFields(tokens) {
+  const fields = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const text = tokens[i].text;
+    if (FIELD_FLAGS.has(text)) fields.push(tokens[(i += 1)]?.text ?? '');
+    else {
+      const glued = /^(?:--(?:raw-)?field=|-[fF]=?)(.+)$/s.exec(text);
+      if (glued) fields.push(glued[1]);
+      // A query string on the path carries fields too.
+      else if (/^[^-\s]\S*\?\S/.test(text)) {
+        for (const [key, value] of new URLSearchParams(text.slice(text.indexOf('?') + 1))) {
+          fields.push(`${key}=${value}`);
+        }
+      }
+    }
+  }
+  return fields;
+}
+
+/**
+ * What a create statement says about priority and confidentiality in its LABELS
+ * and flags, never in its title or text: a description that mentions
+ * `priority::low` says nothing about the issue. GitLab quick actions
+ * (`/label ~"priority::low"`, `/confidential`) at the start of a description
+ * line count, because GitLab executes them.
+ *
+ * `smallPriority: null` = another priority, or labels that cannot be read (a
+ * variable, a file, a JSON body), so a caller must not refuse on it. NAMED
+ * CEILING (BV-004): a quick action inside a description FILE is not read; a
+ * label on the command itself always is.
+ *
+ * @param {Array<{ text: string, quoted: boolean }>} tokens
+ * @param {{ host: string, via: string }} shape
+ * @param {string|null} description
+ * @returns {{ smallPriority: 'low'|'missing'|null, confidential: boolean, restBody: string|null }}
+ *   `restBody` — the description field of a REST create (`@file` as written), else null
+ */
+function triageFromTokens(tokens, shape, description) {
+  const values = [];
+  let text = description ?? '';
+  let restBody = null;
+  let confidential = false;
+  // `$ARGS` or `"${ARGS[@]}"` as a word of its own may expand to any flag.
+  let unreadable = tokens.some((t, i) => /^\$/.test(t.text) && i > 0
+    && (!tokens[i - 1].text.startsWith('-') || tokens[i - 1].text.includes('=') || BOOLEAN_FLAGS.has(tokens[i - 1].text)));
+  if (shape.via === 'api') {
+    if (tokens.some((t) => /^--input(?:=|$)/.test(t.text))) unreadable = true;
+    for (const field of apiFields(tokens)) {
+      const [, key, value] = /^([\w]+)(?:\[\])?=(.*)$/s.exec(field) ?? [];
+      if (key === 'labels' || key === 'add_labels') values.push(value);
+      if (key === 'description' || key === 'body') text = restBody = value;
+      if (key === 'confidential' && /^(?:true|1)$/i.test(value)) confidential = true;
+    }
+  } else {
+    for (let i = 0; i < tokens.length; i++) {
+      // In glab, `-cl x` is `-c -l x`. Stop at -l so its value stays intact.
+      let word = tokens[i].text;
+      if (shape.host === 'gitlab') {
+        const flags = /^-([ywc]+)(l.*)?$/s.exec(word);
+        if (flags?.[1].includes('c')) confidential = true;
+        if (flags?.[2]) word = `-${flags[2]}`;
+      }
+      word = word.replace(/^-[yw]+(?=[lc])/, '-');
+      if (TEXT_FLAGS.has(word)) i += 1;
+      else if (word === '--label' || word === '-l') values.push(tokens[(i += 1)]?.text ?? '');
+      else if (word.startsWith('--label=')) values.push(word.slice('--label='.length));
+      else if (/^-l./s.test(word)) values.push(word.slice(2).replace(/^=/, ''));
+      else if (/^(?:--confidential|-c)(?:=(?:true|t|1))?$/i.test(word)) confidential = true;
+    }
+  }
+  if (shape.host === 'gitlab') {
+    for (const [, action] of text.matchAll(/^\/label (.+)$/gm)) values.push(...action.split(/\s*~/));
+    if (/^\/confidential\s*$/m.test(text)) confidential = true;
+  }
+
+  const labels = values.flatMap((v) => v.split(',')).map((v) => v.replace(/["'~[\]]/g, '').trim());
+  const stated = labels.map((l) => /^priority::?(\w+)$/i.exec(l)?.[1].toLowerCase()).filter(Boolean);
+  if (stated.length > 0) return { smallPriority: stated.at(-1) === 'low' ? 'low' : null, confidential, restBody };
+  if (labels.some((l) => /[$`]|^@/.test(l))) unreadable = true;
+  return { smallPriority: unreadable ? null : 'missing', confidential, restBody };
+}
+
 /**
  * EVERY issue-create statement in the command chain, in source order (#1163
  * BUG-1).
@@ -652,6 +742,9 @@ function fieldsFromTokens(tokens, shape, literalCatPaths) {
  *                   description: string|null,
  *                   descriptionFile: string|null,
  *                   repo: string|null,
+ *                   smallPriority: 'low'|'missing'|null,
+ *                   confidential: boolean,
+ *                   restBody: string|null,
  *                   cwdChanged: boolean }>}
  */
 export function findIssueCreateStatements(command) {
@@ -671,11 +764,13 @@ export function findIssueCreateStatements(command) {
       continue;
     }
     literalCatPaths ??= singleQuotedCatPaths(command);
+    const fields = fieldsFromTokens(tokens, shape, literalCatPaths);
     const statement = {
       shape,
       tokens,
       text: tokens.map((t) => t.text).join(' '),
-      ...fieldsFromTokens(tokens, shape, literalCatPaths),
+      ...fields,
+      ...triageFromTokens(tokens, shape, fields.description),
       cwdChanged,
     };
     // `bulk` — the create files an UNKNOWN number of issues (#1289). Today the

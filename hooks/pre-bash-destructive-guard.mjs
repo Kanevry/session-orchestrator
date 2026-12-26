@@ -2432,6 +2432,15 @@ function walkExpandedCalls(command, cwd) {
 const CHECKOUT_BRANCH_OPTION = /^(?:-[^-]*[bBtdl]|--(?:orphan|track|detach)(?:=|$))/;
 
 /**
+ * A word git can read only as a path (#2583): `.`, `..`, a word starting with
+ * `./`, `../`, `/` or `~/`, or one ending in `/`. git-check-ref-format(1) refuses
+ * each as a branch or ref (rules 1, 4 and 6), and no form of gitrevisions(7)
+ * spells it. A trailing slash does not count behind `:` (`HEAD:src/`, `:/text/` are
+ * revisions) or beside an expansion.
+ */
+const PATH_ONLY_WORD = /^(?:\.\.?|(?:\.\.?|~)?\/.*|[^:$`{]+\/)$/s;
+
+/**
  * `git checkout [<ref>] <path…>` with the `--` written out (#2414), so the
  * readers of the `--` form judge it unchanged; null when the call names no path
  * or the guard cannot tell. As in git, the first operand is a ref when it
@@ -2439,10 +2448,12 @@ const CHECKOUT_BRANCH_OPTION = /^(?:-[^-]*[bBtdl]|--(?:orphan|track|detach)(?:=|
  *
  * With two operands git never switches a branch (git 2.56.1, 2026-12-24):
  * `namesPath` is then true, and a call that cannot be measured is judged like
- * the `--` form. One operand may be a branch: `cd "$X" && git checkout main`
- * must pass. NAMED CEILING (BV-004): a word that starts with an expansion may be
- * an option or nothing at all, so it does not count as an operand here. REVISIT
- * TRIGGER: a decision to judge such words.
+ * the `--` form. One operand sets it too when git can read the word only as a
+ * path (PATH_ONLY_WORD, #2583: `git checkout .`). Any other single operand may
+ * be a branch: `cd "$X" && git checkout main` must pass. NAMED CEILING (BV-004):
+ * a word that starts with an expansion may be an option or nothing at all, so it
+ * does not count as an operand here. REVISIT TRIGGER: a decision to judge such
+ * words.
  *
  * `extraRead`: git is asked although a word is not literal (pathResetVerdict).
  *
@@ -2457,7 +2468,8 @@ function withPathSeparator(words, dir, budget) {
   // The word behind `--conflict` or `-U` is its value, neither ref nor path.
   const operands = words.flatMap((t, i) => (isOption(t) || (isOption(words[i - 1]) && blocker.takesNextWord(words[i - 1].text)) ? [] : [i]));
   // An abbreviated `--orphan` takes a new branch name, so its two words are no path.
-  const namesPath = operands.filter((i) => !/^[$`]/.test(words[i].text)).length > 1 && !words.some((t) => /^--orp?h?a?$/.test(t.text));
+  const namesPath = (operands.filter((i) => !/^[$`]/.test(words[i].text)).length > 1
+    || (operands.length === 1 && PATH_ONLY_WORD.test(words[operands[0]].text))) && !words.some((t) => /^--orp?h?a?$/.test(t.text));
   const literal = !operands.some((i) => UNREADABLE_PATHSPEC.test(words[i].text));
   if (operands.length === 0 || (!namesPath && (dir === null || !literal))) return null;
   const left = budgetLeft(budget);
@@ -2879,7 +2891,7 @@ function unreadForcedDiscard(command, unread = false, depth = 0) {
         if (blocker.programName(words[j].text) !== 'git' || readGit.has(words[j])) continue;
         const hit = formAt(words, j);
         if (hit !== null) return hit;
-        // Two operands name a path without `--` too (withPathSeparator; no git read without a directory).
+        // Two operands, or one path-only word, name a path without `--` too (withPathSeparator; no git read without a directory).
         const call = words.slice(j);
         const { subAt } = gitGlobals(call, 0, null);
         if (verb === 'xargs' && call[subAt]?.text === 'checkout' && withPathSeparator(call.slice(subAt + 1), null, { deadline: 0 }) !== null) return 'checkout [<ref>] <path>';

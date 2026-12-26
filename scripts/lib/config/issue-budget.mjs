@@ -18,8 +18,10 @@ import { _coerceInteger } from './coercers.mjs';
  * `scripts/lib/spiral-carryover.mjs` `runCli()` (programmatic path), both via
  * `scripts/lib/issue-budget.mjs`.
  *
- * Returns `{ "max-per-session", "max-per-session-raw", mode, overflow, "rest-waves" }`.
+ * Returns `{ "max-per-session", "max-per-session-raw", mode, overflow, "rest-waves", "small-findings" }`.
  * `rest-waves` (#2174) is read by session-end Phase 1.85, not by the cap.
+ * `small-findings` decides about single issues, not about their number: the hook
+ * and Phase 1.85 read it.
  * Tolerant parser: malformed values fall back to defaults (the
  * `reconcile.min-rule-days` posture, NOT the noisier handover-gate WARN) —
  * a hook must never spam stderr on every single Bash call. ONE exception, and
@@ -36,6 +38,9 @@ const MODES = ['strict', 'warn', 'off'];
 
 /** Valid `overflow` values. */
 const OVERFLOW_SINKS = ['collect-issue', 'vault-note'];
+
+/** Valid `small-findings` values. */
+const SMALL_FINDINGS = ['issue', 'collect'];
 
 /**
  * Parse the `issue-budget:` block from markdown content.
@@ -55,6 +60,7 @@ const OVERFLOW_SINKS = ['collect-issue', 'vault-note'];
  *   mode:            strict    strict | warn | off
  *   overflow:        collect-issue   collect-issue | vault-note
  *   rest-waves:      1         integer >= 0; 0 switches the rest wave off
+ *   small-findings:  issue     issue | collect
  *
  * YAML shape:
  *   issue-budget:
@@ -62,6 +68,7 @@ const OVERFLOW_SINKS = ['collect-issue', 'vault-note'];
  *     mode: strict
  *     overflow: collect-issue
  *     rest-waves: 1
+ *     small-findings: issue
  *
  * NEW POLICY (not a restatement of an existing rule): `max-per-session` accepts
  * the SAME per-session-type override syntax `agents-per-wave` already uses —
@@ -80,7 +87,7 @@ const OVERFLOW_SINKS = ['collect-issue', 'vault-note'];
  * `resolveMaxPerSession()` in `scripts/lib/issue-budget.mjs`.
  *
  * @param {string} content — full file contents
- * @returns {{ "max-per-session": number, "max-per-session-raw": number|{default: number, [k: string]: number}, mode: string, overflow: string, "rest-waves": number }}
+ * @returns {{ "max-per-session": number, "max-per-session-raw": number|{default: number, [k: string]: number}, mode: string, overflow: string, "rest-waves": number, "small-findings": string }}
  */
 export function _parseIssueBudget(content) {
   const defaults = {
@@ -89,6 +96,7 @@ export function _parseIssueBudget(content) {
     mode: 'strict',
     overflow: 'collect-issue',
     'rest-waves': 1,
+    'small-findings': 'issue',
   };
 
   if (typeof content !== 'string' || content === '') return { ...defaults };
@@ -115,6 +123,7 @@ export function _parseIssueBudget(content) {
   let mode = defaults.mode;
   let overflow = defaults.overflow;
   let restWaves = defaults['rest-waves'];
+  let smallFindings = defaults['small-findings'];
 
   for (const rawLine of blockLines) {
     // Strip inline comments and trailing whitespace
@@ -181,6 +190,10 @@ export function _parseIssueBudget(content) {
       case 'rest-waves':
         if (/^\d+$/.test(v)) restWaves = Number.parseInt(v, 10);
         break;
+
+      case 'small-findings':
+        if (SMALL_FINDINGS.includes(v.toLowerCase())) smallFindings = v.toLowerCase();
+        break;
     }
   }
 
@@ -190,5 +203,6 @@ export function _parseIssueBudget(content) {
     mode,
     overflow,
     'rest-waves': restWaves,
+    'small-findings': smallFindings,
   };
 }

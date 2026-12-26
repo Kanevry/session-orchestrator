@@ -128,8 +128,8 @@ export function checkReleaseHygiene(repoRoot, driftCommits = DEFAULT_RELEASE_DRI
   return {
     check: 'release-hygiene',
     fixable: false,
-    // `amount` (#2196): the magnitude the session-start repeat gate compares
-    // against the last REPORTED value — a doubling is news, +1 commit is not.
+    // The repeat gate reports a doubling against the shared baseline.
+    // A smaller count in another worktree keeps that baseline until expiry.
     amount: since,
     message: `${since} commits on HEAD since the nearest reachable tag ${described}${staleHead}`,
   };

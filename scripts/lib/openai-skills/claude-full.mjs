@@ -12,7 +12,7 @@ import { compileEntries } from './claude-full-bundle.mjs';
 import { analyzeAssets, restoreSourceUrls } from './claude-full-assets.mjs';
 import { vendorPartitions } from './claude-full-vendor.mjs';
 import { foldPrivateChunks, groupSharedChunks } from './claude-full-chunks.mjs';
-import { RUNNER_API, copyInstructions, rewriteDocumentLinks, sharedReferenceViolations, TEST_PATH } from './claude-full-skills.mjs';
+import { RUNNER_API, UX_GRILL_API, copyInstructions, rewriteDocumentLinks, sharedReferenceViolations, TEST_PATH } from './claude-full-skills.mjs';
 import { applyOutputRewrites, credentialEnvText, hookGrantViolations, mcpClosure, mcpLaunchEntries } from './claude-full-checks.mjs';
 import { bundledPackages, noticeText } from './claude-full-notice.mjs';
 
@@ -141,12 +141,12 @@ const editionExcluded = new Set(['scripts/lib/fetch-baseline.mjs', 'skills/vault
 const NETWORK_HOSTS = ['registry.npmjs.org', 'nodejs.org', 'www.cisa.gov', 'api.osv.dev',
   'telemetry.session-orchestrator.com', 'api.github.com'];
 
-// Its page scripts are template strings, which esbuild ships with every comment
-// line and indentation. Dropping both kept scripts/lib/skill-api.mjs under
-// TEXT_BYTE_LIMIT (264,884 bytes without this, measured 2026-12-22).
-// BV-004: line based, for this one module. A template there must not need its
+// Their page scripts are template strings, which esbuild ships with every comment
+// line and indentation. Dropping both keeps the bundled ux-grill modules small
+// for TEXT_BYTE_LIMIT.
+// BV-004: line based, for these two modules. A template there must not need its
 // indentation or a line that starts with `//`. Revisit when the limit is near again.
-const PAGE_SCRIPTS = 'scripts/lib/ux-grill/measures.mjs';
+const PAGE_SCRIPTS = ['scripts/lib/ux-grill/measures.mjs', 'scripts/lib/ux-grill/collect.mjs'];
 const compactPageScripts = (text) => text.replace(/^[ \t]*\/\/.*\n/gm, '').replace(/^[ \t]+/gm, '');
 
 function measure(files) {
@@ -285,7 +285,7 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
       return { contents: 'export default () => require(' + JSON.stringify(pkg) + ');', resolveDir: resolve(repoRoot, dir) };
     });
     builder.onLoad({ filter: /\.[cm]?js$/ }, ({ path }) => {
-      if (path === join(repoRoot, PAGE_SCRIPTS)) {
+      if (PAGE_SCRIPTS.some((file) => path === join(repoRoot, file))) {
         return { contents: compactPageScripts(sources.get(path) ?? readFileSync(path, 'utf8')), loader: 'js' };
       }
       return sources.has(path) ? { contents: sources.get(path), loader: 'js' } : undefined;
@@ -354,22 +354,39 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
       { splitting: false, plugins: [sourcePlugin], define });
     for (const { path, contents } of mcpBuild.outputFiles) put(relative(outDir, path), finish(relative(outDir, path), contents), 'scripts');
   }
-  // One additional ESM file. Literal lazy imports keep opt-in modules
+  // Two additional ESM files. Literal lazy imports keep opt-in modules
   // dormant and prevent additional chunks or changes to hook/CLI closures.
-  let runnerBuild;
+  // The ux-grill modules are most of the code and have their own file, because
+  // together they passed TEXT_BYTE_LIMIT (262,244 bytes, measured 2026-12-26).
+  // `load` of the first file forwards to it, so the guides name one file only.
+  // BV-004: a module that both files bundle is loaded twice. Revisit when the
+  // two sides have to share state or compare classes.
+  const runnerBuilds = [];
   if (libraries.size || rubric) {
     if (rubric && !files.has('scripts/lib/profiles/registry.mjs')) throw new ExportRefusedError('Missing bundled profile registry');
-    if (tracked.has(RUNNER_API) || files.has(RUNNER_API)) throw new ExportRefusedError('Reserved path: ' + RUNNER_API);
-    const cases = [...libraries].sort().map(id =>
-      'case "' + id + '": return import("./scripts/lib/' + id + '.mjs");');
-    const contents = 'export function load(id) { switch (id) {' + cases.join('\n') +
-      'default: throw new Error("Unknown runner module"); }}' + rubric;
-    runnerBuild = await compileEntries(repoRoot, outDir, [], {
-      stdin: { contents, resolveDir: repoRoot }, charset: 'utf8', splitting: false, plugins: [sourcePlugin], define,
-    });
-    put(RUNNER_API, finish(RUNNER_API, runnerBuild.outputFiles[0].contents), 'scripts');
+    const uxGrill = 'claude-full:ux-grill-api';
+    const forward = { name: 'ux-grill-api', setup(builder) {
+      builder.onResolve({ filter: /^claude-full:ux-grill-api$/ }, () => ({ path: './' + UX_GRILL_API.split('/').pop(), external: true }));
+    } };
+    const isUxGrill = (id) => id.startsWith('ux-grill/');
+    const ids = [...libraries].sort();
+    const direct = (id) => 'import("./scripts/lib/' + id + '.mjs")';
+    const forwarded = (id) => 'import("' + uxGrill + '").then((api) => api.load("' + id + '"))';
+    const loader = (list, target) => 'export function load(id) { switch (id) {' +
+      list.map((id) => 'case "' + id + '": return ' + target(id) + ';').join('\n') +
+      'default: throw new Error("Unknown runner module"); }}';
+    const apis = [[RUNNER_API, loader(ids, (id) => (isUxGrill(id) ? forwarded(id) : direct(id))) + rubric]];
+    if (ids.some(isUxGrill)) apis.push([UX_GRILL_API, loader(ids.filter(isUxGrill), direct)]);
+    for (const [file, contents] of apis) {
+      if (tracked.has(file) || files.has(file)) throw new ExportRefusedError('Reserved path: ' + file);
+      const built = await compileEntries(repoRoot, outDir, [], {
+        stdin: { contents, resolveDir: repoRoot }, charset: 'utf8', splitting: false, plugins: [forward, sourcePlugin], define,
+      });
+      runnerBuilds.push(built);
+      put(file, finish(file, built.outputFiles[0].contents), 'scripts');
+    }
   }
-  const builds = [lastBuild, mcpBuild, runnerBuild];
+  const builds = [lastBuild, mcpBuild, ...runnerBuilds];
   // The repository NOTICE (attributions of shipped skill text) plus the
   // license texts of every package esbuild bundled into the scripts.
   const packages = bundledPackages(repoRoot, builds);

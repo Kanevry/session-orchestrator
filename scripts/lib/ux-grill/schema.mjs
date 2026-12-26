@@ -284,6 +284,12 @@ export function countBySeverity(findings) {
  * @param {string[]} [opts.routes] - route paths actually run.
  * @param {Array<{name: string, viewport: string, steps: number, result: 'passed'|'failed'|'skipped'}>} [opts.journeys] -
  *   one outcome per journey and viewport, including skipped viewports. Older v1 records omit this field.
+ * @param {Array<{viewport: string, mode: 'device'|'width-only', width: number, device?: string, ignored_device?: string}>} [opts.viewportModes] -
+ *   how each run viewport was emulated. Older records omit it.
+ * @param {{declared: number, measured: number, redirected: number,
+ *   routes: Array<{path: string, measured: boolean, last_measured: string|null, redirected_to?: string,
+ *     redirects?: Array<{viewport: string, to: string}>}>}} [opts.routeCoverage] -
+ *   which manifest routes produced a measurement, and when each last did. Older records omit it.
  * @param {Array<{severity: string}>} [opts.findings] - drives `counts_by_severity`
  *   and `provisional_count` when those are not passed explicitly.
  * @param {{high: number, medium: number, low: number}} [opts.countsBySeverity]
@@ -305,6 +311,8 @@ export function makeRunRecord({
   timestamp,
   viewports,
   routes,
+  viewportModes,
+  routeCoverage,
   journeys = [],
   findings,
   countsBySeverity,
@@ -357,6 +365,8 @@ export function makeRunRecord({
     build,
     viewports: viewports ?? [],
     routes: routes ?? [],
+    ...(viewportModes === undefined ? {} : { viewport_modes: viewportModes }),
+    ...(routeCoverage === undefined ? {} : { route_coverage: routeCoverage }),
     journeys,
     counts_by_severity: countsBySeverity ?? countBySeverity(findingList),
     ...(targetSizeExempt === undefined ? {} : { target_size_exempt: targetSizeExempt }),

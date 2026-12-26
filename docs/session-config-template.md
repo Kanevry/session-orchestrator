@@ -143,9 +143,10 @@ issue-budget:
   mode: strict                         # strict | warn | off
   overflow: collect-issue              # collect-issue | vault-note
   rest-waves: 1                        # session-end rest waves for follow-ups before they are filed (0 = off)
+  small-findings: issue                # issue | collect (low and medium follow-ups go into the one collector issue)
 ```
 
-Quantity cap, not a quality filter — `discovery-*-threshold` above cannot bound creation volume. `priority::critical`, the carryover class and `broken-window` issues are exempt. Read by: `hooks/pre-bash-issue-budget.mjs`, `scripts/lib/spiral-carryover.mjs`, `skills/session-end/SKILL.md` Phase 5 Step 3b; `rest-waves` by Phase 1.85 (`scripts/issue-balance.mjs --rest`).
+Quantity cap, not a quality filter — `discovery-*-threshold` above cannot bound creation volume. `priority::critical`, the carryover class and `broken-window` issues are exempt. Read by: `hooks/pre-bash-issue-budget.mjs`, `scripts/lib/spiral-carryover.mjs`, `skills/session-end/SKILL.md` Phase 5 Step 3b; `rest-waves` by Phase 1.85 (`scripts/issue-balance.mjs --rest`); `small-findings` by the hook and Phase 1.85.
 
 ## Persistence & Safety
 
@@ -773,6 +774,7 @@ issue-budget:
   mode: strict                         # strict | warn | off
   overflow: collect-issue              # collect-issue | vault-note
   rest-waves: 1                        # session-end rest waves for follow-ups before they are filed (0 = off)
+  small-findings: issue                # issue | collect (low and medium follow-ups go into the one collector issue)
 
 # Persistence & safety
 memory-cleanup-threshold: 5

@@ -380,7 +380,8 @@ function findingLine(f) {
   const where = f?.file ? ` — ${f.file}${f.line ? `:${f.line}` : ''}` : '';
   const src = f?.source ? ` [${f.source}]` : '';
   const origin = f?.originIssue ? ` (aus #${String(f.originIssue).replace(/^#/, '')})` : '';
-  return `- [ ] ${String(f?.title ?? f?.description ?? '').trim()}${where}${src}${origin}`;
+  const medium = findingPriority(f) === 'medium' ? '[mittel] ' : '';
+  return `- [ ] ${medium}${String(f?.title ?? f?.description ?? '').trim()}${where}${src}${origin}`;
 }
 
 /**
@@ -388,7 +389,8 @@ function findingLine(f) {
  * ONE `[Backlog-Sammel]` collector. Pure — no VCS call.
  *
  * Rule (#1947): a finding at `priority::low` that would otherwise be filed is
- * a checklist line in the collector; MEDIUM and above stay single issues; an
+ * a checklist line in the collector; MEDIUM and above stay single issues, unless
+ * the rest plan routed a MEDIUM one here (`small-findings: collect`); an
  * unknown priority stays single (never hide a finding we cannot classify).
  * A finding the rest plan (#2174) already routed keeps that `disposition`: a LOW
  * security or owner item marked `issue` is never folded into the checklist.
@@ -409,7 +411,8 @@ export function planBacklogCollector({ sessionId, findings = [], overflow = [], 
 
   const body = [];
   if (bundled.length) {
-    body.push('## LOW-Folgepunkte (gebündelt, #1947)', '', ...bundled.map(findingLine), '');
+    const heading = bundled.some((f) => findingPriority(f) === 'medium') ? 'Folgepunkte, niedrig und mittel' : 'LOW-Folgepunkte';
+    body.push(`## ${heading} (gebündelt, #1947)`, '', ...bundled.map(findingLine), '');
   }
   if (parked.length) {
     body.push('## Zurückgestellt (issue-budget)', '', ...parked.flatMap((e) => overflowLines(e, thisRepo)), '');
@@ -450,18 +453,18 @@ function restBlocker(item) {
   return null;
 }
 
-/** Where a rest goes when no agent takes it. */
-function restSink(item) {
+/** Where a rest goes when no agent takes it. `collect`: a medium rest is as small as a low one. */
+function restSink(item, collect) {
   if (item.existing === true) return 'keep';
   // Nobody may lose these in a list: unclassified counts as "could be one of them".
-  if (!isClassified(item) || item.security || item.ownerDecision || item.class === 'stop-and-escalate') return 'issue';
+  if (!isClassified(item) || item.security || item.confidential || item.ownerDecision || item.class === 'stop-and-escalate') return 'issue';
   // SPIRAL/FAILED carryover keeps its own issue (#261), whatever its priority.
   if (item.carryover === true) return 'issue';
   const priority = findingPriority(item);
   // A stated priority we cannot read ("P1", "urgent") may be a high one.
   if (priority === 'critical' || priority === 'high' || (priority === null && rawPriority(item))) return 'issue';
-  if (item.noTicket === true) return 'report';
-  if (priority === 'medium') return 'issue';
+  if (item.noTicket === true && !collect) return 'report';
+  if (priority === 'medium' && !collect) return 'issue';
   // A line in an issue this close closes is seen by nobody, so the issue must be
   // stated to stay open; otherwise the collector carries the point and names it.
   if (item.originIssue && item.originStaysOpen === true) return 'checklist';
@@ -475,9 +478,10 @@ function restSink(item) {
  * the Final Report puts them into the report language.
  *
  * @param {{ items: object[], restWaves?: number, roundsRun?: number, skip?: string|null,
+ *   smallFindings?: 'issue'|'collect',
  *   context?: {tokens: number|null, prepareK: number|null} }} opts — `prepareK: null` = no limit
  */
-export function planRestWave({ items, restWaves = 1, roundsRun = 0, skip = null, context = null }) {
+export function planRestWave({ items, restWaves = 1, roundsRun = 0, skip = null, context = null, smallFindings = 'issue' }) {
   const tokens = context?.tokens ?? null;
   let skipReason = null;
   if (restWaves === 0) skipReason = 'switched off (issue-budget.rest-waves: 0)';
@@ -491,7 +495,7 @@ export function planRestWave({ items, restWaves = 1, roundsRun = 0, skip = null,
   const classes = {};
   const planned = items.map((item) => {
     const blocker = restBlocker(item);
-    const disposition = blocker === null && skipReason === null ? 'wave' : restSink(item);
+    const disposition = blocker === null && skipReason === null ? 'wave' : restSink(item, smallFindings === 'collect');
     counts[disposition] += 1;
     const cls = item.class ?? 'unclassified';
     classes[cls] = (classes[cls] ?? 0) + 1;
