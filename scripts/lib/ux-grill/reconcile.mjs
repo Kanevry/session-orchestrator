@@ -224,7 +224,8 @@ function defaultBudget({ repoRoot, sessionId, title }) {
   // creation is about to become so exemption classification (`priority::critical`,
   // carryover) sees what it would have seen on the shell path.
   const command = `issue create --title ${JSON.stringify(title)} --label ${UX_GRILL_LABELS}`;
-  return chargeIssueBudget({ repoRoot, sessionId, command, title });
+  // The issue about to be created is an open one, so its title may be parked.
+  return chargeIssueBudget({ repoRoot, sessionId, command, title, confidentiality: false });
 }
 
 /**

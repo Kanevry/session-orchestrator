@@ -218,6 +218,7 @@ function runCli(cmd, args, repoRoot) {
         sessionId: resolveIssueBudgetSessionId(nativeRawId, currentSession),
         command: [cmd, ...args].join(' '),
         title: titleIdx >= 0 ? (args[titleIdx + 1] ?? null) : null,
+        confidentiality: args.some((a) => /confidential/i.test(a)) ? null : false,
       });
       if (verdict.decision === 'block') {
         return { ok: false, stdout: '', stderr: formatBlockReason(verdict), budgetBlocked: true };

@@ -707,6 +707,182 @@ function triageFromTokens(tokens, shape, description) {
 }
 
 /**
+ * Every flag of the create calls, by whether it takes a value. A flag missing
+ * here makes the command unreadable, which only costs a retry.
+ * Read from `glab` 1.138 and `gh` `--help`, 2026-12-26.
+ */
+const CREATE_FLAGS = {
+  'gitlab cli': {
+    value: 'a assignee attach d description description-file due-date epic l label link-type linked-issues linked-mr m milestone R repo template e time-estimate s time-spent t title w weight',
+    bool: 'c confidential no-editor recover web y yes',
+  },
+  'github cli': {
+    value: 'a assignee attach blocked-by blocking b body F body-file l label m milestone parent p project recover R repo T template t title type',
+    bool: 'c confidential e editor w web',
+  },
+  'gitlab api': { value: 'F field H header hostname X method output f raw-field', bool: 'i include paginate silent' },
+  'github api': { value: 'F field H header hostname X method f raw-field q jq t template cache p preview', bool: 'i include paginate silent slurp verbose' },
+};
+for (const set of Object.values(CREATE_FLAGS)) for (const k of Object.keys(set)) set[k] = new Set(set[k].split(' '));
+
+const EXPANDS = /[`$]|\{[^{}]*,[^{}]*\}/;
+/** Expands to several words even inside double quotes. */
+const SPLITS = /\$[@*]|\[[@*]\]/;
+const RUNS_COMMAND = /`|\$\(/;
+/** `"$(cat <<'EOF' … EOF)"` — the shell changes nothing in it. */
+const LITERAL_HEREDOC = /^\$\(cat\s*<<-?\s*(['"])(\w+)\1\n[\s\S]*\n\s*\2\s*\)$/;
+
+/**
+ * Read every word after `issue create` / `api`.
+ *
+ * `readable: false` — a word may add a flag we do not see, whatever else is said.
+ * `textKnown: false` — the flags are clear, but the issue text is not (a variable,
+ * a template, stdin), so it may hold a `/confidential` line.
+ * `mark` — the last `--confidential` / `confidential=` value, null without one.
+ *
+ * @returns {{ readable: boolean, textKnown: boolean, mark: boolean|null }}
+ */
+function readCreateWords(tokens, shape, descriptionFile, command) {
+  // The lexer reports `"$(cat f)"` as unquoted, so look at the raw command: without
+  // the double quotes the shell would split the text into further words.
+  const isQuotedCat = (text) => {
+    const value = text.replace(/^--[\w-]+=/, '');
+    return CAT_SUBST_RE.test(value) && command.includes(value)
+      && command.split(value).every((part, i, all) => (i === 0 || part.startsWith('"')) && (i === all.length - 1 || part.endsWith('"')));
+  };
+  const isLiteral = (t) => {
+    const value = t.text.replace(/^--[\w-]+=/, '');
+    return t.quoted && LITERAL_HEREDOC.test(value) && command.includes(`"${value}"`);
+  };
+  const splits = (t) => (SPLITS.test(t.text) && !isLiteral(t)) || (!t.quoted && EXPANDS.test(t.text) && !isQuotedCat(t.text));
+  const known = CREATE_FLAGS[`${shape.host} ${shape.via}`];
+  const out = { readable: true, textKnown: true, mark: null };
+  const flag = (value) => {
+    if (/^(?:true|t|1)$/i.test(value)) out.mark = true;
+    else if (/^(?:false|f|0)$/i.test(value)) out.mark = false;
+    else out.readable = false;
+  };
+  const body = (value) => {
+    if (value === '-' || (EXPANDS.test(value) && !LITERAL_HEREDOC.test(value) && !(descriptionFile && CAT_SUBST_RE.test(value)))) {
+      out.textKnown = false;
+    }
+  };
+  const take = (name, value) => {
+    if (typeof value !== 'string') out.readable = false;
+    else if (shape.via === 'api' && ['F', 'f', 'field', 'raw-field'].includes(name)) {
+      const [, key, content] = /^(\w+)(?:\[\])?=([\s\S]*)$/.exec(value) ?? [];
+      if (!key) out.readable = false;
+      else if (key === 'confidential') flag(content);
+      else if (key === 'description' || key === 'body') {
+        if (content.startsWith('@')) out.textKnown = false;
+        else body(content);
+      } else if (RUNS_COMMAND.test(content)) out.textKnown = false;
+    } else if (['d', 'description', 'b', 'body'].includes(name)) body(value);
+    else if (['description-file', 'body-file'].includes(name) || (name === 'F' && shape.via === 'cli')) {
+      if (value === '-') out.textKnown = false;
+    } else if (name === 'template' || RUNS_COMMAND.test(value)) out.textKnown = false;
+  };
+  const start = tokens.findIndex((t, i) => (shape.via === 'api'
+    ? t.text === 'api' && !t.quoted
+    : t.text === 'issue' && /^(?:create|new)$/.test(tokens[i + 1]?.text ?? '')));
+  for (let i = start + (shape.via === 'api' ? 1 : 2); i < tokens.length; i++) {
+    const { text, redirect, heredocBody } = tokens[i];
+    if (heredocBody) continue; // stdin, not a word of the command
+    if (redirect) {
+      if (redirect.mode !== 'dup' && redirect.mode !== 'heredoc') i += 1;
+      continue;
+    }
+    if (splits(tokens[i])) return { ...out, readable: false };
+    const next = () => {
+      const t = tokens[(i += 1)];
+      if (!t || t.redirect || splits(t)) out.readable = false;
+      return t?.text;
+    };
+    const [, long, longValue] = /^--([\w-]+)(?:=([\s\S]*))?$/.exec(text) ?? [];
+    if (long) {
+      if (known.value.has(long) && long.length > 1) take(long, longValue ?? next());
+      else if (!known.bool.has(long) || long.length === 1) out.readable = false;
+      else if (long === 'confidential') flag(longValue ?? 'true');
+      else if (long === 'recover') out.textKnown = false;
+    } else if (/^-[A-Za-z]/.test(text)) {
+      // A cluster: `-yct x` is `-y -c -t x`.
+      for (let k = 1; k < text.length; k++) {
+        const rest = text.slice(k + 1);
+        if (known.value.has(text[k])) {
+          take(text[k], rest === '' ? next() : rest.replace(/^=/, ''));
+          break;
+        }
+        if (!known.bool.has(text[k])) out.readable = false;
+        else if (text[k] === 'c') flag(rest.startsWith('=') ? rest.slice(1) : 'true');
+        if (rest.startsWith('=')) break;
+      }
+    } else if (shape.via !== 'api' || text.startsWith('-') || (text.includes('?') && EXPANDS.test(text))) {
+      out.readable = false;
+    } else if (text.includes('?')) {
+      for (const [key, value] of new URLSearchParams(text.slice(text.indexOf('?') + 1))) {
+        if (key === 'confidential') flag(value);
+      }
+    }
+  }
+  return out;
+}
+
+/** A line that GitLab runs as a quick action, and one that it may run. */
+const QUICK_ACTION = /^\s*\/confidential\s*$/im;
+const MAYBE_QUICK_ACTION = /^\s*\/confidential\b/im;
+
+/** The issue text that stands in the command: the description field and a heredoc on stdin. */
+const textInCommand = (s) => [
+  s.restBody ?? s.description ?? '', ...s.tokens.filter((t) => t.heredocBody).map((t) => t.text),
+].join('\n');
+
+/** Statements that neither write a file nor touch an issue. */
+const READ_ONLY_VERBS = new Set(['cat', 'head', 'tail', 'grep', 'jq', 'wc', 'echo', 'printf', 'true', 'pwd', 'date']);
+
+const writesFile = (tokens) => tokens.some((t, i) => t.redirect
+  && /^(?:truncate|append)$/.test(t.redirect.mode) && tokens[i + 1]?.text !== '/dev/null');
+
+function isReadOnly(tokens) {
+  try {
+    if (!READ_ONLY_VERBS.has(resolveSegmentVerb(tokens).verb)) return false;
+  } catch {
+    return false;
+  }
+  return !writesFile(tokens);
+}
+
+/**
+ * May the text of this create be shown in an open list?
+ *
+ * `false` = open, `true` = marked confidential, `null` = not clear, and every
+ * caller must treat that like `true`. An ALLOWLIST: a create is open only when
+ * every word was read. `--confidential=false` settles a text we cannot read, never
+ * a flag we cannot read. GitHub has no confidential issues and no quick actions,
+ * so there only the words of the command and a file written just before count.
+ *
+ * NAMED CEILING (BV-004): the lexer marks a word as quoted when a part of it is, so
+ * `-t "x"$ARGS` reads as quoted. Revisit when the lexer keeps the parts apart.
+ *
+ * @param {Array<{ text: string, quoted: boolean }>} tokens
+ * @param {{ host: string, via: string }} shape
+ * @param {{ descriptionFile: string|null }} fields
+ * @param {{ command: string, quiet: boolean, marked: boolean, doubtful: boolean }} chain
+ *   `quiet` — nothing else in the command writes a file or changes an issue;
+ *   `marked` / `doubtful` — a `/confidential` line in the text, alone or with more behind it
+ * @returns {{ confidentiality: boolean|null, openStated: boolean }}
+ */
+function confidentialityOf(tokens, shape, fields, { command, quiet, marked, doubtful }) {
+  const { readable, textKnown, mark } = readCreateWords(tokens, shape, fields.descriptionFile, command);
+  const openStated = shape.host === 'github' || mark === false;
+  let confidentiality = null;
+  if (mark === true || marked) confidentiality = true;
+  // The file is read before the command runs, so it may still hold an older text.
+  else if (readable && !doubtful && (quiet || !fields.descriptionFile)
+    && (openStated || (quiet && textKnown && !/confidential/i.test(command)))) confidentiality = false;
+  return { confidentiality, openStated };
+}
+
+/**
  * EVERY issue-create statement in the command chain, in source order (#1163
  * BUG-1).
  *
@@ -744,6 +920,7 @@ function triageFromTokens(tokens, shape, description) {
  *                   repo: string|null,
  *                   smallPriority: 'low'|'missing'|null,
  *                   confidential: boolean,
+ *                   confidentiality: boolean|null, openStated: boolean — see {@link confidentialityOf},
  *                   restBody: string|null,
  *                   cwdChanged: boolean }>}
  */
@@ -751,15 +928,19 @@ export function findIssueCreateStatements(command) {
   const out = [];
   let literalCatPaths = null;
   let cwdChanged = false;
+  let quiet = true;
   for (const tokens of statementsOf(command)) {
     const shape = matchStatement(tokens);
     if (!shape || shape.kind !== 'issue') {
-      if (!cwdChanged && tokens.length > 0) {
+      let changesDir = true; // unknown → do not trust a relative path
+      if (tokens.length > 0) {
         try {
-          cwdChanged = CWD_VERBS.has(resolveSegmentVerb(tokens).verb);
+          changesDir = CWD_VERBS.has(resolveSegmentVerb(tokens).verb);
+          if (!changesDir && !isReadOnly(tokens)) quiet = false;
         } catch {
-          cwdChanged = true; // unknown → do not trust a relative path
+          quiet = false;
         }
+        cwdChanged ||= changesDir;
       }
       continue;
     }
@@ -779,6 +960,15 @@ export function findIssueCreateStatements(command) {
     // consumer of this shape is unaffected.
     if (tokens.xargsDriven === true) statement.bulk = true;
     out.push(statement);
+  }
+  // One create may write the file that the next one reads.
+  if (out.length > 1 && out.some((s) => writesFile(s.tokens))) quiet = false;
+  for (const s of out) {
+    // Before this, `confidential` holds a quick action in the description, or a flag.
+    const text = s.shape.host === 'gitlab' ? textInCommand(s) : '';
+    const marks = { marked: QUICK_ACTION.test(text), doubtful: MAYBE_QUICK_ACTION.test(text) };
+    Object.assign(s, confidentialityOf(s.tokens, s.shape, s, { command, quiet, ...marks }));
+    s.confidential ||= s.confidentiality === true;
   }
   return out;
 }

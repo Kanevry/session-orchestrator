@@ -103,13 +103,16 @@ export const register: Register = (on, options) => {
   let pluginListAt: number | null = null
   // The home beacon-io and `so-hud.mjs --register-root` write under (os.homedir()), from `identity` (GH#104).
   let helperHome: string | null = null
+  // Whether the last `identity` used up its limit: a later beacon call that works must not hide that.
+  let identityTimedOut = false
   // Whether the last `claude plugin list` used up its limit, so the reason stays until the next try.
   let pluginListTimedOut = false
   // The limit of each beacon-io, plugin-list and collector call (GH#101), read once from SO_HUD_TIMEOUT_MS.
   let timeoutMs: number | null = null
   const limit = async (io: IO) => timeoutMs ??= processTimeoutMs(await io.timeoutEnv())
   // One call under that limit. A call that fails once its limit is used up, by rejecting or with an exit code, throws
-  // `timeout-<who>` instead (GH#101): judged by the clock, so no wording or exit code of the host is assumed.
+  // `timeout-<who>` instead (GH#101): judged by the clock, so no wording or exit code of the host is assumed. Only the
+  // collector's usage exit 2 is its own answer, however late it comes.
   const limited = async (io: IO, who: 'collector' | 'plugin-list' | 'beacon', argv: string[], init: { stdin?: string } = {}) => {
     const ms = await limit(io)
     const started = await io.now()
@@ -120,6 +123,7 @@ export const register: Register = (on, options) => {
       if (await usedUp()) throw new Error(`timeout-${who}`)
       throw error
     }
+    if (who === 'collector' && result.exitCode === 2) return result
     if (result.exitCode !== 0 && await usedUp()) throw new Error(`timeout-${who}`)
     return result
   }
@@ -127,11 +131,13 @@ export const register: Register = (on, options) => {
     const result = await limited(io, 'beacon', ['node', `${io.pluginRoot()}/hooks/beacon-io.mjs`, action, id], { stdin: JSON.stringify(input) })
       .catch((error: unknown) => {
         // Any other failure of the helper replaces an older timeout.
-        if (error instanceof Error && error.message === 'timeout-beacon') problems.add('timeout-beacon')
-        else problems.delete('timeout-beacon')
+        if (error instanceof Error && error.message === 'timeout-beacon') {
+          if (action === 'identity') identityTimedOut = true
+          problems.add('timeout-beacon')
+        } else if (!identityTimedOut) problems.delete('timeout-beacon')
         throw error
       })
-    problems.delete('timeout-beacon')
+    if (!identityTimedOut) problems.delete('timeout-beacon')
     if (result.exitCode !== 0) throw new Error('beacon-io')
     return JSON.parse(result.stdout) as unknown
   }
@@ -410,6 +416,8 @@ export const register: Register = (on, options) => {
 
   const initialize = async (io: IO, cwd: string) => {
     ending = false
+    identityTimedOut = false
+    problems.delete('timeout-beacon')
     const id = await io.sessionId()
     if (own?.session_id !== id) current = null
     if (validId(id)) {

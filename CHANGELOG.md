@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.32.1] - 2026-12-27
+
+**Check one thing if your sessions ever reached the issue cap:** open the `[Backlog-Sammel]` issues of your projects, and with `issue-budget.overflow: vault-note` the notes under `00-inbox/`. If one lists something that not everyone with access should read: on GitLab make the issue confidential, on GitHub delete it, because an edited issue keeps its old text in the history. Replace a password or token that stood there.
+
+### Fixed
+
+- **The session cap no longer parks confidential issues.** On GitLab an issue marked confidential does not count against `issue-budget.max-per-session`. At the cap, `strict` refuses everything else that is or may be confidential, does not store it, and says how to run it again: `--confidential` or `--confidential=false` (REST: `-F confidential=true` or `false`). On GitHub, which has no confidential issues, it points to a private security advisory.
+- **`/close` stops when an entry parked by an older version may be confidential.** It names only the file. Create each confidential entry as a confidential issue and remove it from the file, set `"confidential": false` on the others, then run `/close` again.
+- **`/ux-grill` ends with exit 2 when every page redirected** (GL-2591). A run in which each route landed on `/login` and no journey ran used to end with 0. The message counts the redirects.
+- **`/ux-grill` reads hash routes more exactly and keeps persona values out of the redirect target** (GL-2591). `/#!/settings` counts as a route, and an anchor behind a route is no redirect. A run record with a damaged route list is skipped.
+- **`so-hud` no longer mistakes an old collector for a slow one, and keeps the note about a slow start** (GL-2591). `[IO.File]::ReadAllText('.env').length` is allowed in any case, because it prints only the length.
+
 ## [5.32.0] - 2026-12-26
 
 ### Added

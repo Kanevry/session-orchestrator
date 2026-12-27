@@ -38,13 +38,15 @@
  *      a `Planned: <reason>` line in its description: charged and recorded.
  *   G5 exemption — priority::critical / carryover class / broken-window /
  *      the overflow collector itself bypass the cap unconditionally, keeping
- *      the session-end promises at SKILL.md:319 and :1113 intact.
+ *      the session-end promises at SKILL.md:319 and :1113 intact. So does an
+ *      issue that GitLab files as confidential.
  *   G6 charge the counter ONCE PER ISSUE-CREATE STATEMENT in
  *      .orchestrator/runtime/issue-budget/<hash>.json
  *      (one file per session since #1141 — see scripts/lib/issue-budget.mjs
  *      `budgetStateRel`).
  *      under cap → allow; over cap + `warn` → allow with stderr notice;
- *      over cap + `strict` → park in `overflow[]`, then deny via emitDeny.
+ *      over cap + `strict` → park in `overflow[]`, then deny via emitDeny. What is
+ *      or may be confidential is denied without being parked.
  *
  * Fail-safe posture: any internal exception is swallowed in main().catch and
  * the hook exits 0 (allow). Same rationale as pre-bash-templates-first.mjs —
@@ -68,6 +70,7 @@ import {
   resolveIssueBudgetSessionId,
   chargeIssueBudget,
   classifyExemption,
+  isConfidentialExempt,
   formatBlockReason,
   formatSmallFindingReason,
   plannedReason,
@@ -272,12 +275,14 @@ function formatLoopDenyReason(config, { lane = 'loop' } = {}) {
  *           state: { count: number, exempt: number, overflow: object[], sessionId: string|null },
  *           chargeable: Array<{ text: string, title: string|null, description: string|null,
  *                               descriptionFile: string|null, repo: string|null,
- *                               cwdChanged: boolean }>,
+ *                               confidentiality: boolean|null, openStated: boolean,
+ *                               shape: { host: string }, cwdChanged: boolean }>,
  *           cwd?: string|null,
  *           config: { "max-per-session": number, mode: string, overflow: string },
  *           now?: string }} opts
  * @returns {{ count: number, max: number, overflowPath: string,
- *             overflowSink: string, overflowCount: number }}
+ *             overflowSink: string, overflowCount: number,
+ *             parked: number, withheld: number, host: string|undefined }}
  */
 function parkOverflow({
   projectDir,
@@ -289,8 +294,9 @@ function parkOverflow({
   now = new Date().toISOString(),
 }) {
   state.sessionId = sessionId;
+  const withheld = [];
   for (const s of chargeable) {
-    state.overflow.push(buildOverflowRecord({
+    const record = buildOverflowRecord({
       repoRoot: projectDir,
       title: s.title,
       description: s.description,
@@ -298,17 +304,25 @@ function parkOverflow({
       repo: s.repo,
       cwd,
       cwdChanged: s.cwdChanged,
+      confidentiality: s.confidentiality,
+      openStated: s.openStated,
       command: s.text,
       at: now,
-    }));
+    });
+    if (record.confidential === false) state.overflow.push(record);
+    else withheld.push(s);
   }
-  if (sessionId !== null) writeBudgetState(projectDir, state);
+  const parked = chargeable.length - withheld.length;
+  if (sessionId !== null && parked > 0) writeBudgetState(projectDir, state);
   return {
     count: state.count,
     max: config['max-per-session'],
     overflowPath: budgetStatePath(projectDir, sessionId),
     overflowSink: config.overflow,
     overflowCount: state.overflow.length,
+    parked,
+    withheld: withheld.length,
+    host: withheld[0]?.shape.host,
   };
 }
 
@@ -447,12 +461,14 @@ async function main() {
   // that never happened (and double-count them when the operator re-issues the
   // command unrolled). So the fit is decided BEFORE any charge, and a command
   // that does not fit parks every chargeable statement without counting any.
-  const chargeable = statements.filter((s) => !classifyExemption(s.text).exempt);
+  const chargeable = statements.filter((s) => !classifyExemption(s.text).exempt && !isConfidentialExempt(s));
   if (config.mode === 'strict' && chargeable.length > 0) {
     const state = readBudgetState(projectDir, sessionId);
     if (state.count + chargeable.length > config['max-per-session']) {
+      // The deny also stops a confidential neighbour, so the message must name it.
+      const stopped = statements.filter((s) => chargeable.includes(s) || isConfidentialExempt(s));
       return emitDeny(formatBlockReason(parkOverflow({
-        projectDir, sessionId, state, chargeable, config, cwd: input.cwd,
+        projectDir, sessionId, state, chargeable: stopped, config, cwd: input.cwd,
       })));
     }
   }
@@ -483,6 +499,9 @@ async function main() {
       toolCallId,
       statementIndex: i,
       planned: planned.get(s) ?? null,
+      confidentiality: s.confidentiality,
+      openStated: s.openStated,
+      confidentialExempt: isConfidentialExempt(s),
       config,
     }),
   );

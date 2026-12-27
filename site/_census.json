@@ -1,7 +1,7 @@
 {
   "$schema": "site-numbers/1 census snapshot",
   "metrics": {
-    "version": "5.32.0",
+    "version": "5.32.1",
     "skills": "57",
     "commands": "36",
     "agents": "14",
@@ -15,6 +15,6 @@
     "npm-downloads-30d": "3392",
     "github-stars": "54",
     "counted-at": "2026-12-26",
-    "counted-sha": "25ed8acf0"
+    "counted-sha": "990e05392"
   }
 }

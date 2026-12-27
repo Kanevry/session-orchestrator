@@ -385,7 +385,7 @@ async function readPageUrl(run) {
 
 /**
  * Where a route ended when that is not the page it asked for, else `null`. Only
- * the path (and a `#/` router path) is kept, never a query; another origin is
+ * the path (and a `#/` or `#!/` router path) is kept, never a query; another origin is
  * named `off-origin` without its address. A slash at the end is no redirect, nor
  * is the bare `#/` a hash router adds to its start page.
  */
@@ -393,9 +393,12 @@ function redirectTarget(finalUrl, requested) {
   const asked = new URL(requested);
   if (finalUrl.origin !== asked.origin) return 'off-origin';
   const trim = (text) => text.replace(/(?<=.)\/+$/, '');
-  const router = (hash) => (hash.startsWith('#/') ? trim(hash.split('?')[0].slice(1)) : '/');
-  const where = (url) => `${trim(url.pathname)}${router(url.hash) === '/' ? '' : `#${router(url.hash)}`}`;
-  return where(finalUrl) === where(asked) ? null : where(finalUrl);
+  const where = ({ pathname, hash }) => {
+    const route = /^#!?\/[^?#]*/.exec(hash)?.[0];
+    return trim(pathname) + (route ? trim(route).replace(/^#!?$/, '') : '');
+  };
+  const target = where(finalUrl);
+  return target === where(asked) ? null : target;
 }
 
 /**
@@ -1314,9 +1317,10 @@ function summarizeSkips(skipped) {
   return [...byWhat.values()];
 }
 
-function noMeasurementsMessage(skipped) {
+function noMeasurementsMessage(skipped, redirected) {
   const counts = new Map();
   for (const { reason } of skipped) counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  if (redirected) counts.set('redirected', redirected);
   const reasons = [...counts].map(([reason, count]) => `${count} × ${reason}`).join(', ');
   return `No routes or journeys were measured (${reasons || 'no route or journey viewport pairs'}).`;
 }
@@ -1352,7 +1356,7 @@ export async function collect({
   runId = makeRunId(),
   now = () => new Date(),
   measures = null,
-  resolveCredentials = null,
+  resolveCredentials: customResolver = null,
 } = {}) {
   if (typeof repoRoot !== 'string' || repoRoot.length === 0) {
     throw new CollectError('invalid-args', 'collect: repoRoot must be a non-empty string');
@@ -1483,6 +1487,13 @@ export async function collect({
   const ranRoutes = new Set();
   const measuredRoutes = new Set();
   const redirectedRoutes = new Map();
+  const redirectSecrets = personaSecretPatterns(null, personas, envMap);
+  // A custom resolver can supply values that are absent from envMap.
+  const resolveCredentials = customResolver && ((persona, values) => {
+    const credentials = customResolver(persona, values);
+    redirectSecrets.push(...personaSecretPatterns(credentials, [], values));
+    return credentials;
+  });
   const viewportModes = [];
   const targetSizeExempt = { inline: 0, hit_area: 0, partial: false };
   let isFirstOpen = true;
@@ -1517,7 +1528,6 @@ export async function collect({
     const vpName = String(viewport.name ?? 'viewport');
     const scope = { kind: 'route', name: routePath, viewport: vpName };
     let usableValue = false;
-    const sawValue = () => { usableValue = true; measured = true; };
     /** A measurement that did not happen is a SKIP, never a silent zero. */
     const measureFailed = (call, message) => {
       const what = `${displayName(routePath)}|${displayName(vpName)}|${call}`;
@@ -1526,7 +1536,7 @@ export async function collect({
     const measuredValue = (call, payload) => {
       const value = payload.ok ? (payload.value ?? null) : null;
       if (value === null) measureFailed(call);
-      else sawValue();
+      else usableValue = true;
       return value;
     };
     // #2429: a protected route that lands on /login measured the login page.
@@ -1534,9 +1544,11 @@ export async function collect({
     // when a run reports a redirected route as measured.
     const noteRedirect = async () => {
       const finalUrl = isRoute ? await readPageUrl(run) : null;
-      const to = finalUrl === null ? null : redirectTarget(finalUrl, url);
-      if (to !== null) redirectedRoutes.set(routePath, [...(redirectedRoutes.get(routePath) ?? []), { viewport: vpName, to }]);
-      return to !== null;
+      const target = finalUrl === null ? null : redirectTarget(finalUrl, url);
+      if (target === null) return false;
+      const to = redactSpans(target, redirectSecrets);
+      redirectedRoutes.set(routePath, [...(redirectedRoutes.get(routePath) ?? []), { viewport: vpName, to }]);
+      return true;
     };
     if (!await runWaits(run, waits, baseUrl)) {
       measureFailed('wait', isRoute ? undefined : 'The state readiness wait failed.');
@@ -1570,7 +1582,7 @@ export async function collect({
         const action = rows[index];
         if (action?.selector === selector) actions.push(action);
         const usable = action?.selector === selector && action.found && action.cut;
-        if (usable) sawValue();
+        if (usable) usableValue = true;
         if (!usable || action.covered === null) {
           measureFailed(PRIMARY_ACTION_SKIP_CALL, `Could not measure ${usable ? 'whether something covers ' : ''}${displayName(selector)}.`);
         }
@@ -1591,7 +1603,7 @@ export async function collect({
     const targets = boxes === null ? null : targetsRead.value;
     if (boxes === null) measureFailed('eval:target-size');
     else {
-      sawValue();
+      usableValue = true;
       countTargetExemptions(targetSizeExempt, boxes);
     }
     if (targets?.truncated === true || targets?.exempt_budget_exhausted === true) {
@@ -1600,7 +1612,10 @@ export async function collect({
     if (targets?.truncated === true) measureFailed('eval:target-size:truncated');
     const overflow = measuredValue('eval:overflow', await evalJson(run, measuresNs.OVERFLOW_EVAL));
     const errors = measuredValue('errors', readEvalPayload(await run(['errors', '--json'])));
-    if (isRoute && !redirected && usableValue) measuredRoutes.add(routePath);
+    if (usableValue && !redirected) {
+      measured = true;
+      if (isRoute) measuredRoutes.add(routePath);
+    }
 
     const measurePath = path.join(mDir, `${stem}.json`);
     fs.writeFileSync(measurePath, `${JSON.stringify({ route: routePath, viewport: vpName, title, targets, overflow, primary: actions }, null, 2)}\n`, 'utf8');
@@ -1802,7 +1817,7 @@ export async function collect({
   return {
     runId, runDir, findings, runRecord, skipped, skipSummary: summarizeSkips(skipped),
     exitCode: measured ? 0 : UNMEASURED_EXIT_CODE,
-    message: measured ? null : noMeasurementsMessage(skipped),
+    message: measured ? null : noMeasurementsMessage(skipped, redirectedRoutes.size),
   };
 }
 
@@ -2188,7 +2203,7 @@ async function runJourney({ pending, measureState, run, openMeasurement, journey
   };
 }
 
-/** Redact known persona values in free-form journey evidence. */
+/** Match known persona values in journey evidence and redirect targets. */
 function personaSecretPatterns(credentials, personas, envMap) {
   const secrets = [
     credentials?.email,

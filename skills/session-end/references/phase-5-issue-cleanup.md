@@ -32,7 +32,7 @@
      - `discovery` → the template under "Discovery Issue Creation" below.
      - Everything else (`emergent`, `review`, `question`, …) → a **normal** issue with its own `priority::` label and `status:ready`, NOT the `[Carryover]` template.
      - `not-started` (1.3) with its own issue is a `keep` item: nothing new, that issue stays `status:ready`. Without one → `[Carryover] <task>`, like `partially-done`.
-   - **`issue-budget.small-findings: collect`:** the hook refuses an issue with `priority::low` or without a priority label. Before filing such an `issue` item: a security finding is created with `--confidential`, never put into an open list; an unclassified item gets its class and priority first and is planned again; an owner decision or requested work with a low priority gets a line `Planned: <reason>` in its description. An item that is small after that becomes `disposition: "collector"` (step 3b).
+   - **`issue-budget.small-findings: collect`:** the hook refuses an issue with `priority::low` or without a priority label. Before filing such an `issue` item: a security or confidential finding is created with `--confidential` (on GitHub, which has no confidential issues: a private security advisory), never put into an open list; an unclassified item gets its class and priority first and is planned again; an owner decision or requested work with a low priority gets a line `Planned: <reason>` in its description. An item that is small after that becomes `disposition: "collector"` (step 3b).
    - **Dropped middle-band items:** file NO `[Carryover]` duplicate; the origin issue stays open and unchanged. Record each drop in the Phase 6 Final Report under `### Dropped at Handover Gate` with its origin-issue reference and a reason slot.
    - **Fail-open / gate skipped:** when Phase 1.65 skipped fail-open, the carry-list is ALL candidates (status quo) and there is no drop-list.
    - **Mark answered open questions `[x]` durably — run this after step 3b (#769):** then, on the completed side of the Quality Gate, persist each answered open question captured in-memory at Phase 1.65 Step 4 to STATE.md via the lock-guarded sibling helper (PSA-005). Writing this only after the filing is the load-bearing correctness invariant: an earlier Quality-Gate abort leaves every question `- [ ]` on disk, so it correctly re-surfaces via `readOpenQuestions().filter(!answered)` on re-close — the `[x]` mark now reflects a COMPLETED handover, never a mid-close state a later abort would invalidate. The work an answer implies may be an `issue` (this step) or a `collector` line (step 3b); after 3b both exist:
@@ -78,7 +78,7 @@
     A host rotation that changes both raw and semantic values has no guaranteed
     budget continuity.
 
-    - **The plan's `collector` items share this collector (#1947, #2174).** Each becomes one checklist line instead of its own issue. Build the body with the pure function and file `plan.collector` once; file nothing from `plan.single` (`issue` items belong to step 3):
+    - **The plan's `collector` items share this collector (#1947, #2174).** Each becomes one checklist line instead of its own issue. Build the body with the pure function and file `plan.collector` once; file nothing from `plan.single` (`issue` items belong to step 3), except a confidential or security finding that was routed here by mistake: create it alone as in step 3, confidential:
 
       ```js
       import { planBacklogCollector } from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/issue-balance.mjs';
@@ -86,10 +86,14 @@
         sessionId: accountingSessionId,
         findings: collectorItems,    // ONLY `disposition: "collector"`, incl. those step 3 re-routed (+ source, file?, line?)
         overflow: state.overflow,    // issue-budget overflow[] — same collector
+        overflowPath: budgetStatePath(repoRoot, accountingSessionId),
         thisRepo,                    // repo spec; foreign-repo overflow entries keep their description out
       });
+      // plan.stop !== null → stop, see below
       // plan.collector === null → no collector item and no overflow: file no collector
       ```
+
+      **`plan.stop` is set → stop the close here.** At least one parked entry is confidential, or nothing shows that it is open (entries from versions before 5.32.1 carry no mark). Print `plan.stop` and nothing else about it: no title, no text, no command, neither in the chat nor in an issue, a note or the Final Report. Create no collector, add nothing to an existing one, write no vault note and leave `overflow` as it is. The operator opens the file, creates each confidential entry alone as a confidential issue (on GitHub: a private security advisory) and removes it from the file, and sets `"confidential": false` on each entry that may be public. Then run step 3b again. Never set that mark yourself.
 
       `planBacklogCollector` renders the overflow entries by exactly the rules below, so the collector body is code, not hand-assembled. Old issues are never closed automatically (explicitly rejected in #1947).
     - **Checklist heading for issues and notes.** Use `## Folgepunkte, niedrig und mittel (gebündelt, #1947)` if any collected finding is medium, otherwise `## LOW-Folgepunkte (gebündelt, #1947)`. When adding to an existing checklist, include earlier findings in that decision and update the heading in place. Overflow alone needs no findings heading.
@@ -104,7 +108,7 @@
         - `repo` present → add an indented line `Ziel: <repo>` under the entry. All entries stay in the ONE collector in this repo (no second collector per foreign repo): the cap is per session, and a second create would itself need an exemption; the `Ziel:` line is what the operator re-files against.
       - This collector issue is itself EXEMPT from the cap (`[Backlog-Sammel]` is in the exemption list in `scripts/lib/issue-budget.mjs`), so it always lands even at count == max.
     - **`issue-budget.overflow: vault-note`** — create no issue. Check `vault/00-inbox/<accountingSessionId>-backlog-sammel.md` (relative to `vault-integration.vault-dir`). If it exists, read it and append only new entries under the matching headings. Preserve its frontmatter and earlier entries. Only if the note is absent, create it with valid vault frontmatter and `plan.collector.body`. Re-read the note to verify the entries.
-    - Once the collector contains all entries, reset `overflow` to `[]` in the counter file and record the collector issue ID / note path in the Phase 6 Final Report under `### Zurückgestellt (issue-budget)`.
+    - Once the collector contains all entries (never after a `plan.stop`), reset `overflow` to `[]` in the counter file and record the collector issue ID / note path in the Phase 6 Final Report under `### Zurückgestellt (issue-budget)`.
     - **Never exempt-by-accident:** the cap never applied to `priority::critical`, the carryover class (`[Carryover]`, SPIRAL/FAILED, `type::carryover`), or `broken-window` closure issues, so nothing on the Phase 1.65 carry-list can ever appear in `overflow[]`. The promises at Phase 1.8 ("SPIRAL / FAILED agent carryover … non-deselectable") and the Critical Rule "ALWAYS create issues for unfinished PLANNED work" stay intact by construction.
     - Fail-open: a missing or malformed counter file means "no overflow" — log a WARN and continue the close.
     - **3b.2 — Reconcile the record against the ledger (#1163 follow-up):** the drain answers "what did the cap park?"; this answers the prior question "did the cap ever run?". Call `reconcileIssueBudget` from `scripts/lib/issue-budget-reconcile.mjs` on the **in-memory session record** — the one Phase 3.7 is about to append to `.orchestrator/metrics/sessions.jsonl`, not a record read back from it. `issues_created` has NO code producer anywhere in this repo: it is the coordinator's own hand-assembled count, which is exactly why cross-checking it against a mechanically-written ledger is meaningful — the two halves have independent producers.

@@ -14,7 +14,7 @@ const measured: Omit<SoSnapshot, 'age_ms'> = {
   peers: [], vault: { enabled: false, mode: 'warn', last_run: null, board: null }, degraded: [],
 }
 const UUID = '3f1c2b9a-6d4e-4f7a-9b2c-1e5d8a7c6b40'
-function world(on: On, collector: 'ok' | 'failed' | 'invalid' | 'missing' | 'pre-1730' = 'ok', env: Record<string, string> = { HOME: '/home/test' }, registered = '', identityHome?: string, slow?: { call: 'collector' | 'list' | 'write'; ends: 'exit' | 'throw' }) {
+function world(on: On, collector: 'ok' | 'failed' | 'invalid' | 'missing' | 'pre-1730' = 'ok', env: Record<string, string> = { HOME: '/home/test' }, registered = '', identityHome?: string, slow?: { call: 'collector' | 'list' | 'write' | 'identity'; ends: 'exit' | 'throw' }) {
   const writes: SoBeacon[] = []
   const statuses: string[] = []
   const calls = { pluginList: 0, collector: [] as string[][], reads: [] as string[], timeouts: [] as (number | undefined)[] }
@@ -43,7 +43,10 @@ function world(on: On, collector: 'ok' | 'failed' | 'invalid' | 'missing' | 'pre
       calls.timeouts.push(e.init?.timeoutMs)
       if (collector === 'failed') return { value: { exitCode: 6, stdout: '', stderr: 'measurement failed', isStdoutTruncated: false, isStderrTruncated: false } }
       // A collector from before #1730 knows no --session-id: strict parseArgs, usage exit 2.
-      if (collector === 'pre-1730' && e.argv.includes('--session-id')) return { value: { exitCode: 2, stdout: '', stderr: 'so-hud: --json erforderlich; siehe --help\n', isStdoutTruncated: false, isStderrTruncated: false } }
+      if (collector === 'pre-1730' && e.argv.includes('--session-id')) {
+        await clock.advance((e.init?.timeoutMs ?? 3000) - 1)
+        return { value: { exitCode: 2, stdout: '', stderr: 'so-hud: --json erforderlich; siehe --help\n', isStdoutTruncated: false, isStderrTruncated: false } }
+      }
       stdout = collector === 'invalid' ? '{}' : JSON.stringify(measured)
     }
     else if (collector === 'missing' && e.argv.includes('list')) { calls.pluginList++; stdout = '[]' }
@@ -135,12 +138,14 @@ test('a plugin list over its limit stays the reason until the next try, not "not
   expect(status).not.toContain('not configured')
 })
 // Catches: a beacon helper over its limit leaving only `beacon-write-failed`, with no sign that the limit was why.
-test('a beacon write over its limit is named as such in the snapshot', { options: { soRoot: '/so' }, plugins: [consumer] }, async ($, on) => {
-  world(on, 'ok', { HOME: '/home/test' }, '', undefined, { call: 'write', ends: 'exit' })
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  const result = JSON.parse((await $.turn.complete(probe)).text)
-  expect(result.snapshot.degraded).toContain('timeout-beacon')
-})
+for (const call of ['write', 'identity'] as const) {
+  test(`a beacon ${call} over its limit is named as such in the snapshot`, { options: { soRoot: '/so' }, plugins: [consumer] }, async ($, on) => {
+    world(on, 'ok', { HOME: '/home/test' }, '', undefined, { call, ends: 'exit' })
+    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+    const result = JSON.parse((await $.turn.complete(probe)).text)
+    expect(result.snapshot.degraded).toContain('timeout-beacon')
+  })
+}
 // Catches (GH#89): on native Windows only USERPROFILE is set and `--register-root` writes a drive path; the mod read
 // only HOME and accepted only a leading `/`, so the registered root was never used (a plugin list call would throw here).
 test('a drive-letter root registered under USERPROFILE is used without HOME', { options: {} }, async ($, on) => {
@@ -191,7 +196,7 @@ test('a folder printed by Git Bash becomes a drive path on a Windows host only',
 })
 // Catches (#1730): this mod passing --session-id to a Session Orchestrator from before #1730 — its collector exits 2 on
 // the unknown flag and every measurement failed for good.
-test('a collector without --session-id is measured without the flag, asked once', { options: { soRoot: '/so' } }, async ($, on) => {
+test('a collector that rejects --session-id just before the limit retries without the flag, asked once', { options: { soRoot: '/so' } }, async ($, on) => {
   const { statuses, calls, clock } = world(on, 'pre-1730')
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   expect(statuses.at(-1) ?? '').not.toContain('collector-failed')

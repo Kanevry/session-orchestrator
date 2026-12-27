@@ -200,6 +200,15 @@ for (const command of ['$env:PATH', '$env:GITHUB_TOKEN.Length', 'Get-Content .en
     expect(w.runs).toEqual(['PowerShell'])
   })
 }
+test('PowerShell allows length and count only for the read they apply to', opts(), async ($, on) => {
+  const w = world(on)
+  const read = "[IO.File]::ReadAllText('.env')"
+  const sizes = `${read}.cOuNt; (${read}).length`
+  await $.tool.call(powershell(sizes))
+  expect(w.runs).toEqual(['PowerShell'])
+  expect(JSON.stringify(await $.tool.call(powershell(`${sizes}; ${read}`)))).toContain('sec008-env-datei')
+  expect(w.runs).toEqual(['PowerShell'])
+})
 // Catches: a whole-text `env:$` match refusing harmless POSIX commands that only mention `env:$NAME` as text.
 for (const command of ['git commit -m "docs: explain env:$HOME usage"', "printf 'env:$PATH\\n'", 'docker run -e FOO=env:$X img']) {
   test(`Bash ${command} runs`, opts(), async ($, on) => {

@@ -232,7 +232,8 @@ export function routeCoverage(repoRoot, { declared, measured, redirected, timest
       const record = records[i];
       let seen = null;
       if (record.route_coverage) {
-        seen = record.route_coverage.routes?.find((entry) => entry?.path === route)?.last_measured;
+        if (!Array.isArray(record.route_coverage.routes)) continue;
+        seen = record.route_coverage.routes.find((entry) => entry?.path === route)?.last_measured;
       } else if (Array.isArray(record.routes) && record.routes.includes(route)) {
         seen = record.timestamp;
       }

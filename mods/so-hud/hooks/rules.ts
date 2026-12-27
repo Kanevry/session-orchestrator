@@ -2609,8 +2609,11 @@ const DOTNET_READ = /'[^']*'|"(?:[^"`]|`[\s\S])*"?|\[(?<!(?:=\s*|=[^=;|&(){}'"\n
 function dotnetReadTraps(line: string): Trap[] {
   for (const m of line.matchAll(DOTNET_READ)) {
     const file = (m[2] ?? '').replace(/^["']|["']$/g, '')
-    // Only the count or the length read off the call prints no content.
-    if (m[1] === undefined || !isEnvFile(file) || /^[^()]*\)\.(?:Count|Length)\b/.test(line.slice(m.index + m[0].length))) continue
+    if (m[1] === undefined || !isEnvFile(file)) continue
+    // Only the count or the length read off the call prints no content. A second closing parenthesis must belong to a
+    // group that holds just this call.
+    const size = /^[^()]*\)([ \t]*\))?\.(?:Count|Length)\b/i.exec(line.slice(m.index + m[0].length))
+    if (size && (!size[1] || /(?:^|[\s;|&({,])\([ \t]*$/.test(line.slice(0, m.index)))) continue
     return [{
       id: 'sec008-env-datei',
       klasse: 'sec008',

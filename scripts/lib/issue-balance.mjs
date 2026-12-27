@@ -397,17 +397,27 @@ function findingLine(f) {
  * The issue-budget overflow (`overflow[]`, Phase 5 Step 3b) lands in the SAME
  * collector, so a session files at most one.
  *
- * @param {{ sessionId: string, findings?: object[], overflow?: object[], thisRepo?: string|null }} opts
- * @returns {{ single: object[], bundled: object[], collector: {title: string, labels: string[], body: string, items: number}|null }}
+ * The collector is an open list. A confidential or security finding is therefore
+ * always `single`, and one overflow entry not marked `confidential: false` stops the whole
+ * collector: `collector` is null and `stop` names the file, never its content.
+ * Entries from versions before 5.32.1 have no mark, so they stop it too.
+ *
+ * @param {{ sessionId: string, findings?: object[], overflow?: object[], overflowPath?: string|null, thisRepo?: string|null }} opts
+ * @returns {{ single: object[], bundled: object[], stop: string|null, collector: {title: string, labels: string[], body: string, items: number}|null }}
  */
-export function planBacklogCollector({ sessionId, findings = [], overflow = [], thisRepo = null }) {
+export function planBacklogCollector({ sessionId, findings = [], overflow = [], overflowPath = null, thisRepo = null }) {
   const list = Array.isArray(findings) ? findings : [];
   const parked = Array.isArray(overflow) ? overflow : [];
-  const isBundled = (f) => (f?.disposition ? f.disposition === 'collector' : findingPriority(f) === 'low');
+  const isBundled = (f) => !f?.confidential && !f?.security && (f?.disposition ? f.disposition === 'collector' : findingPriority(f) === 'low');
   const bundled = list.filter(isBundled);
   const single = list.filter((f) => !isBundled(f));
   const items = bundled.length + parked.length;
-  if (items === 0) return { single, bundled, collector: null };
+  if (parked.some((e) => e?.confidential !== false)) {
+    const stop = 'Halt: Ein zurückgestellter Punkt ist vertraulich oder nicht als offen gekennzeichnet. ' +
+      `Nichts angelegt. Datei: ${overflowPath ?? 'Budget-Zustand dieser Session (.orchestrator/runtime/issue-budget/)'}`;
+    return { single, bundled, collector: null, stop };
+  }
+  if (items === 0) return { single, bundled, collector: null, stop: null };
 
   const body = [];
   if (bundled.length) {
@@ -420,6 +430,7 @@ export function planBacklogCollector({ sessionId, findings = [], overflow = [], 
   return {
     single,
     bundled,
+    stop: null,
     collector: {
       title: `[Backlog-Sammel] ${sessionId}, ${items} zurückgestellte Punkte`,
       labels: ['type::backlog', 'priority::low'],

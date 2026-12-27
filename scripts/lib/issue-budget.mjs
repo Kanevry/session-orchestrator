@@ -153,6 +153,18 @@ export function classifyExemption(command) {
 }
 
 /**
+ * A create that GitLab files as confidential never counts against the cap: it
+ * must not wait in a list that ends in an open issue. GitHub ignores the mark,
+ * so there it earns no exemption.
+ *
+ * @param {{ confidentiality?: boolean|null, shape?: { host?: string } }} statement
+ * @returns {boolean}
+ */
+export function isConfidentialExempt(statement) {
+  return statement?.confidentiality === true && statement?.shape?.host === 'gitlab';
+}
+
+/**
  * Resolve the effective cap for one session type out of a parsed config.
  *
  * Precedence is `raw[sessionType] ?? raw.default ?? cfg['max-per-session']` —
@@ -443,12 +455,18 @@ const OVERFLOW_DESCRIPTION_FILE_MAX_BYTES = 1024 * 1024;
  * instead of parking whichever file happens to sit at the guessed location.
  * NAMED CEILING (BV-004): `~user/` is not expanded. Revisit if it shows up.
  *
+ * `confidential` on the record is `false` only when the command AND the
+ * description file show it. Callers park nothing else: session-end copies parked
+ * text into an issue that everyone with access to the project can read.
+ *
  * @param {{ repoRoot: string, title?: string|null, description?: string|null,
  *           descriptionFile?: string|null, repo?: string|null,
  *           cwd?: string|null, cwdChanged?: boolean,
+ *           confidentiality?: boolean|null, openStated?: boolean,
  *           command: string, at: string }} opts
  * @returns {{ title: string|null, description: string|null, repo: string|null,
  *             command: string, at: string, truncated: boolean,
+ *             confidential: boolean|null,
  *             descriptionUnresolved?: 'cwd-changed' }}
  */
 export function buildOverflowRecord({
@@ -459,6 +477,8 @@ export function buildOverflowRecord({
   repo = null,
   cwd = null,
   cwdChanged = false,
+  confidentiality = null,
+  openStated = false,
   command,
   at,
 }) {
@@ -487,6 +507,9 @@ export function buildOverflowRecord({
       body = null;
     }
   }
+  let confidential = confidentiality;
+  if (body !== null && /^\s*\/confidential\b/im.test(body)) confidential = true;
+  else if (confidential === false && !openStated && body === null && descriptionFile) confidential = null;
   if (body !== null && body.length > OVERFLOW_DESCRIPTION_MAX) {
     body = body.slice(0, OVERFLOW_DESCRIPTION_MAX);
     // Never end on half a surrogate pair — a lone high surrogate is not text.
@@ -503,6 +526,7 @@ export function buildOverflowRecord({
     command: raw.slice(0, OVERFLOW_COMMAND_MAX),
     at,
     truncated,
+    confidential,
   };
   if (unresolved !== null) record.descriptionUnresolved = unresolved;
   return record;
@@ -516,7 +540,8 @@ export function buildOverflowRecord({
  *   exempt command                      → `{ decision: 'exempt' }`, `exempt` counter++
  *   count < max                         → `{ decision: 'allow' }`, `count`++
  *   count >= max, mode `warn`           → `{ decision: 'warn' }`, `count`++ (creation proceeds)
- *   count >= max, mode `strict`         → `{ decision: 'block' }`, overflow record appended
+ *   count >= max, mode `strict`         → `{ decision: 'block' }`, overflow record appended,
+ *                                         unless it is or may be confidential (`withheld: 1`)
  *
  * In `strict` the blocked creation is NOT counted (it never happened); the
  * request is parked in `overflow[]` so session-end can file exactly one
@@ -533,6 +558,9 @@ export function buildOverflowRecord({
  *   cwd?: string|null,
  *   cwdChanged?: boolean,
  *   planned?: string|null,
+ *   confidentiality?: boolean|null,
+ *   openStated?: boolean,
+ *   confidentialExempt?: boolean,
  *   config?: { "max-per-session": number, mode: string, overflow: string },
  *   now?: string,
  * }} opts
@@ -544,6 +572,8 @@ export function buildOverflowRecord({
  *   overflowSink: string,
  *   overflowPath: string,
  *   overflowCount: number,
+ *   parked?: number,
+ *   withheld?: number,
  *   reason?: string|null,
  * }}
  */
@@ -560,6 +590,9 @@ export function chargeIssueBudget({
   toolCallId = null,
   statementIndex = 0,
   planned = null,
+  confidentiality = null,
+  openStated = false,
+  confidentialExempt = false,
   config,
   now = new Date().toISOString(),
 }) {
@@ -607,7 +640,9 @@ export function chargeIssueBudget({
     ].slice(-CHARGED_LEDGER_MAX);
   };
 
-  const { exempt, reason } = classifyExemption(command);
+  const { exempt, reason } = confidentialExempt
+    ? { exempt: true, reason: 'confidential' }
+    : classifyExemption(command);
   if (exempt) {
     state.exempt += 1;
     record('exempt');
@@ -641,17 +676,21 @@ export function chargeIssueBudget({
   }
 
   // strict — park the request, do not count it.
-  state.overflow.push(
-    buildOverflowRecord({
-      repoRoot, title, description, descriptionFile, repo, cwd, cwdChanged, command, at: now,
-    }),
-  );
-  persist(state);
+  const parkedRecord = buildOverflowRecord({
+    repoRoot, title, description, descriptionFile, repo, cwd, cwdChanged, confidentiality, openStated, command, at: now,
+  });
+  const parked = parkedRecord.confidential === false ? 1 : 0;
+  if (parked) {
+    state.overflow.push(parkedRecord);
+    persist(state);
+  }
   return {
     ...base,
     decision: 'block',
     count: state.count,
     overflowCount: state.overflow.length,
+    parked,
+    withheld: 1 - parked,
     reason: null,
   };
 }
@@ -839,10 +878,32 @@ export function refundBooking({
  * Human-readable block message. Shared by the hook (stderr + deny JSON) and the
  * programmatic path so an agent sees the same instruction either way.
  *
- * @param {{ count: number, max: number, overflowPath: string, overflowSink: string, overflowCount: number }} v
+ * `parked` / `withheld`: how many creates of the command were parked, and how
+ * many were not because they are or may be confidential.
+ *
+ * @param {{ count: number, max: number, overflowPath: string, overflowSink: string, overflowCount: number,
+ *           parked?: number, withheld?: number, host?: string }} v
  * @returns {string}
  */
 export function formatBlockReason(v) {
+  const withheld = v.withheld ?? 0;
+  const secrecy = withheld === 0 ? [] : [
+    `${withheld} issue(s) of this command were NOT created and NOT parked: marked confidential, or the command does not show it.`,
+    'Parked text ends in an open list. Nothing of this command ran, not even a file it writes: write a description file again in its own call first, or an older text is used.',
+    'Then run each of these alone, as the only call of the command. A flag this check does not know counts as unclear.',
+    ...(v.host === 'github'
+      ? [
+          '  - Confidential: GitHub has no confidential issues. Do not file it. Use a private security advisory.',
+          '  - Not confidential: write every flag and value out (no `$ARGS`, no `--input`), without a `confidential` flag or a `/confidential` line. It is then parked.',
+        ]
+      : [
+          '  - Confidential: add `--confidential` (REST: `-F confidential=true`). The cap does not count it.',
+          '  - Not confidential: add `--confidential=false` (REST: `-F confidential=false`) and write every flag and value out (no `$ARGS`, no `--input`), without a `/confidential` line. It is then parked.',
+        ]),
+  ];
+  if (withheld > 0 && !v.parked) {
+    return [`issue-budget: session cap reached — ${v.count}/${v.max} issues already created.`, ...secrecy].join('\n');
+  }
   const sink =
     v.overflowSink === 'vault-note'
       ? 'a note under `vault/00-inbox/`'
@@ -852,6 +913,7 @@ export function formatBlockReason(v) {
     `This request was NOT created. It is parked as overflow entry #${v.overflowCount} in:`,
     `  ${v.overflowPath}`,
     `session-end Phase 5 will fold all overflow entries into ${sink}. Nothing is lost.`,
+    ...secrecy,
     `Exempt from the cap: priority::critical, the carryover class (SPIRAL/FAILED, [Carryover]),`,
     `and broken-window closure issues — those are never deferred.`,
     `To raise the cap for this repo, edit \`issue-budget.max-per-session\` in the Session Config;`,
@@ -892,6 +954,7 @@ export function formatSmallFindingReason(priority, overflowSink = 'collect-issue
       : `  3. Add one line to \`[Backlog-Sammel] ${id}, N zurückgestellte Punkte\`. Create the issue if needed.`,
     'Medium review findings belong there too.',
     'High, critical or confidential findings and unfinished planned work (`[Carryover]`) get their own issues.',
+    'Never put a confidential finding on a list. On GitLab create it with `--confidential`, on GitHub use a private security advisory.',
     priority === 'missing'
       ? 'If this is one of those or no follow-up at all, set its `priority::` label on the command and retry.'
       : 'For planned or requested work, include a line `Planned: <reason>` in the description. Give at least 10 characters. Pass the description directly in the command or specify an existing file by its absolute path. On retry, the hook counts the issue and records the reason.',
