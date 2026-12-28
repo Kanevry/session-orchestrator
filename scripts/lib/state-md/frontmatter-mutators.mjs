@@ -6,14 +6,14 @@
  * Plus a small I/O-touching surface (`writeStateMd`, `updateFrontmatterFieldsOnDisk`,
  * `touchUpdatedFieldOnDisk`) added for PRD 2026-05-22 § 4 Pattern 1 (issue #518).
  * These delegate to the pure helpers above but route the actual readFileSync /
- * writeFileSync through `withStateMdLock` from session-lock.mjs so concurrent
+ * writeFileSync through `withStateMdLock` from locks/state-md-lock.mjs so concurrent
  * writers serialise mechanically rather than relying on PSA-004 discipline.
  */
 
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, resolve as resolvePath } from 'node:path';
 import { parseStateMd, serializeStateMd } from './yaml-parser.mjs';
-import { withStateMdLock } from '../session-lock.mjs';
+import { withStateMdLock } from '../locks/state-md-lock.mjs';
 import { resolveStateDir } from '../platform.mjs';
 import { atomicWriteWithBackup, envelopeToError } from '../io.mjs';
 // Hook-closure note: own-session.mjs imports only node:* and the import-free

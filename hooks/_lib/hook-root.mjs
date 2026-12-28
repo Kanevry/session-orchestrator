@@ -22,7 +22,7 @@ import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { dotGitAncestor, linkedWorktreeSpot } from '../../scripts/lib/platform.mjs';
 import { activeDir, isRegistryEntryFresh } from '../../scripts/lib/session-registry.mjs';
-import { isLockLive, readLockDetailed } from '../../scripts/lib/session-lock.mjs';
+import { isLockLive, readLockDetailed } from '../../scripts/lib/session-lock/staleness.mjs';
 import { parseSessionId } from '../../scripts/lib/session-id.mjs';
 
 /** SessionStart sources that continue in the tree the session already works in. */

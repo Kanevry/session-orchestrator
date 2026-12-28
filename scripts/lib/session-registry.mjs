@@ -58,7 +58,7 @@ import { renameWithRetry } from './io.mjs';
 import { resolvePrivateConfigDir } from './config/private-config-dir.mjs';
 import { isPidAliveOnHost, withFileLock } from './file-lock.mjs';
 import { hostnamesMatch, lockHostCandidate } from './host-identity.mjs';
-import { DEFAULT_TTL_HOURS, FUTURE_HEARTBEAT_TOLERANCE_MS } from './session-lock.mjs';
+import { DEFAULT_TTL_HOURS, FUTURE_HEARTBEAT_TOLERANCE_MS } from './session-lock/staleness.mjs';
 import { PROVISIONAL_MODES } from './exclusivity-matrix.mjs';
 
 // ---------------------------------------------------------------------------

@@ -82,6 +82,9 @@ export function measurePage({ page, response, manifest }) {
     if (resolved) hreflang.push({ lang: alternate.lang, url: resolved });
   }
   const canonicalMismatch = canonical && canonical !== url;
+  // x-default is a recommended fallback, so its absence only counts once a page offers a language choice.
+  const alternateLanguages = new Set(html.hreflang.map((h) => h.lang.toLowerCase()));
+  const defaultMissing = alternateLanguages.size > 1 && !alternateLanguages.has('x-default');
   const entityDependent = /&(?:#\w+|\w+);/.test(`${html.title || ''}${html.description || ''}`);
   results.push(
     emit(
@@ -102,7 +105,7 @@ export function measurePage({ page, response, manifest }) {
         : [...new Set(missing)].join(', '),
     ),
   );
-  if (linkProblems.length || canonicalMismatch)
+  if (linkProblems.length || canonicalMismatch || defaultMissing)
     results.push(
       emit(
         'page.links',
@@ -111,6 +114,7 @@ export function measurePage({ page, response, manifest }) {
         [
           ...linkProblems,
           ...(canonicalMismatch ? ['Canonical target differs from fetched page URL'] : []),
+          ...(defaultMissing ? ['Language alternates have no hreflang x-default'] : []),
         ].join('; '),
         linkProblems.length ? 'error' : 'opportunity',
       ),
@@ -128,10 +132,12 @@ export function measurePage({ page, response, manifest }) {
   // page is not assessed. Revisit if cross-page entity graphs need requirement checks.
   const nodes = [];
   const byId = new Map();
+  // Main entities are top-level, @graph and @id nodes; every other node is embedded in one of them.
+  const mainEntities = new Set();
   let invalid = false;
-  const visit = (node) => {
+  const visit = (node, main) => {
     if (Array.isArray(node)) {
-      node.forEach(visit);
+      node.forEach((entry) => visit(entry, main));
       return;
     }
     if (!node || typeof node !== 'object') return;
@@ -142,6 +148,7 @@ export function measurePage({ page, response, manifest }) {
         const copy = new Map(Object.entries(node));
         if (id !== undefined) byId.set(id, copy);
         nodes.push(copy);
+        if (main || id !== undefined) mainEntities.add(copy);
       } else {
         for (const [key, value] of Object.entries(node)) {
           if (key === '@type')
@@ -152,17 +159,19 @@ export function measurePage({ page, response, manifest }) {
         }
       }
     }
-    for (const value of Object.values(node)) if (value && typeof value === 'object') visit(value);
+    for (const [key, value] of Object.entries(node))
+      // A term definition in @context may carry @type, but it is no entity.
+      if (key !== '@context' && value && typeof value === 'object') visit(value, key === '@graph');
   };
   for (const item of html.jsonLd) {
     try {
-      visit(typeof item === 'string' ? JSON.parse(item) : item);
+      visit(typeof item === 'string' ? JSON.parse(item) : item, true);
     } catch {
       invalid = true;
     }
   }
   const types = (node) =>
-    typeList(node.get('@type')).map((type) => String(type).replace(/^https?:\/\/schema.org\//, ''));
+    typeList(node.get('@type')).map((type) => String(type).replace(/^https?:\/\/schema\.org\//, ''));
   const typed = nodes.filter((node) => types(node).length);
   const present = [...new Set(typed.flatMap(types))];
   const requiredMissing = (page.expectedSchemaTypes || [])
@@ -172,6 +181,7 @@ export function measurePage({ page, response, manifest }) {
   const unsupportedTypes = [...new Set([...present, ...(page.expectedSchemaTypes || [])])].filter(
     (type) => !Object.hasOwn(schemaRules, type),
   );
+  const embeddedMissing = [];
   const recommendedMissing = [];
   // A node that still carries only @id/@type/@context points at an entity defined elsewhere.
   const reference = (node) =>
@@ -181,8 +191,9 @@ export function measurePage({ page, response, manifest }) {
     for (const type of types(node)) {
       if (!Object.hasOwn(schemaRules, type)) continue;
       const rule = schemaRules[type];
+      const requiredGaps = mainEntities.has(node) ? requiredMissing : embeddedMissing;
       for (const key of rule.required)
-        if (!filled(node.get(key))) requiredMissing.push(`${type}.${key}`);
+        if (!filled(node.get(key))) requiredGaps.push(`${type}.${key}`);
       for (const key of rule.recommended)
         if (!filled(node.get(key))) recommendedMissing.push(`${type}.${key}`);
     }
@@ -192,6 +203,7 @@ export function measurePage({ page, response, manifest }) {
     ...new Set(typed.filter(reference).map((node) => String(node.get('@id')))),
   ];
   const uniqueRequired = [...new Set(requiredMissing)];
+  const uniqueEmbedded = [...new Set(embeddedMissing)];
   const uniqueRecommended = [...new Set(recommendedMissing)];
   if (!typed.length && !(page.expectedSchemaTypes || []).length && !invalid) {
     results.push(
@@ -204,7 +216,8 @@ export function measurePage({ page, response, manifest }) {
     );
     return results;
   }
-  const hasFinding = invalid || uniqueRequired.length || uniqueRecommended.length;
+  const hasFinding =
+    invalid || uniqueRequired.length || uniqueEmbedded.length || uniqueRecommended.length;
   const coverage = {
     types: present,
     supportedTypes,
@@ -225,7 +238,12 @@ export function measurePage({ page, response, manifest }) {
     emit(
       'page.schema',
       hasFinding ? 'finding' : incomplete ? 'not-measurable' : 'ok',
-      { ...coverage, missing: uniqueRequired, recommendedMissing: uniqueRecommended },
+      {
+        ...coverage,
+        missing: uniqueRequired,
+        embeddedMissing: uniqueEmbedded,
+        recommendedMissing: uniqueRecommended,
+      },
       invalid
         ? 'Invalid JSON-LD syntax'
         : incomplete

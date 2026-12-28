@@ -53,7 +53,7 @@ Read and parse Session Config per `skills/_shared/config-reading.md`. Store resu
 
 Extract `persistence` from `$CONFIG`. If `persistence` is `false`, abort with message:
 
-> "Learnings require persistence to be enabled in Session Config. Add `persistence: true` to your Session Config block (CLAUDE.md for Claude Code, AGENTS.md for Codex CLI)."
+> "Learnings require persistence to be enabled in Session Config. Add `persistence: true` to your Session Config block (AGENTS.md, or an existing CLAUDE.md)."
 
 **Telemetry on abort (#1200, #1206):** before stopping, emit the abort form of the run-completion event. Kept as a minimal `emit-event.mjs` call, not routed through `scripts/sweep-expired-learnings.mjs` — no store-write CLI has run yet at this gate (it fires before Step 1.4 even reads `learnings.jsonl`), so there is no mechanical pipeline call site to fold this emit into, unlike the Step 3.5(5)/(6) success path below:
 

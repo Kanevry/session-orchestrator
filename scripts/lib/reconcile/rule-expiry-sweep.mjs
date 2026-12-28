@@ -1176,9 +1176,7 @@ function rewriteContent({ parsed, expired, earliest, nowMs }) {
  *     into an arbitrary-file writer whose victim's `sha` changes with nothing
  *     in the rules directory to show for it. The atomic writer above is not a
  *     fix for that: `renameSync` would replace the LINK, silently discarding an
- *     operator's deliberate indirection. Same precedent as
- *     `.claude/rules/guard-design.md` § "a security fix that follows an
- *     unreviewed security fix" (*"`writeFileSync` followed symlinks"*).
+ *     operator's deliberate indirection.
  *  2. **Path confinement.** `p.file` arrives from
  *     `listMachineGeneratedRules()` today, but this function is exported and a
  *     hand-built plan carrying `../../victim.md` would `join()` cleanly out of

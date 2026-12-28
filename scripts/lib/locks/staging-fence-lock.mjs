@@ -130,13 +130,18 @@ function tryAcquireStagingFenceLock(lockFile, body) {
  * @param {string} [opts.holder]
  * @param {number} [opts.pollMs]
  */
-export async function acquireStagingFenceLock({
+export async function acquireStagingFenceLock(opts = {}) {
+  warnDeprecatedOnce('acquireStagingFenceLock');
+  return acquireFenceLock(opts);
+}
+
+/** Body of acquireStagingFenceLock without the warning, so the wrapper warns only for itself (#2482). */
+async function acquireFenceLock({
   timeoutMs = DEFAULT_STAGING_FENCE_LOCK_TIMEOUT_MS,
   repoRoot,
   holder,
   pollMs = STAGING_FENCE_LOCK_POLL_MS,
-} = {}) {
-  warnDeprecatedOnce('acquireStagingFenceLock');
+}) {
   const lockFile = stagingFenceLockPathFor(repoRoot);
   const body = buildStagingFenceLockBody({ holder });
   // #2458: Use monotonic time for the deadline, wall time for lock age.
@@ -175,8 +180,13 @@ export async function acquireStagingFenceLock({
  * @param {string} [opts.holder]
  * @returns {{ ok: true } | { ok: false, reason: 'not-found'|'not-owner'|'busy'|'fs-error', error?: string }}
  */
-export function releaseStagingFenceLock({ repoRoot, holder } = {}) {
+export function releaseStagingFenceLock(opts = {}) {
   warnDeprecatedOnce('releaseStagingFenceLock');
+  return releaseFenceLock(opts);
+}
+
+/** Body of releaseStagingFenceLock without the warning, so the wrapper warns only for itself (#2482). */
+function releaseFenceLock({ repoRoot, holder }) {
   const lockFile = stagingFenceLockPathFor(repoRoot);
 
   // Consolidated onto releaseFileLock (#1349); the `pid` staleCheck makes the
@@ -222,7 +232,7 @@ export async function withStagingFenceLock(repoRoot, fn, opts = {}) {
     ? opts.holder
     : `pid-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
 
-  const acquireResult = await acquireStagingFenceLock({
+  const acquireResult = await acquireFenceLock({
     repoRoot,
     timeoutMs: opts.timeoutMs,
     holder,
@@ -250,7 +260,7 @@ export async function withStagingFenceLock(repoRoot, fn, opts = {}) {
   } finally {
     // WARN only where OUR lock is left behind: 'fs-error' and 'busy' (the
     // shared guard stayed taken — #1349). 'not-found'/'not-owner' stay silent.
-    const releaseResult = releaseStagingFenceLock({ repoRoot, holder });
+    const releaseResult = releaseFenceLock({ repoRoot, holder });
     if (!releaseResult.ok && releaseResult.reason === 'fs-error') {
       console.warn(
         `withStagingFenceLock: release failed (fs-error: ${releaseResult.error ?? 'unknown'})`,

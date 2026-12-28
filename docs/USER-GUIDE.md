@@ -86,8 +86,8 @@ Rerun the installer after pulling changes. It performs `plugin add` on every run
 
 Check or add the `## Session Config` section in your project's instruction file.
 
-- `CLAUDE.md` on Claude Code
-- `AGENTS.md` on Codex and Pi
+- `AGENTS.md` on every platform
+- An existing `CLAUDE.md` on its own still works
 
 A minimal configuration looks like this:
 
@@ -140,7 +140,7 @@ The Bootstrap Gate ensures every repository has a minimal structure before any o
 
 Phase 0 of every orchestrator skill — `/session`, `/go`, `/close`, `/plan`, `/discovery`, and `/evolve` — checks for three conditions before doing anything else:
 
-1. A `CLAUDE.md` (or `AGENTS.md` on Codex and Pi) exists in the project root
+1. An `AGENTS.md` (or a legacy `CLAUDE.md`) exists in the project root
 2. That file contains a `## Session Config` section
 3. `.orchestrator/bootstrap.lock` is committed to the repository
 
@@ -167,7 +167,7 @@ Tiers are cumulative — Standard includes everything Fast does, Deep includes e
 Suitable for: a Glücksrad demo, a weekend prototype, a proof-of-concept you may throw away.
 
 Sets up:
-- Minimal `CLAUDE.md` with `## Session Config` (3-4 fields)
+- Minimal `AGENTS.md` with `## Session Config` (3-4 fields)
 - `.orchestrator/bootstrap.lock`
 
 No VCS issues, no PRD, no test scaffolding required.
@@ -177,7 +177,7 @@ No VCS issues, no PRD, no test scaffolding required.
 Suitable for: a small SaaS product, an internal admin tool, a personal project you intend to maintain.
 
 Sets up everything in Fast, plus:
-- Standard `CLAUDE.md` with full Session Config
+- Standard `AGENTS.md` with full Session Config
 - Baseline directory structure per archetype
 - VCS labels created (`priority::*`, `status:*`, `type:*`)
 - Initial `STATUS.md` SSOT file
@@ -220,7 +220,7 @@ You can also run the bootstrap flow explicitly, outside of any session:
 /bootstrap --retroactive      # Bootstrap an existing repo without resetting it
 ```
 
-`--retroactive` is the recommended path for existing repos that predate the Bootstrap Gate — it adds the missing `CLAUDE.md` structure and lock file without touching your existing code or configuration.
+`--retroactive` is the recommended path for existing repos that predate the Bootstrap Gate — it writes the lock file and adds missing Session Config fields to your `AGENTS.md` (or legacy `CLAUDE.md`) without touching your existing code or configuration.
 
 ### Use a configured baseline
 
@@ -444,8 +444,8 @@ Best for: sessions that outgrow 5 waves — large audits, work needing web resea
 
 Add a `## Session Config` section to your project's Session Config host file to configure how Session Orchestrator behaves in that repository:
 
-- `CLAUDE.md` on Claude Code
-- `AGENTS.md` on Codex and Pi
+- `AGENTS.md` on every platform
+- An existing `CLAUDE.md` still works. If both files exist, Claude Code and Cursor read `CLAUDE.md`, Codex and Pi read `AGENTS.md`
 
 ### Example
 
@@ -485,7 +485,7 @@ Add a `## Session Config` section to your project's Session Config host file to 
 | `pencil` | string | none | Path to a `.pen` design file (relative to project root). Enables design-code alignment reviews after Impl-Core and Impl-Polish waves. |
 | `cross-repos` | list | none | Related repositories; the orchestrator checks their git state and critical issues during session start. A bare name resolves to `~/Projects/<name>`, an entry starting with `/` or `~/` is a path, a missing folder is skipped with a hint. Full rule: [Session Config Reference](session-config-reference.md), `cross-repos` row. |
 | `ssot-files` | list | none | Single Source of Truth files to track for freshness (e.g., `STATUS.md`, `STATE.md`). Flagged if older than 5 days. |
-| `mirror` | string | `none` | Mirror target after push. Set to `github` to automatically push to a GitHub remote after every session commit. |
+| `mirror` | string | absent | GitHub push at session end. `github`: `/close` pushes to the `github` remote, but only from branch `main` when it equals origin's main. Absent: nothing is pushed, and `/close` names the missing entry. `none`: it never pushes there. `curated` and the refusals: see `docs/session-config-reference.md`. |
 | `ecosystem-health` | boolean | `false` | Enable service health checks at session start. Requires `health-endpoints` to be configured. |
 | `vcs` | string | auto-detect | Version control platform: `github` or `gitlab`. Auto-detected from git remote URL if not set. |
 | `gitlab-host` | string | from remote | Custom GitLab hostname. Only needed if the host cannot be inferred from the git remote URL. |
@@ -508,6 +508,8 @@ Add a `## Session Config` section to your project's Session Config host file to 
 | `issue-budget.max-per-session` | integer | `12` | Per-session cap on non-exempt issue creations. A **quantity** gate — unlike the two `discovery-*-threshold` filters above, which score individual findings and cannot bound volume. `priority::critical`, the carryover class, `broken-window` issues and confidential GitLab issues are exempt. |
 | `issue-budget.mode` | string | `strict` | `strict` blocks over-cap creations and parks them, except what is or may be confidential; `warn` allows with a stderr notice; `off` disables the gate. |
 | `issue-budget.overflow` | string | `collect-issue` | Where parked creations are drained at session-end: `collect-issue` (one `[Backlog-Sammel]` issue) or `vault-note` (one file under `vault/00-inbox/`). |
+| `issue-budget.rest-waves` | integer | `1` | Extra waves session-end may run to finish follow-ups before filing them. `0` switches it off. Independent of `issue-budget.mode`. |
+| `issue-budget.small-findings` | string | `issue` | `collect` keeps small findings in the session's one collector issue. The hook refuses an issue with a low priority or without a priority label (`mode: strict`) or only reports it (`warn`). Exceptions: `docs/session-config-reference.md`. |
 | `persistence` | boolean | `true` | Enable session resumption via STATE.md and session memory files. |
 | `plan-baseline-path` | string | none | Path to projects-baseline directory (e.g., `~/Projects/projects-baseline`). Optional. When absent, `/plan new` and `/bootstrap` fall back to plugin-bundled minimal templates; `/plan feature` and `/plan retro` never need it. |
 | `plan-default-visibility` | string | `internal` | Default repo visibility for `/plan new`: `internal`, `private`, or `public`. |
@@ -775,7 +777,9 @@ If your primary VCS is GitLab but you also maintain a GitHub mirror, configure:
 - **mirror:** github
 ```
 
-The orchestrator pushes to the `github` remote after every session commit. The remote must already be configured in your git config.
+`/close` then pushes to `main` of the `github` remote, once per session. It does so only when you are on branch `main` and your commit equals origin's main; otherwise it pushes nothing and says why. The remote must already be configured in your git config.
+
+Without the `mirror` entry nothing goes to the `github` remote, even if it exists.
 
 ---
 
@@ -1348,7 +1352,7 @@ In Claude Code, expand these short names as shown in [Run your first session](#r
 /evolve list           Display active learnings
 ```
 
-### Session Config (add to `CLAUDE.md` or `AGENTS.md`)
+### Session Config (add to `AGENTS.md` or an existing `CLAUDE.md`)
 
 ```markdown
 ## Session Config
@@ -1603,7 +1607,7 @@ If you configured `pencil` but design reviews are not running:
 
 The orchestrator looks for a `## Session Config` section in your project's config host file. Ensure:
 
-- The file is named exactly `CLAUDE.md` on Claude Code and Cursor or `AGENTS.md` on Codex and Pi, and is in the project root
+- The file is named exactly `AGENTS.md` (or `CLAUDE.md` in a legacy repo) and is in the project root. If both exist, Claude Code and Cursor read `CLAUDE.md`, Codex and Pi read `AGENTS.md`
 - The section heading is exactly `## Session Config`
 - Fields use the exact format: `- **field-name:** value`
 
@@ -1611,6 +1615,7 @@ The orchestrator looks for a `## Session Config` section in your project's confi
 
 If `mirror: github` is configured but mirroring fails:
 
+- Check that you are on branch `main` and that it equals origin's main. Otherwise `/close` skips the push and names the reason
 - Verify a `github` remote exists: `git remote get-url github`
 - If not, add it: `git remote add github git@github.com:user/repo.git`
 - Ensure you have push access to the GitHub repository

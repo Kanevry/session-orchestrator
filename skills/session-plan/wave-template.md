@@ -45,3 +45,90 @@ Feature and deep plans carry 3 to 5 predictions of how this session will go wron
 - **No probability and no score.** A number asked of a model sits in a narrow band and is not a measurement (agents/vault `02-research/synthetische-personas-ssr-2026-11.md`).
 - **Do not rewrite a prediction after `/go`.** wave-executor copies the lines verbatim into STATE.md `## Predictions`; session-end marks each one against evidence.
 - A prediction is not a task and not a gate. If it names a risk the plan can remove, change the plan and keep the prediction.
+
+## Plan presentation
+
+> Moved unchanged from `SKILL.md` Step 6 (#887). Read it before presenting the plan.
+
+Present the plan in this format:
+
+```
+## Wave Plan (Session: [type], [N] waves, isolation: [worktree|none])
+
+### Wave 1: Discovery ([N agents], parallel, read-only)
+- Agent 1: [task] → [files] → [acceptance criteria] → `subagent_type: Explore`
+...
+- File scope overlap: none (read-only wave)
+
+### Wave 2: Impl-Core ([N agents], parallel, isolation: [worktree|none])
+- Agent 1: [task] → [files] → [acceptance criteria] → `subagent_type: [resolved agent]`
+  Erwartung: [optional, one sentence — the result you expect; session-end reports result vs. this, #1950]
+...
+- File scope overlap: [none | list conflicting files and which agents]
+
+### Wave 3: Impl-Polish ([N agents], parallel, isolation: [worktree|none])
+...
+- File scope overlap: [none | list]
+
+### Wave 4: Quality ([N agents], parallel, isolation: [worktree|none])
+...
+
+### Wave 5: Finalization ([N agents])
+...
+
+### Agent Registry
+- [list which agents were discovered and how they map to tasks]
+- Example: "database-architect (project) → DB tasks, session-orchestrator:code-implementer (plugin) → API tasks"
+
+### Inter-Wave Checkpoints
+- After Discovery: Validate discoveries, adjust Impl-Core scope if needed
+- After Impl-Core: Incremental quality checks per quality-gates. **If `pencil` configured: design review.**
+- After Impl-Polish: Incremental quality checks + integration verification. **If `pencil` configured: final design-code alignment check.**
+- After Quality: Full Gate per quality-gates — if failing, create fix tasks for Finalization
+- After Finalization: Final review before session-end
+
+### Project Intelligence Applied
+- [list of learnings that influenced this plan, with confidence scores]
+- Or: "No project intelligence available yet"
+
+### Risk Mitigation
+- [identified risks and how each wave handles them]
+
+### Predictions (feature and deep only — rules: wave-template.md § Predictions, #2291)
+- P1: [what will go wrong or turn out different, one sentence, checkable at close]
+
+### Execution Config
+- Waves: [N] | Agents-per-wave cap: [M] | Isolation: [worktree|none|auto]
+- Enforcement: [strict|warn|off] | Max turns: [N per session type]
+- Persistence: [true|false] | Pencil: [path|none]
+- Bite-sized plan: [path if exists, e.g. `docs/plans/YYYY-MM-DD-<feature>.md` | none]
+- Outcome: [<statement> — observable: <observable> — source: <source> | none]
+- Parallel dispatch: agents execute in small batches of 3–4 per message (up to the wave cap)
+- Total agents planned: [sum across all waves]
+
+Ready to execute? Use /go to begin.
+```
+
+## Express-path plan
+
+> Moved unchanged from `SKILL.md` § Express Path Short-Circuit (#214, #887). Read it only when that section detected an active express path; the rest of this file does not apply there.
+
+```
+## Wave Plan (Session: housekeeping, 1 wave, isolation: none) [Express Path]
+
+### Wave 1: Coordinator-Direct (<N> tasks)
+- All agreed tasks executed sequentially by the coordinator — no subagents dispatched.
+- Tasks: [list agreed issues/tasks]
+- Isolation: none (coord-direct)
+- Max-turns: N/A (coordinator executes directly)
+
+### Execution Config
+- Waves: 1 | Agents-per-wave: 0 (coordinator-direct) | Isolation: none
+- Express path: active (housekeeping + scope ≤ 3 + no parallel agents needed)
+- Outcome: [<statement> — observable: <observable> — source: <source> | none]
+- Total agents planned: 0
+
+Express path — no inter-wave checks. Use /go to begin.
+```
+
+> The express path's 1-wave plan is the same shape housekeeping resolves to — one wave with `coordinatorDirect: true` and no dispatched agents (`scripts/session-shape.mjs --session-type housekeeping`). The express path stays as written above; it does not need to call the shape resolver to know that.

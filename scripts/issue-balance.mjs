@@ -10,6 +10,7 @@
  *        [--done <n>] [--followups <n>] [--finding-session]
  *   node scripts/issue-balance.mjs --rest <items.json> [--rounds-run <n>]
  *        [--skip <reason>] [--raw-session-id <id>] [--repo-root <dir>]
+ *   node scripts/issue-balance.mjs --budget [--session-type <type>] [--repo-root <dir>]
  *
  *   --record          JSON file holding the in-memory session record
  *                     (the one Phase 3.7 appends to sessions.jsonl)
@@ -28,6 +29,10 @@
  *                     id, this session's context against
  *                     `context-threshold.prepare-k` (no limit when
  *                     `context-threshold.enabled: false`).
+ *   --budget          session-start: print the effective issue budget (#2174),
+ *                     always as one line of text
+ *   --session-type    with --budget: the type of the session that is starting.
+ *                     STATE.md may still name the previous session's type then.
  *
  * Exit codes: 0 printed (any measurement state), 1 bad arguments or an
  * unreadable --rest file.
@@ -43,13 +48,14 @@ import {
   computeIssueBalance,
   fetchRepoToday,
   formatIssueBalance,
+  formatIssueBudget,
   readCloseResults,
   planRestWave,
 } from './lib/issue-balance.mjs';
 import { _parseContextThreshold } from './lib/config/context-threshold.mjs';
 import { resolveInstructionFile } from './lib/common.mjs';
 import { measureContext } from './lib/context-threshold.mjs';
-import { loadIssueBudgetConfig } from './lib/issue-budget.mjs';
+import { loadIssueBudgetConfig, resolveMaxPerSession } from './lib/issue-budget.mjs';
 import { locateOwnTranscript } from './lib/transcript-locate.mjs';
 
 /** `undefined` → null; anything but a non-negative integer → NaN. */
@@ -95,6 +101,22 @@ function restPlan({ repoRoot, values }) {
   return 0;
 }
 
+/** Print the effective issue budget (#2174). @returns {number} exit code */
+function budgetLine({ repoRoot, sessionType }) {
+  const config = loadIssueBudgetConfig(repoRoot);
+  if (sessionType) config['max-per-session'] = resolveMaxPerSession(config, sessionType);
+  // The loader answers an unreadable file with its defaults and says nothing.
+  let unreadable = false;
+  try {
+    const file = resolveInstructionFile(repoRoot);
+    if (file) readFileSync(file.path, 'utf8');
+  } catch {
+    unreadable = true;
+  }
+  process.stdout.write(`${formatIssueBudget({ config, unreadable })}\n`);
+  return 0;
+}
+
 /** @param {string[]} argv @returns {number} */
 export function main(argv = process.argv.slice(2)) {
   let values;
@@ -115,6 +137,8 @@ export function main(argv = process.argv.slice(2)) {
         rest: { type: 'string' },
         'rounds-run': { type: 'string' },
         skip: { type: 'string' },
+        budget: { type: 'boolean', default: false },
+        'session-type': { type: 'string' },
         'repo-root': { type: 'string' },
         help: { type: 'boolean', default: false },
       },
@@ -124,10 +148,11 @@ export function main(argv = process.argv.slice(2)) {
     return 1;
   }
   if (values.help) {
-    process.stdout.write('Usage: issue-balance --record <file> [--close-results <file>] [--session-id <id>] [--raw-session-id <id>] [--vcs gitlab|github] [--no-repo] [--json] [--done n] [--followups n] [--finding-session] | --rest <file> [--rounds-run n] [--skip reason]\n');
+    process.stdout.write('Usage: issue-balance --record <file> [--close-results <file>] [--session-id <id>] [--raw-session-id <id>] [--vcs gitlab|github] [--no-repo] [--json] [--done n] [--followups n] [--finding-session] | --rest <file> [--rounds-run n] [--skip reason] | --budget [--session-type type]\n');
     return 0;
   }
   const repoRoot = values['repo-root'] ?? process.cwd();
+  if (values.budget) return budgetLine({ repoRoot, sessionType: values['session-type'] });
   if (values.rest) return restPlan({ repoRoot, values });
   const done = count(values.done);
   const followups = count(values.followups);

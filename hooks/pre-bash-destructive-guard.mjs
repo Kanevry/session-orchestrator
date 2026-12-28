@@ -82,7 +82,7 @@ import { pathToFileURL } from 'node:url';
 import { shouldRunHook, effectiveSeverity, resolveHookProfile } from './_lib/profile-gate.mjs';
 import { isMainModule } from '../scripts/lib/is-main-module.mjs';
 import { promisify } from 'node:util';
-import { execFile, execFileSync as nativeExecFileSync } from '../scripts/lib/native-command.mjs';
+import { execFile, execFileSync as nativeExecFileSync, spawn } from '../scripts/lib/native-command.mjs';
 import { hookProgram } from '../scripts/lib/program-lookup.mjs';
 
 // #1826 — stdout ceiling for every git read in this hook. Node's default 1 MiB
@@ -378,8 +378,51 @@ async function blockCommand(pattern, ruleId, rationale, command, sessionId, meta
     // Best-effort — telemetry must never block or alter the guard decision.
   }
 
+  // A label of a target the guard could not measure says so; a softened rule that
+  // blocks because its own reads ran out does not, and is not counted. A measured hit
+  // after a git read the deadline cut short is no time block.
+  if (hookRead.deadlineHit && pattern.includes('not measurable')) recordDeadlineBlock();
+
   // Structured deny for the Claude Code PreToolUse hook protocol. Never returns.
   emitDeny(reason);
+}
+
+/** Shared with hooks/dispatch.mjs, which may run this hook: one event per blocked call. */
+const TIMEOUT_RECORDED = Symbol.for('session-orchestrator.timeout-recorded');
+
+/** The session of this call, for recordDeadlineBlock(); set by main(). */
+let callSessionId = null;
+
+/**
+ * Record in the events ledger that this call is blocked because the hook
+ * deadline passed (#2586); a `blocked` event of the rule stays beside it.
+ *
+ * Call it right before the deny. It only registers an exit listener, so the
+ * answer is on stdout before anything else happens, also under
+ * hooks/dispatch.mjs. A detached process then does the writing: a hanging write
+ * in this process would keep it from ending. The payload never holds the
+ * command or a path. The event stays on this host, hence no webhook secret for
+ * the child.
+ */
+function recordDeadlineBlock() {
+  if (process[TIMEOUT_RECORDED]) return;
+  process[TIMEOUT_RECORDED] = true;
+  const payload = {
+    ...(callSessionId ? { session_id: callSessionId } : {}),
+    cause: 'guard-deadline',
+    checks: [HOOK_NAME],
+    elapsed_ms: Math.round(process.uptime() * 1000),
+  };
+  process.once('exit', () => {
+    try {
+      spawn(process.execPath, [
+        path.join(PLUGIN_ROOT, 'scripts', 'emit-event.mjs'),
+        '--type', 'orchestrator.hook.timeout_blocked', '--payload', JSON.stringify(payload),
+      ], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, CLANK_EVENT_SECRET: '' } }).unref();
+    } catch {
+      // Best effort: the answer is already out.
+    }
+  });
 }
 
 /**
@@ -1849,7 +1892,10 @@ function execFileSync(file, args, options) {
 }
 
 /** Thrown when the hook's read budget is spent; main() turns it into a verdict. */
-class HookReadBudgetError extends Error {}
+class HookReadBudgetError extends Error {
+  /** Whether the hook deadline had passed, as opposed to the read budget alone (#2586). */
+  deadline = hookTimeLeft() <= 0;
+}
 
 /**
  * The blocker's brace reading stopped at its word budget (#1956 fix cycle 1,
@@ -1908,7 +1954,8 @@ function chargeHookRead(n) {
  */
 function pipedData(segment) {
   const data = blocker.pipedShellData(segment);
-  if (data.unreadable) throw new HookReadBudgetError('piped shell data not readable within the guard\'s read budget');
+  // Denied for its size, however much time is left: no time block (#2586).
+  if (data.unreadable) throw Object.assign(new HookReadBudgetError('piped shell data not readable within the guard\'s read budget'), { deadline: false });
   chargeHookRead(1 + data.reduce((n, d) => n + d.length, 0) / 16);
   return data;
 }
@@ -3718,6 +3765,7 @@ async function main() {
 
   const projectDir = resolveProjectDir();
   const sessionId = resolveSessionId(input);
+  callSessionId = sessionId;
 
   // #995 — aggregated allow-with-notice channel. Warn-severity matches and
   // fail-visible markers accumulate here (stderr copies are kept for parity) and
@@ -4321,6 +4369,8 @@ export async function runHook() {
   return main().catch((e) => {
     // A spent read budget denies the line (fail-closed, review round 3).
     if (e instanceof HookReadBudgetError) {
+      // A line past the brace budget is denied however much time is left.
+      if (e.deadline && !(e instanceof BraceBudgetError)) recordDeadlineBlock();
       return emitDeny(
         // #1956 fix cycle 1: a cause other than the generic one is named.
         `pre-bash-destructive-guard could not read this command within its read budget${/read budget/.test(e.message) ? '' : ` (${e.message})`} and blocked it for safety (fail-closed).`,

@@ -134,7 +134,7 @@ Agent({ subagent_type: "Explore", description: "Analyze archetype failure modes"
 
 Agent({ subagent_type: "Explore", description: "Check ecosystem dependency compatibility",
   prompt: "For each ecosystem repo mentioned by the user as a dependency,
-  read its package.json/go.mod/pyproject.toml and CLAUDE.md (or AGENTS.md on Codex CLI).
+  read its package.json/go.mod/pyproject.toml and AGENTS.md (or an existing CLAUDE.md).
   Report: version constraints, API contracts, integration patterns." })
 
 Agent({ subagent_type: "Explore", description: "Research success benchmarks",
@@ -253,9 +253,9 @@ glab api --silent --hostname "$GITLAB_HOST" -X POST \
   -f merge_access_level=30
 ```
 
-### Step 5: Populate CLAUDE.md (or AGENTS.md on Codex CLI)
+### Step 5: Populate AGENTS.md
 
-Choose the project-instruction file appropriate to the platform that will operate the repo: `CLAUDE.md` for Claude Code / Cursor IDE, `AGENTS.md` for Codex CLI. Pick exactly one — never both. Add `## Session Config` section with fields derived from the planning session. Include at minimum:
+The project-instruction file is `AGENTS.md` on every platform. Never create a `CLAUDE.md` beside it. Add `## Session Config` section with fields derived from the planning session. Include at minimum:
 
 - `plan-baseline-path` (private path only — omit it on the public path, as `/bootstrap` does)
 - `plan-default-visibility`
@@ -275,7 +275,7 @@ git commit -m "docs: add project PRD from /plan new session"
 
 Create `.orchestrator/steering/` with three stub documents populated from planning answers.
 Steering docs give every future session stable product/tech/structure context without re-reading
-CLAUDE.md from scratch (consumed by session-start Phase 2.6).
+AGENTS.md from scratch (consumed by session-start Phase 2.6).
 
 ```bash
 mkdir -p .orchestrator/steering

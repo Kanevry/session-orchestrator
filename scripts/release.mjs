@@ -1081,7 +1081,11 @@ export function evaluateCuratedMirrorParity(ls, head, commitBody) {
  *    allowed when `plainPushGuard` agrees (no export policy in HEAD or on
  *    origin's main), so a checkout whose Session Config predates
  *    `mirror: curated` fails `github-mirror-mode` instead of later pushing the
- *    private history.
+ *    private history. A missing key fails that row too (#2596): the publish tail
+ *    would push, and nobody has said that this repo mirrors to GitHub. On the
+ *    direct and staged routes the tail runs after the irreversible npm publish,
+ *    so it finishes. On route B the tag push itself starts the publish:
+ *    `--resume-tail` has no preflight and refuses a missing key before that push.
  *  - `none`: GitHub is not a release target at all — `skip` is true and the
  *    github rows are reported as skipped (release.mjs used to push anyway).
  *
@@ -1131,11 +1135,12 @@ export function evaluateGithubMirrorPreflight(repoRoot, head) {
   const parity = evaluateRemoteHeadParity('github', ls, head);
   if (!setting.ok) return { skip: false, mode: { ok: false, detail: setting.reason }, parity, pushUrl, ciSha: head };
   const verdict = plainPushGuard({ git: createGitRunner(repoRoot), explicitGithub: setting.mirror === 'github' });
+  let mode = { ok: true, detail: 'plain (mirror: github)' };
+  if (!verdict.ok) mode = { ok: false, detail: `plain push refused — ${verdict.reason}` };
+  else if (setting.mirror === null) mode = { ok: false, detail: "no 'mirror' entry in Session Config — add 'mirror: github' to release to GitHub, or 'mirror: none' to leave GitHub out" };
   return {
     skip: false,
-    mode: verdict.ok
-      ? { ok: true, detail: `plain (mirror: ${setting.mirror ?? 'unset'})` }
-      : { ok: false, detail: `plain push refused — ${verdict.reason}` },
+    mode,
     parity,
     pushUrl,
     ciSha: head,
@@ -1648,7 +1653,7 @@ export function evaluatePublishRouteRow({ workflow, mirror, mirrorDetail, eviden
     if (mirror !== null && mirror !== 'github' && mirror !== 'curated') {
       return { ok: false, route, detail: `trusted-publishing — GitHub mirror mode unknown (${mirrorDetail ?? 'not read'}); ${ev}` };
     }
-    return { ok: true, route, detail: `trusted-publishing (route B) — ${workflow.detail}; mirror: ${mirror ?? 'github (key absent)'}; ${ev}` };
+    return { ok: true, route, detail: `trusted-publishing (route B) — ${workflow.detail}; mirror: ${mirror ?? 'not set (see github-mirror-mode)'}; ${ev}` };
   }
   const row = evaluateTokenRouteRow(input);
   if (!workflow) return row;
@@ -4728,6 +4733,9 @@ export async function resumeReleaseTail(repoRoot, target, deps = {}) {
     // Source-Commit names the release commit and its tree is that commit's
     // export. Any other value stays refused.
     const unrecorded = handedCommit === null || handedCommit === undefined;
+    if (unrecorded && setting.mirror === null) {
+      return refuse('mirror', "no 'mirror' entry in Session Config — the GitHub tag push would start the publish; add 'mirror: github' or 'mirror: curated', then rerun --resume-tail; nothing tagged or pushed", commit);
+    }
     if (unrecorded && setting.mirror !== 'curated') {
       // Same guard as before the push below, but ahead of the record: a checkout
       // whose config predates `mirror: curated` must not pin the wrong commit.

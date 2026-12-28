@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-24T21:43:32.848Z",
-  "head": "d451a8a5ce3f9334f0a6c25d86e1e50b49355894",
+  "generated_at": "2026-12-26T18:26:24.879Z",
+  "head": "ea42786cd20a1a076185bbae3bd08cfb03e67381",
   "entries": [
     {
       "file": "hooks/_lib/atomic-json.mjs",
@@ -1395,33 +1395,14 @@
     {
       "file": "scripts/lib/fleet-protocol.mjs",
       "reachable_from": [
-        "config-protection.mjs",
-        "cwd-change-restore.mjs",
         "dispatch.mjs",
-        "enforce-commands.mjs",
         "enforce-scope.mjs",
-        "loop-guard.mjs",
         "on-session-end.mjs",
         "on-session-start.mjs",
         "on-stop.mjs",
-        "post-bash-issue-budget-refund.mjs",
-        "post-bash-write-verify.mjs",
-        "post-edit-import-probe.mjs",
-        "post-edit-validate.mjs",
-        "post-subagent-discovery-validator.mjs",
         "post-tool-batch-wave-signal.mjs",
-        "post-tool-failure-corrective-context.mjs",
-        "post-tooluse-frontend-slop.mjs",
         "pre-agent-cap.mjs",
-        "pre-auq-clarity.mjs",
-        "pre-bash-issue-budget.mjs",
-        "pre-bash-memory-propose-audit.mjs",
-        "pre-bash-sessions-ledger-guard.mjs",
-        "pre-bash-staging-fence.mjs",
-        "pre-task-scope-disjoint.mjs",
-        "skill-invocation-telemetry.mjs",
-        "stop-gate.mjs",
-        "subagent-telemetry.mjs"
+        "skill-invocation-telemetry.mjs"
       ]
     },
     {
@@ -1682,33 +1663,13 @@
     {
       "file": "scripts/lib/locks/staging-fence-lock.mjs",
       "reachable_from": [
-        "config-protection.mjs",
-        "cwd-change-restore.mjs",
         "dispatch.mjs",
-        "enforce-commands.mjs",
         "enforce-scope.mjs",
-        "loop-guard.mjs",
         "on-session-end.mjs",
         "on-session-start.mjs",
         "on-stop.mjs",
-        "post-bash-issue-budget-refund.mjs",
-        "post-bash-write-verify.mjs",
-        "post-edit-import-probe.mjs",
-        "post-edit-validate.mjs",
-        "post-subagent-discovery-validator.mjs",
         "post-tool-batch-wave-signal.mjs",
-        "post-tool-failure-corrective-context.mjs",
-        "post-tooluse-frontend-slop.mjs",
-        "pre-agent-cap.mjs",
-        "pre-auq-clarity.mjs",
-        "pre-bash-issue-budget.mjs",
-        "pre-bash-memory-propose-audit.mjs",
-        "pre-bash-sessions-ledger-guard.mjs",
-        "pre-bash-staging-fence.mjs",
-        "pre-task-scope-disjoint.mjs",
-        "skill-invocation-telemetry.mjs",
-        "stop-gate.mjs",
-        "subagent-telemetry.mjs"
+        "skill-invocation-telemetry.mjs"
       ]
     },
     {
@@ -2216,6 +2177,78 @@
     {
       "file": "scripts/lib/session-lock.mjs",
       "reachable_from": [
+        "dispatch.mjs",
+        "enforce-scope.mjs",
+        "on-session-end.mjs",
+        "on-session-start.mjs",
+        "on-stop.mjs",
+        "post-tool-batch-wave-signal.mjs",
+        "skill-invocation-telemetry.mjs"
+      ]
+    },
+    {
+      "file": "scripts/lib/session-lock/acquire-release.mjs",
+      "reachable_from": [
+        "dispatch.mjs",
+        "enforce-scope.mjs",
+        "on-session-end.mjs",
+        "on-session-start.mjs",
+        "on-stop.mjs",
+        "post-tool-batch-wave-signal.mjs",
+        "skill-invocation-telemetry.mjs"
+      ]
+    },
+    {
+      "file": "scripts/lib/session-lock/heartbeat.mjs",
+      "reachable_from": [
+        "dispatch.mjs",
+        "enforce-scope.mjs",
+        "on-session-end.mjs",
+        "on-session-start.mjs",
+        "on-stop.mjs",
+        "post-tool-batch-wave-signal.mjs",
+        "skill-invocation-telemetry.mjs"
+      ]
+    },
+    {
+      "file": "scripts/lib/session-lock/owner-proof.mjs",
+      "reachable_from": [
+        "dispatch.mjs",
+        "enforce-scope.mjs",
+        "on-session-end.mjs",
+        "on-session-start.mjs",
+        "on-stop.mjs",
+        "post-tool-batch-wave-signal.mjs",
+        "skill-invocation-telemetry.mjs"
+      ]
+    },
+    {
+      "file": "scripts/lib/session-lock/primary-write.mjs",
+      "reachable_from": [
+        "dispatch.mjs",
+        "enforce-scope.mjs",
+        "on-session-end.mjs",
+        "on-session-start.mjs",
+        "on-stop.mjs",
+        "post-tool-batch-wave-signal.mjs",
+        "skill-invocation-telemetry.mjs"
+      ]
+    },
+    {
+      "file": "scripts/lib/session-lock/release-marker.mjs",
+      "reachable_from": [
+        "dispatch.mjs",
+        "enforce-scope.mjs",
+        "on-session-end.mjs",
+        "on-session-start.mjs",
+        "on-stop.mjs",
+        "post-tool-batch-wave-signal.mjs",
+        "skill-invocation-telemetry.mjs"
+      ]
+    },
+    {
+      "file": "scripts/lib/session-lock/staleness.mjs",
+      "reachable_from": [
         "config-protection.mjs",
         "cwd-change-restore.mjs",
         "dispatch.mjs",
@@ -2243,6 +2276,18 @@
         "skill-invocation-telemetry.mjs",
         "stop-gate.mjs",
         "subagent-telemetry.mjs"
+      ]
+    },
+    {
+      "file": "scripts/lib/session-lock/tombstones.mjs",
+      "reachable_from": [
+        "dispatch.mjs",
+        "enforce-scope.mjs",
+        "on-session-end.mjs",
+        "on-session-start.mjs",
+        "on-stop.mjs",
+        "post-tool-batch-wave-signal.mjs",
+        "skill-invocation-telemetry.mjs"
       ]
     },
     {

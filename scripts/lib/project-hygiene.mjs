@@ -39,14 +39,22 @@
  * returns `null` for a silent no-op, or `{ severity, message, findings }`.
  * Never throws, never writes, never blocks. Every finding carries `fixable`
  * so a caller can split mechanical work from work needing human judgement.
+ *
+ * One export is not a probe: `pruneOrchestratorTmp` (#2196), the housekeeping
+ * step behind `--prune-tmp`. No probe calls it, and it removes only on `apply`.
  */
 
-import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  accessSync, constants, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync, statSync,
+} from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { parseArgs } from 'node:util';
 import * as yaml from 'js-yaml';
 import { tokenizeCommand, splitChainSegments, resolveSegmentVerb } from './command-blocker.mjs';
 import { parsePorcelainEntries } from './git-porcelain.mjs';
+import { writeStdoutLineSync } from './io.mjs';
+import { isMainModule } from './is-main-module.mjs';
 import { hookProgram } from './program-lookup.mjs';
 import { execFileSync } from './native-command.mjs';
 
@@ -1046,3 +1054,265 @@ export function checkProjectHygiene({ repoRoot, now = Date.now(), thresholds = {
     mechanical,
   };
 }
+
+// ── The 14-day step for .orchestrator/tmp (#2196) ───────────────────────────
+
+/** Days before an entry directly under `.orchestrator/tmp` counts as old. */
+export const TMP_PRUNE_AGE_DAYS = 14;
+
+/**
+ * Names directly under `.orchestrator/tmp` that are read back long after they
+ * were written, so age says nothing about them. Census 2026-12-24: `git grep`
+ * for `orchestrator/tmp` and the `'.orchestrator', 'tmp'` join form. A new
+ * long-lived writer adds its name here.
+ */
+export const TMP_RETAINED = Object.freeze({
+  'event-once': 'once-only event markers (scripts/lib/events.mjs)',
+  'gate5b-refused-grant': 'once-per-wave markers (hooks/enforce-scope.mjs)',
+  'learning-loop': 'reports waiting for the next housekeeping session (scripts/lib/session-end/tail-runner.mjs)',
+  'probe-repeat.json': 'weekly banner gate (scripts/lib/session-start-probes.mjs)',
+  'reaped-locks': 'only copy of reaped session locks (scripts/lib/lock-reaper.mjs)',
+  'reaper-last-scan': 'orphan-reaper throttle marker (scripts/lib/orphan-reaper/scan-throttle.mjs)',
+  'scope-root-relocated': 'once-per-wave markers (hooks/enforce-scope.mjs)',
+  'snapshot-probe': 'release receipts (scripts/lib/snapshot-probe.mjs, read by scripts/release.mjs)',
+  'worktree-meta': 'base-ref metadata of live worktrees (scripts/lib/worktree/)',
+});
+
+/** A directory holding one of these is a checkout or an occupied tree, not scratch. */
+const TMP_CHECKOUT_MARKERS = new Set(['.git', 'session.lock']);
+
+/**
+ * Why a name directly under `.orchestrator/tmp` is never a candidate, or null.
+ * `*.lock` is matched at this level only (`gc-stale-worktrees.mjs` reads
+ * `<suffix>.lock`): a nested `yarn.lock` must not exempt its whole tree.
+ *
+ * @param {string} name
+ * @returns {string|null}
+ */
+function tmpRetainReason(name) {
+  const lower = name.toLowerCase(); // macOS and Windows open `.GIT` as `.git`
+  if (Object.hasOwn(TMP_RETAINED, lower)) return TMP_RETAINED[lower];
+  if (lower.endsWith('.lock')) return 'lock file';
+  return TMP_CHECKOUT_MARKERS.has(lower) ? 'checkout' : null;
+}
+
+/**
+ * Locate `.orchestrator/tmp` below an already resolved repo root. Neither part
+ * may be a symlink: a link would move the whole step somewhere else.
+ *
+ * @param {string} realRoot
+ * @returns {{dir: string, dev: number, ino: number} | {missing: true} | {refused: string}}
+ */
+function locateTmpDir(realRoot) {
+  let dir = realRoot;
+  let st;
+  for (const part of ['.orchestrator', 'tmp']) {
+    dir = join(dir, part);
+    try {
+      st = lstatSync(dir);
+    } catch (err) {
+      return err?.code === 'ENOENT' ? { missing: true } : { refused: `${part} cannot be read` };
+    }
+    if (st.isSymbolicLink()) return { refused: `${part} is a symlink` };
+    if (!st.isDirectory()) return { refused: `${part} is not a directory` };
+  }
+  return { dir, dev: st.dev, ino: st.ino };
+}
+
+/**
+ * Newest mtime and total size of one entry, or the reason it must stay.
+ *
+ * Not the walk of `checkStaleArtifacts`: that one skips what it cannot read and
+ * stops at a depth limit, which is right for a count and wrong for a removal.
+ * Here anything unclear keeps the whole entry. Directory mtimes count too, so
+ * an unpacked archive with old file dates is as young as its unpacking.
+ *
+ * @param {string} top
+ * @param {number} dev device of `.orchestrator/tmp`; a mount below it stays
+ * @returns {{newestMs: number, bytes: number} | {keep: string}}
+ */
+function inspectTmpEntry(top, dev) {
+  let newestMs = -Infinity;
+  let bytes = 0;
+  const pending = [top];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    try {
+      const st = lstatSync(current);
+      if (st.isSymbolicLink()) return { keep: current === top ? 'symlink' : 'contains a symlink' };
+      if (st.dev !== dev) return { keep: 'other filesystem' };
+      if (st.isDirectory()) {
+        // W_OK: without it the removal would fail halfway through the tree.
+        accessSync(current, constants.R_OK | constants.W_OK | constants.X_OK);
+        for (const name of readdirSync(current)) {
+          if (TMP_CHECKOUT_MARKERS.has(name.toLowerCase())) return { keep: `contains ${name}` };
+          pending.push(join(current, name));
+        }
+      } else if (st.isFile()) {
+        accessSync(current, constants.R_OK);
+        bytes += st.size;
+      } else {
+        return { keep: 'special file' };
+      }
+      newestMs = Math.max(newestMs, st.mtimeMs);
+    } catch {
+      return { keep: 'unreadable' };
+    }
+  }
+  return { newestMs, bytes };
+}
+
+/**
+ * Find entries directly under `<repoRoot>/.orchestrator/tmp` older than
+ * {@link TMP_PRUNE_AGE_DAYS} and, only with `apply: true`, remove them.
+ *
+ * Preview is the default. The repo root is resolved once; the tmp folder and
+ * the age of each entry are checked again directly before its removal.
+ *
+ * CEILING (BV-004): a file written between that second check and the removal is
+ * lost, and age is mtime, so a file moved in with an old date counts as old. A
+ * bind mount of the same filesystem has the same device and is not recognised.
+ * Revisit if a run ever removes something a live session was still writing.
+ *
+ * @param {{ repoRoot: string, apply?: boolean, now?: () => number }} opts
+ *   `now` returns epoch ms: read once for the scan, once more per removal.
+ * @returns {{ ok: boolean, applied: boolean, dir: string|null, reason: string|null,
+ *   scanned: number, old: {name: string, bytes: number, newestMs: number}[], oldBytes: number,
+ *   kept: {name: string, reason: string}[], removed: string[], removedBytes: number,
+ *   failed: {name: string, code: string}[] }}
+ *   `old` is sorted oldest first. `kept` names entries held back for a reason
+ *   other than being young. `ok: false` = refused (`reason`) or a failed removal.
+ */
+export function pruneOrchestratorTmp({ repoRoot, apply = false, now = Date.now } = {}) {
+  const result = {
+    ok: true, applied: apply === true, dir: null, reason: null, scanned: 0, old: [], oldBytes: 0,
+    kept: [], removed: [], removedBytes: 0, failed: [],
+  };
+  const refuse = (reason) => Object.assign(result, { ok: false, reason });
+  const isOld = (newestMs, nowMs) => nowMs - newestMs > TMP_PRUNE_AGE_DAYS * 24 * 60 * 60 * 1000;
+
+  if (typeof repoRoot !== 'string' || !isAbsolute(repoRoot)) return refuse('repo root must be an absolute path');
+  let realRoot;
+  try {
+    realRoot = realpathSync(repoRoot);
+  } catch {
+    return refuse('repo root cannot be resolved');
+  }
+  const tmp = locateTmpDir(realRoot);
+  if (tmp.refused) return refuse(tmp.refused);
+  if (tmp.missing) return result;
+  result.dir = tmp.dir;
+
+  let names;
+  try {
+    names = readdirSync(tmp.dir);
+  } catch {
+    return refuse('tmp cannot be read');
+  }
+  if (names.some((name) => TMP_CHECKOUT_MARKERS.has(name.toLowerCase()))) return refuse('tmp is a checkout');
+  result.scanned = names.length;
+  const scanMs = now();
+  for (const name of names) {
+    const retained = tmpRetainReason(name);
+    const entry = retained ? { keep: retained } : inspectTmpEntry(join(tmp.dir, name), tmp.dev);
+    if (entry.keep) result.kept.push({ name, reason: entry.keep });
+    else if (isOld(entry.newestMs, scanMs)) result.old.push({ name, bytes: entry.bytes, newestMs: entry.newestMs });
+  }
+  result.old.sort((a, b) => a.newestMs - b.newestMs);
+  result.oldBytes = result.old.reduce((sum, e) => sum + e.bytes, 0);
+  if (!result.applied) return result;
+
+  for (const { name } of result.old) {
+    const nowMs = now();
+    const again = locateTmpDir(realRoot);
+    if (again.dir !== tmp.dir || again.dev !== tmp.dev || again.ino !== tmp.ino) {
+      return refuse('tmp changed during the run');
+    }
+    const target = join(tmp.dir, name);
+    const entry = inspectTmpEntry(target, tmp.dev);
+    if (entry.keep || !isOld(entry.newestMs, nowMs)) {
+      result.kept.push({ name, reason: entry.keep ?? 'changed since the scan' });
+      continue;
+    }
+    try {
+      rmSync(target, { recursive: true });
+      result.removed.push(name);
+      result.removedBytes += entry.bytes;
+    } catch (err) {
+      result.ok = false;
+      result.failed.push({ name, code: err?.code ?? 'UNKNOWN' });
+    }
+  }
+  return result;
+}
+
+const PRUNE_USAGE = `Usage: node scripts/lib/project-hygiene.mjs --prune-tmp [--apply] [--json]
+
+Lists entries directly under .orchestrator/tmp of the current directory that are
+older than ${TMP_PRUNE_AGE_DAYS} days. Run it from the repository root. Nothing is removed without --apply.
+
+  --prune-tmp  the step to run (required)
+  --apply      remove the old entries; needs the owner's approval of the listing
+  --json       full result as JSON on stdout
+  --help       this text
+
+Exit: 0 ok, 1 usage error, 2 refused or a removal failed`;
+
+/** Entries the text output names; `--json` carries all of them. */
+const PRUNE_LIST_LIMIT = 20;
+
+/** @param {ReturnType<typeof pruneOrchestratorTmp>} r */
+function formatPrune(r) {
+  // JSON.stringify: a file name may carry control characters.
+  const list = (items, line) => [
+    ...items.slice(0, PRUNE_LIST_LIMIT).map((item) => `  ${line(item)}`),
+    ...(items.length > PRUNE_LIST_LIMIT ? [`  …and ${items.length - PRUNE_LIST_LIMIT} more (--json lists all)`] : []),
+  ];
+  // Name the folder: from the wrong directory "0 of 0" would look like a clean one.
+  const where = r.dir ?? (r.reason ? '.orchestrator/tmp' : 'no .orchestrator/tmp in this directory');
+  const lines = [
+    `${where}: ${r.old.length} of ${r.scanned} entries older than ${TMP_PRUNE_AGE_DAYS}d (${formatBytes(r.oldBytes)})`,
+    ...list(r.old, (e) => `${new Date(e.newestMs).toISOString()}  ${formatBytes(e.bytes)}  ${JSON.stringify(e.name)}`),
+  ];
+  if (r.kept.length > 0) {
+    lines.push(`kept regardless of age: ${r.kept.length}`, ...list(r.kept, (k) => `${JSON.stringify(k.name)}: ${k.reason}`));
+  }
+  lines.push(r.applied
+    ? `removed ${r.removed.length} entries (${formatBytes(r.removedBytes)}), ${r.failed.length} failed`
+    : 'preview only, nothing removed');
+  return lines.join('\n');
+}
+
+function main() {
+  let values;
+  try {
+    ({ values } = parseArgs({
+      options: {
+        'prune-tmp': { type: 'boolean' }, apply: { type: 'boolean' },
+        json: { type: 'boolean' }, help: { type: 'boolean' },
+      },
+    }));
+  } catch (err) {
+    console.error(`Error: ${err.message}\n\n${PRUNE_USAGE}`);
+    process.exitCode = 1;
+    return;
+  }
+  if (values.help) {
+    writeStdoutLineSync(PRUNE_USAGE);
+    return;
+  }
+  if (!values['prune-tmp']) {
+    console.error(PRUNE_USAGE);
+    process.exitCode = 1;
+    return;
+  }
+  const result = pruneOrchestratorTmp({ repoRoot: process.cwd(), apply: values.apply === true });
+  writeStdoutLineSync(values.json ? JSON.stringify(result, null, 2) : formatPrune(result));
+  if (result.reason) console.error(`Refused: ${result.reason}`);
+  for (const f of result.failed) console.error(`Not removed: ${JSON.stringify(f.name)} (${f.code})`);
+  if (!result.ok) process.exitCode = 2;
+}
+
+const isMain = isMainModule(import.meta.url);
+
+if (isMain) main();

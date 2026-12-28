@@ -59,7 +59,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { StringDecoder } from 'node:string_decoder';
 import { getProjectDir, resolveEventsLedgerRoot, SO_SHARED_DIR } from './platform.mjs';
-import { readLock } from './session-lock.mjs';
+import { readLock } from './session-lock/staleness.mjs';
 import { resolveStateMdWriteTarget } from './state-md/frontmatter-mutators.mjs';
 import {
   classifyManifestSession,

@@ -348,7 +348,7 @@ Use the full [plugin command names](https://code.claude.com/docs/en/skills)
 in the Claude Code prompt. Send each command separately.
 
 1. In a new project, run `/session-orchestrator:bootstrap --fast --no-interview`.
-   Check the test, typecheck and lint commands in `CLAUDE.md`.
+   Check the test, typecheck and lint commands in `AGENTS.md`.
 2. Run `/session-orchestrator:session feature` and describe the task.
 3. Review the proposed plan. Run `/session-orchestrator:go` only when you agree.
 4. When the work is done, run `/session-orchestrator:close` to verify and commit it.

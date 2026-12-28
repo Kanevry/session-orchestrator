@@ -82,7 +82,7 @@ Present to the user:
 - Tests: [passing/total] · Δ this session: +[added] / −[removed] / ~[consolidated] · tests:src LOC ratio [x.xx] (advisory ceiling 1.60)
 - TypeScript: 0 errors
 - Commits: [N] pushed to [branch]
-- Mirror: [synced/skipped]
+- Mirror: [synced <sha> | failed: <reason> | skipped: <the line § 4.4 printed>; without a `mirror` entry name the line to add]
 - Docs Health: Vault staleness — [render one of the three cases below based on Phase 2.3 result]
   - Findings present (warn mode): `[N stale projects, M stale narratives] (mode=warn). See .orchestrator/metrics/vault-staleness.jsonl.`
   - Skipped (disabled or mode=off): `skipped (disabled | mode=off).`

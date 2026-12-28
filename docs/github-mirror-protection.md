@@ -19,12 +19,11 @@ github  https://github.com/Kanevry/session-orchestrator.git                  # p
 ```
 
 - `origin` (GitLab) is the review path: every change lands via a Merge Request.
-- `github` (the mirror) is pushed **directly** by `git push github HEAD` in the
-  `github-mirror-push` block of `skills/session-end/SKILL.md` (`:238`, measured
-  2026-09-09) — no MR, no review, no gate. Any session's `/close` does this
-  the moment a `github` remote exists, unless the Session Config sets
-  `mirror: none` (#1034: an absent key still pushes, so this repo — which sets
-  no `mirror:` key — mirrors on every `/close`).
+- `github` (the mirror) is pushed **directly** by the `github-mirror-push` block
+  of `skills/session-end/SKILL.md` (§ 4.4) — no MR and no review on the GitHub
+  side. Since #2596 `/close` does this only when the Session Config says so:
+  without a `mirror` key nothing is pushed, and `mirror: github` pushes only a
+  `HEAD` on branch `main` that equals origin's main.
   **Since #1631 this repo sets `mirror: curated`:** the block no longer pushes
   `HEAD` but one verified snapshot commit (`git push github <sha>:refs/heads/main`)
   built by `scripts/github-export.mjs` without the paths in
@@ -116,7 +115,7 @@ lands.
 
 Flipping `enforce_admins: true` **before** fixing the push path is a
 self-lockout: the mirror push in `skills/session-end/SKILL.md` runs
-`git push github HEAD` directly against `main` under an admin-scoped
+`git push github <sha>:refs/heads/main` directly against `main` under an admin-scoped
 identity. With `enforce_admins: true` and `required_status_checks` set, that
 push would need `main`'s HEAD to already carry a green status check for the
 exact SHA being pushed — which a bare `git push` from a local mirror step can
@@ -129,7 +128,7 @@ sequence — (1) push path, (2) token, (3) `enforce_admins`:
 ### Step 1 (repo change, reviewable via MR) — stop pushing straight to protected `main`
 
 Change **both** direct writers so neither targets `main`: the
-`github-mirror-push` block in `skills/session-end/SKILL.md` (`:238`) and the
+`github-mirror-push` block in `skills/session-end/SKILL.md` (§ 4.4) and the
 remote loop in `scripts/release.mjs` (`tagAndPush`). Two options, either is
 acceptable:
 
@@ -245,6 +244,22 @@ Run it any time you change branch protection, rotate the mirror token, or
 touch the `github-mirror-push` block in `skills/session-end/SKILL.md` — it is
 the fastest way to confirm a change had the intended effect without hand
 re-deriving the `gh api` output.
+
+## Repos without a mirror
+
+A repo without a GitHub mirror is a valid, deliberate choice, not a defect.
+Do not add a `github` remote only to satisfy a check:
+
+- Without a `github` remote, `/close` skips the mirror push with exit 0 and does
+  not read the `mirror` key at all.
+- The harness-audit check `github-mirror-sync` gives full points.
+- `node scripts/github-protection-audit.mjs` returns `no-github-remote` with exit
+  code `2` when it finds no GitHub remote. There is nothing to protect then.
+
+If a `github` remote exists but the Session Config has no `mirror` key (or
+`mirror: null`), `/close` pushes nothing and names the missing entry (#2596).
+Set `mirror: github` to mirror, or `mirror: none` to never mirror and drop the
+reminder. No setting stops a `git push github` typed by hand.
 
 ## Curated public mirror (`mirror: curated`, #1631, #1594)
 
@@ -415,15 +430,19 @@ inside the repo):
 
 The `mirror` key lives in the working tree's CLAUDE.md, so a branch or checkout
 cut before the repo adopted `mirror: curated` has no key and used to fall back
-to `git push github HEAD` — the full private history. Every plain push (key
-absent or `mirror: github`) now first runs `github-export.mjs --plain-guard`
-(session-end § 4.4) or `plainPushGuard` (release preflight row
-`github-mirror-mode` and the publish tail): when `HEAD` or origin's main
+to `git push github HEAD` — the full private history. Since #2596 `/close`
+pushes nothing without the key (exit 0, one line that names the missing entry),
+and the release preflight row `github-mirror-mode` is red.
+
+Every plain push (`mirror: github`, and the publish tail of a release) also
+runs `github-export.mjs --plain-guard` (session-end § 4.4) or `plainPushGuard`
+(release preflight and publish tail): when `HEAD` or origin's main
 (`git ls-remote`, fetched when the object is not local) carries
 `.orchestrator/policy/public-export.json`, the plain push is refused with a
-WARN and exit 1, and nothing is pushed. An unreadable origin refuses too, and
-so does a repo with a `github` but no `origin` remote unless `mirror: github`
-is set explicitly — there is no upstream policy to check against.
+WARN and exit 1, and nothing is pushed. An unreadable origin refuses too. In
+the publish tail a repo with a `github` but no `origin` remote is refused
+unless `mirror: github` is set explicitly — there is no upstream policy to
+check against.
 
 Why the policy file and not `origin/main:CLAUDE.md`: the policy file is the one
 artefact that exists exactly when the repo publishes curated, its presence is a

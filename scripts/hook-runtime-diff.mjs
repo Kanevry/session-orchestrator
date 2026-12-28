@@ -12,7 +12,9 @@
  *
  * Claude Code starts most of these hooks through `hooks/dispatch.mjs <route>`,
  * all in one process. So every case of such a route also runs through the
- * dispatcher (`--hook dispatch`: only those runs).
+ * dispatcher (`--hook dispatch`: only those runs). What a check said or wrote on
+ * its own must be found again in the dispatcher's answer: a check the dispatcher
+ * skips on both sides is equal in every channel (#2590).
  *
  *   npm run test:hook-runtime -- --a node --b bun
  *   node scripts/hook-runtime-diff.mjs --a node --b node --b-root <other tree>
@@ -23,7 +25,8 @@
  * Exit 0: measured, no deviation. 1: at least one deviation. 2: not a valid
  * measurement (usage, no second side named, coverage gap, corpus case that no
  * longer behaves as declared, a channel no case ever filled, a Bun below the
- * supported version, a hook that timed out or crashed on either side).
+ * supported version, a hook that timed out or crashed on either side, an answer
+ * of a check that the dispatcher lost).
  *
  * What makes a result worth anything here:
  *   - Each run gets its own empty project, HOME, TMPDIR and config directories.
@@ -73,6 +76,7 @@ const NORMALIZERS = [
   'plugin root of the side -> <PLUGIN>',
   'ISO timestamps -> <TIME>',
   'JSON keys timestamp, ts, pid, *_ms dropped in events and state',
+  'single check against dispatcher only: work slot -> <SLOT>, 16-digit hashes -> <HASH>',
 ];
 
 export class InvalidRun extends Error {}
@@ -142,7 +146,7 @@ function planDispatch(cases, root) {
       reached.set(name, reached.get(name) + 1);
       const declared = checks.map(({ file }) => path.basename(file, '.mjs'))
         .filter((hook) => entry.hooks === '*' || entry.hooks.includes(hook)).map((hook) => expectOf(entry, hook));
-      runs.push({ entry, hook: `dispatch ${name}`, expect: declared.find((e) => e !== 'allow') ?? (entry.hooks === '*' ? 'allow' : null) });
+      runs.push({ entry, hook: `dispatch ${name}`, expect: declared.find((e) => e !== 'allow') ?? (declared.length === checks.length ? 'allow' : null) });
     }
   }
   return { runs, reached };
@@ -156,6 +160,9 @@ function planRuns(cases, routes, onlyHook) {
     const hit = routes.filter((r) => r.event === entry.event && matches(r.matcher, entry.tool)
       && (entry.hooks === '*' || entry.hooks.includes(r.hook)));
     if (hit.length === 0) throw new InvalidRun(`corpus: case ${entry.id} reaches no hook of hooks.json`);
+    // The checks of a dispatcher route come from its own table: one that is gone there would only leave fewer runs.
+    const gone = entry.hooks === '*' ? undefined : entry.hooks.find((hook) => !hit.some((r) => r.hook === hook));
+    if (gone) throw new InvalidRun(`corpus: case ${entry.id} names ${gone}, which hooks.json does not start for it`);
     for (const route of hit) reached.set(route, reached.get(route) + 1);
     for (const hook of new Set(hit.map((r) => r.hook))) {
       if (onlyHook && hook !== onlyHook) continue;
@@ -382,6 +389,33 @@ export function readTraces(project) {
   return { events: events.join('\n'), state: state.join('\n') };
 }
 
+/** So much of each text survives when the dispatcher shortens several long ones (`joinTexts` in hooks/dispatch.mjs). */
+const KEPT_TEXT = 1000;
+
+/** What one run said, field by field as the dispatcher merges them, and the trace lines it added. */
+function answerOf(stdout, stderr, added) {
+  let out = null;
+  try { out = JSON.parse(stdout); } catch { /* no envelope */ }
+  const specific = out?.hookSpecificOutput;
+  return {
+    deny: specific?.permissionDecision === 'deny' ? specific.permissionDecisionReason ?? '' : '',
+    block: out?.decision === 'block' ? out.reason ?? '' : '',
+    context: specific?.additionalContext ?? '',
+    message: out?.systemMessage ?? '',
+    stderr,
+    traces: added,
+  };
+}
+
+/** The fields of a check's own answer, and those of them the dispatcher's answer does not hold. */
+function findAgain(own, dispatched) {
+  const given = Object.keys(own).filter((field) => own[field].length > 0);
+  const lost = given.filter((field) => (field === 'traces'
+    ? !own.traces.every((line) => dispatched.traces.includes(line))
+    : !dispatched[field].includes(own[field].slice(0, KEPT_TEXT))));
+  return { given, lost };
+}
+
 async function runSide(ctx, side, slot, { entry, hook }) {
   const tree = entry.plugin === 'broken-lexer' ? { ...side, root: brokenTree(ctx.work, side) } : side;
   if (!ctx.sharedProject || side.name === 'a') resetSlot(slot);
@@ -401,6 +435,8 @@ async function runSide(ctx, side, slot, { entry, hook }) {
     rmSync(env.SO_NODE_BIN, { force: true });
     symlinkSync(side.bin, env.SO_NODE_BIN);
   }
+  const linesOf = ({ events, state }) => `${events}\n${state}`.split('\n').filter(Boolean);
+  const atStart = new Set(linesOf(readTraces(project)));
   for (const step of filled.before ?? []) {
     await launch(tree, hook, stdinOf({ ...filled, ...step }, project), env, project);
   }
@@ -409,8 +445,13 @@ async function runSide(ctx, side, slot, { entry, hook }) {
   const norm = (text) => [...roots].reduce((t, root) => t.replaceAll(root, '<PLUGIN>'), text).replace(ISO_TIME, '<TIME>');
   const decision = decisionOf(raw);
   const traces = readTraces(project);
+  // Two runs of one case can have different slots; the comparison of the sides never does.
+  // A ledger hash covers text that names the slot, so it differs with it (command_hash, event-once marks).
+  // Ceiling: two events of one case that differ in the hash only count as one here. Revisit when a case needs both.
+  const anySlot = (text) => norm(text).replaceAll(slot, '<SLOT>').replace(/\b[0-9a-f]{16}\b/g, '<HASH>');
   return {
     decision,
+    answer: answerOf(anySlot(raw.stdout), anySlot(raw.stderr), linesOf(traces).filter((line) => !atStart.has(line)).map(anySlot)),
     // The dispatcher answers for a check that failed and exits 0; only a broken tree may have one.
     died: Boolean(raw.signal) || ![0, 2].includes(raw.status) || (!entry.plugin && CHECK_FAILED.test(raw.stderr)),
     stdout: norm(raw.stdout),
@@ -680,7 +721,10 @@ async function main(argv) {
     const stale = [];
     let deviations = 0;
     const died = { a: 0, b: 0 };
+    /** Case -> hook or dispatcher route -> its answer. Side a suffices: a loss on one side only is a deviation. */
+    const answers = new Map(cases.map((entry) => [entry, new Map()]));
     await compareAll({ work, jobs, sharedProject: opt['shared-project'] }, sides, runs, ({ run, a, b, channels }) => {
+      answers.get(run.entry).set(run.hook, a.answer);
       for (const c of CHANNELS) if (a[c] !== '') filled[c] += 1;
       if (a.died) died.a += 1;
       if (b.died) died.b += 1;
@@ -696,12 +740,42 @@ async function main(argv) {
       for (const c of channels) say(`    ${c} a:\n${indent(clip(a[c]))}\n    ${c} b:\n${indent(clip(b[c]))}`);
     });
 
+    let lostAnswers = 0;
+    let compared = 0;
+    for (const [name, { checks }] of dispatched ? Object.entries(ROUTES) : []) {
+      for (const check of checks.map(({ file }) => path.basename(file, '.mjs'))) {
+        let shown = 0;
+        for (const [{ id, plugin }, byHook] of answers) {
+          const single = byHook.get(check);
+          const whole = byHook.get(`dispatch ${name}`);
+          if (!single || !whole) continue;
+          compared += 1;
+          // In a broken tree the guards share one stderr banner per session: the first one writes it.
+          const { given, lost } = findAgain(plugin ? { ...single, stderr: '' } : single, whole);
+          if (given.length > 0) shown += 1;
+          if (lost.length === 0) continue;
+          lostAnswers += 1;
+          say(`LOST dispatch ${name} | case ${id} | ${check}: ${lost.join(', ')}`);
+          if (heldOut) continue; // field names only, never command text or hook output
+          for (const field of lost) {
+            const missing = field === 'traces' ? single.traces.filter((line) => !whole.traces.includes(line)).join('\n') : single[field];
+            say(`    ${field}, check alone:\n${indent(clip(missing))}\n    ${field}, dispatcher:\n${indent(clip([whole[field]].flat().join('\n')))}`);
+          }
+        }
+        // Without such a case nothing above can notice that the dispatcher skips this check.
+        if (full && shown === 0) {
+          gaps.push(`dispatcher route ${name}: no case with an answer of ${check}`);
+          say(`COVERAGE GAP ${gaps.at(-1)}`);
+        }
+      }
+    }
     for (const line of stale) say(`STALE CASE ${line}`);
     say(`channels with content on side a: ${CHANNELS.map((c) => `${c} ${filled[c]}`).join(', ')}`);
     say(`deviations per channel: ${CHANNELS.map((c) => `${c} ${red[c]}`).join(', ')}`);
     const unmeasured = full ? CHANNELS.filter((c) => filled[c] === 0) : [];
     for (const c of unmeasured) say(`NOT MEASURED channel ${c}: no case produced content`);
     say(`hooks that timed out or ended with a status other than 0 or 2: a ${died.a}, b ${died.b}`);
+    if (dispatched) say(`answers of single checks missing from the dispatcher's: ${compared ? lostAnswers : 'not compared, no single check ran'}`);
     say(`result: ${runs.length} comparisons, ${deviations} deviations`);
     if (mutant) {
       const others = CHANNELS.filter((c) => c !== mutant.channel && red[c] > 0);
@@ -710,7 +784,7 @@ async function main(argv) {
       if (!caught) return 2;
     }
     // Two hooks that die the same way are equal in every channel, but nothing was decided.
-    if (stale.length || gaps.length || unmeasured.length || died.a + died.b > 0) return 2;
+    if (stale.length || gaps.length || unmeasured.length || lostAnswers > 0 || died.a + died.b > 0) return 2;
     return deviations ? 1 : 0;
   } finally {
     rmSync(work, { recursive: true, force: true });

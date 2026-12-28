@@ -317,7 +317,7 @@ export const GATE_COMMAND_KEYS = Object.freeze(['test-command', 'lint-command', 
  * Parse the key-value pairs from extracted Session Config lines.
  * Supports Format 1: `- **key:** value`
  * Supports Format 2: plain `key: value`
- * Last occurrence wins. Gate commands must start in column zero (#2515).
+ * Last occurrence wins. Gate commands (#2515) and `mirror` (#2596) must start in column zero.
  * @param {string[]} lines
  * @returns {Map<string, string>}
  */
@@ -330,8 +330,9 @@ export function _parseKV(lines) {
     const match = _matchKVLine(line);
     if (!match) continue;
     // Child pairs belong to their block. They cannot define a global gate
-    // command, even when no column-zero definition precedes them (#2515).
-    if (/^\s/.test(line) && GATE_COMMAND_KEYS.includes(match.key)) continue;
+    // command, even when no column-zero definition precedes them (#2515), nor
+    // approve a push to GitHub (#2596).
+    if (/^\s/.test(line) && (match.key === 'mirror' || GATE_COMMAND_KEYS.includes(match.key))) continue;
     allPairs.push([match.key, match.value]);
   }
 

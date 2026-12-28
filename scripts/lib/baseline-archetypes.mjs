@@ -431,7 +431,13 @@ function gateConfig(selected) {
 export function appendBootstrapInstructions(repoRoot, { rules, config = '' }) {
   const root = projectRoot({ repoRoot });
   const { to, exists } = destinationState(root, 'AGENTS.md');
-  if (!exists && lstatSync(path.join(root, 'CLAUDE.md'), { throwIfNoEntry: false })) fail('unsafe-destination');
+  const legacy = exists ? undefined : lstatSync(path.join(root, 'CLAUDE.md'), { throwIfNoEntry: false });
+  if (legacy) {
+    // Never rename or add a second file here; the bootstrap recipes print `next`.
+    fail('unsafe-destination', undefined, legacy.isFile()
+      ? 'Only CLAUDE.md exists, and bootstrap writes AGENTS.md. Run `git mv CLAUDE.md AGENTS.md` (plain `mv` if Git does not track the file), then run bootstrap again.'
+      : undefined);
+  }
   const prefix = rules ? readFileSync(path.join(DEFAULT_PLUGIN_ROOT, 'templates/_shared/harte-regeln.md'), 'utf8') : '';
   appendNoFollow(to, (exists && prefix ? '\n' : '') + prefix + config);
 }

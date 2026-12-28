@@ -47,7 +47,7 @@ import { resolveEventsLedgerRoot } from './platform.mjs';
 import { UUID_RE } from './session-identity/uuid.mjs';
 import { readCanonicalSessions } from './sessions-canonical.mjs';
 import { readTailWindow } from './tail-window.mjs';
-import { withStateMdLock } from './session-lock.mjs';
+import { withStateMdLock } from './locks/state-md-lock.mjs';
 import { resolveStateMdPath } from './state-md/frontmatter-mutators.mjs';
 import { parseStateMd } from './state-md/yaml-parser.mjs';
 

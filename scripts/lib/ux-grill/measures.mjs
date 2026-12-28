@@ -223,7 +223,8 @@ export function classifyTargetSize({ width, height } = {}) {
  *  - the custom-select pattern (PRD § 3 AC): a `select`/`input` that is ≤ 1 × 1
  *    px, sits off-screen, or is covered by another element at its centre point
  *    inside the viewport (hit testing cannot see below the fold, see
- *    `isOffscreenOrCovered`).
+ *    `isOffscreenOrCovered`). If an ancestor clips the centre away, the middle
+ *    of the visible part is tested instead.
  *  - a label whose associated control is visible, meets the 24 CSS px floor,
  *    and is neither off-screen nor covered at its centre point (#2382); a
  *    control below the fold counts as visible
@@ -326,9 +327,13 @@ export const TARGET_SIZE_EVAL = `(() => {
     return clip !== 'auto' || clipPath !== 'none' || overflow === 'hidden';
   };
 
-  const isOffscreenOrCovered = (el, rect) => {
+  // A clipped centre moves to the middle of the part that ancestors leave
+  // visible. If at most 1 px is left, the centre stays and the hit test fails.
+  const isOffscreenOrCovered = (el, rect, visible) => {
     if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= innerWidth) return true;
-    const y = rect.top + rect.height / 2;
+    const shown = Math.min(visible.right - visible.left, visible.bottom - visible.top) > 1;
+    const probe = (centre, from, to) => shown && (centre < from || centre >= to) ? (from + to) / 2 : centre;
+    const y = probe(rect.top + rect.height / 2, visible.top, visible.bottom);
     // At and below the bottom edge, the control is scroll content.
     // BV-004: elementFromPoint only answers inside the viewport, so the
     // covered check applies there alone. A native select hidden under a
@@ -337,20 +342,44 @@ export const TARGET_SIZE_EVAL = `(() => {
     // and bootstrap-select (opacity 0) are excluded earlier. Revisit when a
     // run reports floor on such a select below the fold.
     if (y >= innerHeight) return false;
-    const x = rect.left + rect.width / 2;
+    const x = probe(rect.left + rect.width / 2, visible.left, visible.right);
     if (x < 0 || x >= innerWidth || y < 0) return true;
     const hit = document.elementFromPoint(x, y);
     if (!hit) return true;
     return !(hit === el || el.contains(hit));
   };
 
+  const px = (value) => value?.endsWith('px') ? parseFloat(value) : NaN;
+
+  // clientWidth is a layout size, a target's rect is what the page paints.
+  // BV-004: differences below 1 px count as rounding. A rotated or skewed chain
+  // yields null and keeps the layout size, because its bounding box says
+  // nothing about the clip. Revisit if a run reports a wrong size inside such a box.
+  const paintedScale = (node, box) => {
+    const ratio = (painted, layout) => Math.abs(painted - layout) >= 1 ? painted / layout : 1;
+    const scale = { x: ratio(box.width, node.offsetWidth), y: ratio(box.height, node.offsetHeight) };
+    if (scale.x === 1 && scale.y === 1) return scale;
+    for (let el = node; el; el = el.parentElement) {
+      const { transform = 'none', rotate = 'none' } = getComputedStyle(el);
+      if (rotate !== 'none' || (transform !== 'none' && !/^matrix\\([^,]+, 0, 0, /.test(transform))) return null;
+    }
+    return scale;
+  };
+
   // BV-004: cap by padding-box size only. Partial carousel slides keep
   // their size; collapsed and screen-reader boxes (<= 1 px) impose no cap.
+  // A 16 px collapsed sidebar does: it looks like any other small box that
+  // cuts a target.
   const clipExtent = (overflow, size) =>
     (overflow === 'hidden' || overflow === 'clip') && size > 1 ? size : Infinity;
-  const clipLimits = (el, clipCounts) => {
+  // A collapsed accordion can keep its padding. With no content size left and
+  // the target wholly outside, that strip is not the target's size.
+  const collapsedAway = (size, padStart, padEnd, outside) => outside && size - px(padStart) - px(padEnd) <= 1;
+  // width/height cap the target's size; visible is what the clips leave of rect.
+  const clipLimits = (el, rect, clipCounts) => {
     let width = Infinity;
     let height = Infinity;
+    const visible = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
     let position = getComputedStyle(el).position;
     for (let node = el.parentElement; node; node = node.parentElement) {
       if (node.tagName === 'BODY' || node.tagName === 'HTML') break;
@@ -360,8 +389,27 @@ export const TARGET_SIZE_EVAL = `(() => {
       const transformed = cs.transform && cs.transform !== 'none';
       if (!transformed && (position === 'fixed' ||
           (position === 'absolute' && cs.position === 'static'))) continue;
-      const x = clipExtent(cs.overflowX, node.clientWidth);
-      const y = clipExtent(cs.overflowY, node.clientHeight);
+      let x = clipExtent(cs.overflowX, node.clientWidth);
+      let y = clipExtent(cs.overflowY, node.clientHeight);
+      const box = Math.min(x, y) < Infinity ? node.getBoundingClientRect() : null;
+      const scale = box && paintedScale(node, box);
+      if (scale) {
+        // 24 / 47 * 47 is just below 24: rounding keeps such a clip off the floor.
+        x = Math.round(x * scale.x * 1000) / 1000;
+        y = Math.round(y * scale.y * 1000) / 1000;
+        const left = box.left + node.clientLeft * scale.x;
+        const top = box.top + node.clientTop * scale.y;
+        if (x < Infinity) {
+          visible.left = Math.max(visible.left, left);
+          visible.right = Math.min(visible.right, left + x);
+          if (collapsedAway(node.clientWidth, cs.paddingLeft, cs.paddingRight, rect.left >= left + x || rect.right <= left)) x = Infinity;
+        }
+        if (y < Infinity) {
+          visible.top = Math.max(visible.top, top);
+          visible.bottom = Math.min(visible.bottom, top + y);
+          if (collapsedAway(node.clientHeight, cs.paddingTop, cs.paddingBottom, rect.top >= top + y || rect.bottom <= top)) y = Infinity;
+        }
+      }
       width = Math.min(width, x);
       height = Math.min(height, y);
       if (clipCounts && Math.min(x, y) < TARGET) {
@@ -371,7 +419,7 @@ export const TARGET_SIZE_EVAL = `(() => {
       }
       position = cs.position;
     }
-    return { width, height };
+    return { width, height, visible };
   };
 
   const cappedBox = (rect, limits) => {
@@ -494,7 +542,7 @@ export const TARGET_SIZE_EVAL = `(() => {
       const gapY = Math.max(0, rect.top - box.bottom, box.top - rect.bottom);
       if (!box.width || !box.height || Math.hypot(gapX, gapY) > MAX_LABEL_GAP ||
           hiddenByAncestor(label) || getComputedStyle(label).pointerEvents === 'none') continue;
-      boxes.push(cappedBox(box, clipLimits(label, clipCounts)));
+      boxes.push(cappedBox(box, clipLimits(label, box, clipCounts)));
       owners.push(label);
     }
     if (boxes.length === 1) return ownBox;
@@ -514,7 +562,6 @@ export const TARGET_SIZE_EVAL = `(() => {
   // Resolve a positioned pseudo's border box relative to the host padding box.
   // Unknown offsets/sizes (including transforms) cannot justify an exemption;
   // revisit if a verified hit area needs a different containing block.
-  const px = (value) => value?.endsWith('px') ? parseFloat(value) : NaN;
   const pseudoAxis = (start, end, before, after, extent) => {
     if (!Number.isFinite(extent)) extent = end - start - before - after;
     const origin = Number.isFinite(before) ? start + before : end - after - extent;
@@ -597,12 +644,13 @@ export const TARGET_SIZE_EVAL = `(() => {
     if (tag === 'label' && el.control) {
       const control = el.control;
       const controlRect = control.getBoundingClientRect();
-      const controlBox = cappedBox(controlRect, clipLimits(control));
+      const controlLimits = clipLimits(control, controlRect);
+      const controlBox = cappedBox(controlRect, controlLimits);
       if (classify(controlBox.width, controlBox.height) !== 'floor' &&
-          !isHiddenTarget(control, controlRect) && !isOffscreenOrCovered(control, controlRect)) continue;
+          !isHiddenTarget(control, controlRect) && !isOffscreenOrCovered(control, controlRect, controlLimits.visible)) continue;
     }
     if ((tag === 'select' || tag === 'input') &&
-        (rect.width <= 1 || rect.height <= 1 || isOffscreenOrCovered(el, rect))) continue;
+        (rect.width <= 1 || rect.height <= 1 || isOffscreenOrCovered(el, rect, clipLimits(el, rect).visible))) continue;
 
     scanned++;
     // Classify on the RAW float and round only for reporting: rounding first
@@ -610,7 +658,7 @@ export const TARGET_SIZE_EVAL = `(() => {
     // violation as 'target' (or as compliant at 43.6).
     const choice = tag === 'input' ? el.type : tag === 'button' ? el.getAttribute('role') : '';
     const clipCounts = ['checkbox', 'radio', 'switch'].includes(choice) && el.labels?.length ? new Map() : null;
-    const limits = clipLimits(el, clipCounts);
+    const limits = clipLimits(el, rect, clipCounts);
     const ownBox = cappedBox(rect, limits);
     const size = clipCounts ? labeledSize(el, rect, ownBox, clipCounts) : ownBox;
     let verdict = classify(size.width, size.height);

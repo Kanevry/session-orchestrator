@@ -102,7 +102,7 @@ Der Server läuft als Container hinter einem TLS-Proxy. Der Container bindet nur
 
 2. Den Kontextordner auf den Service-Host kopieren. Im Ordner `server/mcp/` eine `.env` anlegen: `BIND_ADDR=<private Adresse>`, `PORT=<Port>`, `SO_MCP_TAG=<Version>`, `SO_MCP_TRUSTED_PROXY=<Adresse des TLS-Proxys, wie der Container sie sieht>`, `SO_MCP_SUBNET=<freies privates /24>`, `SO_MCP_OPENAI_CHALLENGE=<Token aus dem Portal>`. Dazu die Angaben des Betreibers für die Datenschutz- und die Nutzungsseite: `SO_MCP_OPERATOR_NAME`, `SO_MCP_OPERATOR_ADDRESS`, `SO_MCP_OPERATOR_EMAIL`, `SO_MCP_OPERATOR_IMPRINT_URL`, `SO_MCP_HOSTING_PROCESSOR` (Name und Sitz des Hosters) und `SO_MCP_HOSTING_REGION` (wo verarbeitet wird, etwa „the European Union“; ohne Angabe nennt die Seite keine Region). Fehlen Name, Anschrift, E-Mail oder Hoster, antworten `/privacy` und `/terms` mit 404.
 3. `docker compose build`, dann `docker compose up -d`. Erwartet: `docker inspect --format '{{.State.Health.Status}}' so-mcp` meldet `healthy`.
-4. Am Proxy einen Vhost für den Host des Servers anlegen, der auf die private Adresse zeigt, ohne Access-Log und mit überschriebenem `X-Forwarded-For`, wie beim Telemetrie-Vhost ([deploy-runbook](../telemetry/deploy-runbook.md) § 4).
+4. Am Proxy einen Vhost für den Host des Servers anlegen, der auf die private Adresse zeigt, ohne Access-Log und mit überschriebenem `X-Forwarded-For`. In Caddy: `log { output discard }` (über drei Zeilen geschrieben) im Vhost und `header_up X-Forwarded-For {remote_host}` im `reverse_proxy`-Block.
 5. DNS: einen A-Eintrag für den Host auf den Proxy.
 6. Zurück in der lokalen Bash aus Schritt 1 prüft der Betreiber den öffentlichen Proxy. Nur dieser Abruf benötigt Netz und curl mit `--json`. Bei einem Fehler stoppen.
 

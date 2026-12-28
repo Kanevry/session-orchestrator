@@ -26,7 +26,8 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import { format } from 'node:util';
 
@@ -414,12 +415,48 @@ export function mergeAnswers({ event, guard }, answers) {
   return { envelope: Object.keys(envelope).length > 0 ? envelope : null, denied: joinTexts([...denials, ...blocks]), notes };
 }
 
-function toolNameOf({ raw }) {
+/** The tool and the session a payload names, null for each it does not. */
+function callOf({ raw }) {
+  const text = (value) => (typeof value === 'string' ? value : null);
   try {
-    const name = JSON.parse(raw.toString('utf8'))?.tool_name;
-    return typeof name === 'string' ? name : null;
+    const input = JSON.parse(raw.toString('utf8'));
+    return { tool: text(input?.tool_name), sessionId: text(input?.session_id) };
   } catch {
-    return null; // every check then judges the broken payload itself
+    return { tool: null, sessionId: null }; // every check then judges the broken payload itself
+  }
+}
+
+/**
+ * Set on `process` by whoever records a time block first — this file or
+ * `recordDeadlineBlock` of the destructive guard, which runs in this process
+ * too — so that one blocked call gives one event.
+ */
+const TIMEOUT_RECORDED = Symbol.for('session-orchestrator.timeout-recorded');
+
+/**
+ * Record in the events ledger that a call was blocked because checks passed
+ * their time limit (#2586). Call it only after the answer is written.
+ *
+ * A detached process does the writing: a hanging write in this process would
+ * keep it from ending. Everything here is synchronous, so an abandoned check
+ * gets no turn. The payload names checks, never the command or a path. The
+ * event stays on this host, hence no webhook secret for the child.
+ *
+ * @param {string[]} checks
+ * @param {string|null} sessionId
+ */
+function recordTimeout(checks, sessionId) {
+  if (process[TIMEOUT_RECORDED]) return;
+  process[TIMEOUT_RECORDED] = true;
+  try {
+    const { spawn } = createRequire(import.meta.url)('../scripts/lib/native-command.mjs');
+    const payload = { ...(sessionId ? { session_id: sessionId } : {}), cause: 'check-timeout', checks, elapsed_ms: Math.round(process.uptime() * 1000) };
+    spawn(process.execPath, [
+      path.resolve(import.meta.dirname, '../scripts/emit-event.mjs'),
+      '--type', 'orchestrator.hook.timeout_blocked', '--payload', JSON.stringify(payload),
+    ], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, CLANK_EVENT_SECRET: '' } }).unref();
+  } catch {
+    // Best effort: the answer is already out.
   }
 }
 
@@ -430,20 +467,25 @@ async function dispatch(name) {
   }
   const chosen = ROUTES[name];
   const payload = await readPayload();
-  const tool = toolNameOf(payload);
+  const { tool, sessionId } = callOf(payload);
   installWorlds(payload);
   const answers = [];
+  const timedOut = [];
   for (const entry of chosen.checks) {
     if (entry.tools && tool !== null && !entry.tools.includes(tool)) continue;
-    answers.push({ file: entry.file, ...await runCheck(entry) });
+    const answer = await runCheck(entry);
+    if (answer.timedOut) timedOut.push(entry.name);
+    answers.push({ file: entry.file, ...answer });
   }
   const { envelope, denied, notes } = mergeAnswers(chosen, answers);
   if (notes.length > 0) writeAll(2, notes.join(''));
+  let code = 0;
   if (envelope && !writeAll(1, `${JSON.stringify(envelope)}\n`) && denied) {
     writeAll(2, `${denied}\n`);
-    real.exit(2); // no stdout left: the exit code is the only way to block
+    code = 2; // no stdout left: the exit code is the only way to block
   }
-  real.exit(0);
+  if (chosen.guard && timedOut.length > 0) recordTimeout(timedOut, sessionId);
+  real.exit(code);
 }
 
 if (isMainModule(import.meta.url)) await dispatch(process.argv[2]);

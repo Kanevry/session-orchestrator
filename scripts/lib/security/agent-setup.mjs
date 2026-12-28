@@ -421,8 +421,13 @@ function pluginsSurface(abs, file, acc) {
   return { id, check, state: 'pass', detail: `${plugins} plugin(s) installed`, file, present: true, plugins };
 }
 
-/** Skill directories; a symlink is followed exactly one level and its real path reported. */
-function skillsSurface(id, check, absDir, file, display, acc) {
+/**
+ * Skill directories; a symlink is followed exactly one level. The target path is
+ * not reported (it can name other repos), only whether its real path lies inside
+ * the real path of `rootDir`; an unresolvable path counts as outside.
+ */
+function skillsSurface(id, check, absDir, file, rootDir, rootLabel, acc) {
+  const realRootDir = realPathOrNull(rootDir);
   let names;
   try {
     names = readdirSync(absDir).filter((n) => !n.startsWith('.')).sort();
@@ -462,7 +467,10 @@ function skillsSurface(id, check, absDir, file, display, acc) {
       if (tst.isSymbolicLink()) unresolved.push({ name, reason: 'symlink to a symlink; followed one level only' });
       else if (tst.isDirectory()) {
         skills += 1;
-        links.push({ name, realPath: display(target) });
+        // abs, not target: path.resolve applies `..` to the text, not to where a linked parent leads.
+        const real = realPathOrNull(abs);
+        const inside = realRootDir !== null && real !== null && (real === realRootDir || strictlyInside(realRootDir, real));
+        links.push({ name, location: `${inside ? 'inside' : 'outside'} ${rootLabel}` });
       }
     }
   }
@@ -685,7 +693,7 @@ export async function run({ repoRoot, ref, env }) {
     checks.push(settingsSurface('repo-settings', 'repo .claude/settings.json', r('.claude/settings.json'), '.claude/settings.json', repo, parentProblem));
     checks.push(settingsSurface('repo-settings-local', 'repo .claude/settings.local.json', r('.claude/settings.local.json'), '.claude/settings.local.json', repo, parentProblem));
     checks.push(mcpJsonSurface(r('.mcp.json'), '.mcp.json', repo));
-    checks.push(skillsSurface('repo-skills', 'repo .claude/skills', r('.claude/skills'), '.claude/skills', (p) => path.relative(realRoot, p) || '.', repo));
+    checks.push(skillsSurface('repo-skills', 'repo .claude/skills', r('.claude/skills'), '.claude/skills', realRoot, 'the repo', repo));
   } else {
     checks.push(notMeasurable('repo', 'repo surfaces', 'repo not read', 'repo root is not a readable directory'));
   }
@@ -705,12 +713,11 @@ export async function run({ repoRoot, ref, env }) {
   if (hostReadable) {
     const parentProblem = directoryProblem(realPathOrNull(home), '.claude');
     const h = (rel) => path.join(home, rel);
-    const display = (p) => (p === home || p.startsWith(`${home}${path.sep}`) ? `~${p.slice(home.length)}` : p);
     checks.push(settingsSurface('host-settings', hostIds[0][1], h('.claude/settings.json'), '~/.claude/settings.json', host, parentProblem));
     checks.push(settingsSurface('host-settings-local', hostIds[1][1], h('.claude/settings.local.json'), '~/.claude/settings.local.json', host, parentProblem));
     checks.push(claudeJsonSurface(h('.claude.json'), '~/.claude.json', repoRoot, host));
     checks.push(pluginsSurface(h('.claude/plugins/installed_plugins.json'), '~/.claude/plugins/installed_plugins.json', host));
-    checks.push(skillsSurface('host-skills', hostIds[4][1], h('.claude/skills'), '~/.claude/skills', display, host));
+    checks.push(skillsSurface('host-skills', hostIds[4][1], h('.claude/skills'), '~/.claude/skills', h('.claude'), '~/.claude', host));
     checks.push(...hostInstructionChecks(realPathOrNull(home), host));
   } else {
     const reason = home === '' ? 'neither HOME nor USERPROFILE is set' : 'the home directory is not readable';

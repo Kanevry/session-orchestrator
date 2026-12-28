@@ -146,12 +146,12 @@ export function runCategory6(root) {
   // Mirror-branch resolution tries two strategies, in order:
   //   1. `github/HEAD` symbolic ref — only populated by an explicit
   //      `git remote set-head github -a` (or an equivalent fetch). A normal
-  //      `git push github HEAD` does NOT set this ref, so a freshly
+  //      push to `github` does NOT set this ref, so a freshly
   //      bootstrapped repo that has only ever pushed never resolves here.
   //   2. Local current branch fallback — resolve the local branch name via
   //      `git rev-parse --abbrev-ref HEAD`, then verify the mirror actually
   //      has a matching tracking ref (`github/<local-branch>`). This covers
-  //      the common post-bootstrap case: first `git push github HEAD` done,
+  //      the common post-bootstrap case: first push to `github` done,
   //      `set-head` never run.
   // Only skip-as-pass when neither strategy resolves an existing tracking ref
   // (or there is no github remote at all).
@@ -253,7 +253,7 @@ export function runCategory6(root) {
         const curatedEvidence = curated ? { mirrorMode: 'curated', aheadBase } : {};
         const pushHint = curated
           ? 'Run /close on main — session-end § 4.4 publishes the curated snapshot with its checks (never push the export by hand)'
-          : 'Run: git push github HEAD';
+          : 'To mirror, set mirror: github in Session Config and run /close on main';
 
         if (Number.isNaN(aheadCount)) {
           const aheadCountQuery = revListOut === null ? 'git-error' : 'unparseable-output';

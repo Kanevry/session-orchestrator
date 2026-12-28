@@ -45,7 +45,7 @@ import {
 import { resolveProjectDir } from './platform.mjs';
 import { resolveOwnLockRoot } from '../../hooks/_lib/hook-root.mjs';
 import { resolveRepoSpec } from './vcs-repo-spec.mjs';
-import { execFileSync } from './native-command.mjs';
+import { runCli as startCli } from './vcs/port.mjs';
 
 /**
  * Compute a stable 8-char sha256 hash of a task description.
@@ -227,14 +227,7 @@ function runCli(cmd, args, repoRoot) {
       // Fail open — a budget-bookkeeping failure must never lose a carryover.
     }
   }
-  try {
-    const stdout = execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    return { ok: true, stdout: String(stdout ?? ''), stderr: '' };
-  } catch (err) {
-    const stderr = err && err.stderr ? String(err.stderr) : (err && err.message ? err.message : 'unknown error');
-    const stdout = err && err.stdout ? String(err.stdout) : '';
-    return { ok: false, stdout, stderr };
-  }
+  return startCli(cmd, args);
 }
 
 /**
@@ -256,6 +249,15 @@ function parseIssueCreateOutput(stdout) {
     }
   }
   return { issueId: undefined, issueUrl: undefined };
+}
+
+/** Fail open, but say so: the issue filed next may be a duplicate (#1178). */
+function searchFailed(cli, stderr) {
+  const line = String(stderr ?? '').trim().split('\n')[0];
+  // Node's own text repeats the whole call, repository address included.
+  const why = /^Command failed/.test(line) ? 'no reason given' : line.replace(/; the call may still.*$/, '');
+  process.stderr.write(`[spiral-carryover] duplicate search with ${cli} failed, filing anyway: ${why}\n`);
+  return { exists: false };
 }
 
 /**
@@ -305,14 +307,14 @@ async function findExistingLabeledIssue({
       ];
       if (spec) args.push('-R', spec);
       const res = runCli('gh', args, repoRoot);
-      if (!res.ok) return { exists: false };
+      if (!res.ok) return searchFailed('gh', res.stderr);
       let arr;
       try {
         arr = JSON.parse(res.stdout);
       } catch {
-        return { exists: false };
+        return searchFailed('gh', 'the answer is no JSON');
       }
-      if (!Array.isArray(arr)) return { exists: false };
+      if (!Array.isArray(arr)) return searchFailed('gh', 'the answer is no list');
       const marker = `<!-- task-hash: ${taskHash} -->`;
       const hit = arr.find((it) => typeof it?.body === 'string' && it.body.includes(marker));
       if (hit) {
@@ -325,14 +327,14 @@ async function findExistingLabeledIssue({
     const args = ['issue', 'list', '--label', label, '--per-page', '100', '--output', 'json'];
     if (spec) args.push('-R', spec);
     const res = runCli('glab', args, repoRoot);
-    if (!res.ok) return { exists: false };
+    if (!res.ok) return searchFailed('glab', res.stderr);
     let arr;
     try {
       arr = JSON.parse(res.stdout);
     } catch {
-      return { exists: false };
+      return searchFailed('glab', 'the answer is no JSON');
     }
-    if (!Array.isArray(arr)) return { exists: false };
+    if (!Array.isArray(arr)) return searchFailed('glab', 'the answer is no list');
     const marker = `<!-- task-hash: ${taskHash} -->`;
     const hit = arr.find((it) => typeof it?.description === 'string' && it.description.includes(marker));
     if (hit) {

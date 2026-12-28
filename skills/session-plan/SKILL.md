@@ -89,27 +89,7 @@ Express path activated — <N> tasks, coordinator-direct, no inter-wave checks.
 
 If found AND `express-path.enabled` is `true` in Session Config (read via Step 0 below — skip only that field check if config read is needed):
 
-Emit this 1-wave plan and exit the skill immediately (do not continue to Step 1 or beyond):
-
-```
-## Wave Plan (Session: housekeeping, 1 wave, isolation: none) [Express Path]
-
-### Wave 1: Coordinator-Direct (<N> tasks)
-- All agreed tasks executed sequentially by the coordinator — no subagents dispatched.
-- Tasks: [list agreed issues/tasks]
-- Isolation: none (coord-direct)
-- Max-turns: N/A (coordinator executes directly)
-
-### Execution Config
-- Waves: 1 | Agents-per-wave: 0 (coordinator-direct) | Isolation: none
-- Express path: active (housekeeping + scope ≤ 3 + no parallel agents needed)
-- Outcome: [<statement> — observable: <observable> — source: <source> | none]
-- Total agents planned: 0
-
-Express path — no inter-wave checks. Use /go to begin.
-```
-
-> The express path's 1-wave plan is the same shape housekeeping resolves to — one wave with `coordinatorDirect: true` and no dispatched agents (`scripts/session-shape.mjs --session-type housekeeping`). The express path stays as written above; it does not need to call the shape resolver to know that.
+Read `wave-template.md` § Express-path plan now, emit that 1-wave plan with its fields filled, and exit the skill immediately (do not continue to Step 1 or beyond). It has one coordinator-direct wave, dispatches no agents, marks its heading `[Express Path]` and ends with `Use /go to begin.`
 
 **When express-path banner is absent or `express-path.enabled: false`:** Proceed to Step 0 and the full planning flow as normal.
 
@@ -414,64 +394,7 @@ Before presenting the plan:
 
 If a `/write-executable-plan` artifact exists at `docs/plans/<feature>.md` for any task in this session (see `skills/write-executable-plan/SKILL.md`), include its path in the agent prompts for those tasks and set the "Bite-sized plan" field in the Execution Config accordingly.
 
-Present the plan in this format:
-
-```
-## Wave Plan (Session: [type], [N] waves, isolation: [worktree|none])
-
-### Wave 1: Discovery ([N agents], parallel, read-only)
-- Agent 1: [task] → [files] → [acceptance criteria] → `subagent_type: Explore`
-...
-- File scope overlap: none (read-only wave)
-
-### Wave 2: Impl-Core ([N agents], parallel, isolation: [worktree|none])
-- Agent 1: [task] → [files] → [acceptance criteria] → `subagent_type: [resolved agent]`
-  Erwartung: [optional, one sentence — the result you expect; session-end reports result vs. this, #1950]
-...
-- File scope overlap: [none | list conflicting files and which agents]
-
-### Wave 3: Impl-Polish ([N agents], parallel, isolation: [worktree|none])
-...
-- File scope overlap: [none | list]
-
-### Wave 4: Quality ([N agents], parallel, isolation: [worktree|none])
-...
-
-### Wave 5: Finalization ([N agents])
-...
-
-### Agent Registry
-- [list which agents were discovered and how they map to tasks]
-- Example: "database-architect (project) → DB tasks, session-orchestrator:code-implementer (plugin) → API tasks"
-
-### Inter-Wave Checkpoints
-- After Discovery: Validate discoveries, adjust Impl-Core scope if needed
-- After Impl-Core: Incremental quality checks per quality-gates. **If `pencil` configured: design review.**
-- After Impl-Polish: Incremental quality checks + integration verification. **If `pencil` configured: final design-code alignment check.**
-- After Quality: Full Gate per quality-gates — if failing, create fix tasks for Finalization
-- After Finalization: Final review before session-end
-
-### Project Intelligence Applied
-- [list of learnings that influenced this plan, with confidence scores]
-- Or: "No project intelligence available yet"
-
-### Risk Mitigation
-- [identified risks and how each wave handles them]
-
-### Predictions (feature and deep only — rules: wave-template.md § Predictions, #2291)
-- P1: [what will go wrong or turn out different, one sentence, checkable at close]
-
-### Execution Config
-- Waves: [N] | Agents-per-wave cap: [M] | Isolation: [worktree|none|auto]
-- Enforcement: [strict|warn|off] | Max turns: [N per session type]
-- Persistence: [true|false] | Pencil: [path|none]
-- Bite-sized plan: [path if exists, e.g. `docs/plans/YYYY-MM-DD-<feature>.md` | none]
-- Outcome: [<statement> — observable: <observable> — source: <source> | none]
-- Parallel dispatch: agents execute in small batches of 3–4 per message (up to the wave cap)
-- Total agents planned: [sum across all waves]
-
-Ready to execute? Use /go to begin.
-```
+Read `wave-template.md` § Plan presentation before you present the plan, and present it in exactly that format. The plan carries, in this order: the `## Wave Plan` heading, one section per wave with its agents and file scope overlap, Agent Registry, Inter-Wave Checkpoints, Project Intelligence Applied, Risk Mitigation, Predictions (feature and deep only) and `### Execution Config`, which wave-executor reads. It ends with `Ready to execute? Use /go to begin.`
 
 ### Step 6.5: Heartbeat on the operator's answer (#1229)
 
@@ -505,7 +428,7 @@ If the user requests changes:
 
 | File | Purpose |
 |------|---------|
-| `wave-template.md` | Step 4 agent specification format and count tables |
+| `wave-template.md` | Step 4 agent specification format and count tables; Step 1.9 Predictions; Step 6 plan format (§ Plan presentation); express-path plan (§ Express-path plan) |
 | `references/session-plan-task-classification.md` | Step 1.8: task-to-role classification, Docs-tasks + Wave-Plan Mission Status emission blocks, Mission-Status Enum (#340) |
 
 ## Anti-Patterns

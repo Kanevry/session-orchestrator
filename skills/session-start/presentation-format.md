@@ -20,6 +20,7 @@
 - Waves: [N] | Agents/wave: [M] | Isolation: [worktree|none|auto]
 - Enforcement: [strict|warn|off] | Max turns: [N|auto]
 - Persistence: [true|false] | Agent mapping: [configured roles|auto-discovery]
+- [line printed by `node "${CLAUDE_PLUGIN_ROOT}/scripts/issue-balance.mjs" --budget --session-type <housekeeping|feature|deep> --repo-root "<project-root>"`, verbatim; if it prints none, write "Issue budget: not measured"]
 
 ## What Not To Retry
 > FORCED-READ slot (#623). Render ONLY when STATE.md `## What Not To Retry` is non-empty (session-start Phase 6.5.1). Always shown when present — never gated behind a question. Wrapped in the HISTORICAL guard banner so the coordinator verifies before treating entries as live. Omit the entire slot when the section is empty.

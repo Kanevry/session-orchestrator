@@ -25,7 +25,7 @@
  *     ttl_hours:            number,
  *   }
  *
- * scripts/lib/session-lock.mjs `buildLock()` has written `last_heartbeat`
+ * scripts/lib/session-lock/primary-write.mjs `buildLock()` has written `last_heartbeat`
  * itself since Epic #583 W2-I3 (`last_heartbeat` = `started_at` at genesis).
  * This helper's guarded overlay preserves the latest `last_heartbeat`, and
  * its remaining job is `semantic_session_id`, which
@@ -465,7 +465,7 @@ export async function bootstrapLock({
   // (7/7 measured, #1137) — a vacuous predicate that would widen this branch to
   // every source, not narrow it. `isLockLive()` is no help either: under
   // `reason:'active'` acquire() has already established it is true
-  // (session-lock.mjs `classifyExisting`).
+  // (session-lock/acquire-release.mjs `classifyExisting`).
   //
   // Ceiling (BV-004), named rather than claimed closed: the residual is a peer
   // that wrote `current-session.json` LAST with our semantic label — that peer's

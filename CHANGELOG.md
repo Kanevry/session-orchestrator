@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.33.0] - 2026-12-28
+
+**Check one line if `/close` mirrors a repo to GitHub for you:** `## Session Config` needs `mirror: github`. Without a `mirror` line, `/close` no longer pushes to GitHub. The details are under Changed.
+
+### Added
+
+- **Session start names the issue budget** (GL-2174). One line shows how many issues a session may create, whether the limit blocks or only warns, and how many extra waves `/close` may run to finish follow-ups (`rest-waves`). It shows the configuration; a hook you switched off is not visible there.
+- **Housekeeping can clear old entries from `.orchestrator/tmp`** (GL-2196). `node scripts/lib/project-hygiene.mjs --prune-tmp` lists entries older than 14 days and removes nothing. Only `--apply` removes them. Long-lived state, locks, checkouts, symlinks and unreadable entries stay.
+- **A call blocked because a check ran out of time leaves an event** (GL-2586). `orchestrator.hook.timeout_blocked` in the local events ledger names the cause, the check and the time taken, never the command.
+
+### Changed
+
+- **`/close` no longer pushes to GitHub without a `mirror` entry** (GL-2596). This affects you if your repo has a `github` remote and no `mirror` line in its Session Config: until now the remote alone was enough for a push, which can start deploys on GitHub. `/close` no longer pushes to GitHub then and names the missing line; the rest of `/close` runs as before. To keep mirroring, add `mirror: github` to `## Session Config`; `mirror: none` leaves GitHub out and turns off the reminder. With `mirror: github`, `/close` now pushes to GitHub only from branch `main`, and only when it equals `main` on `origin`. A repo whose main branch has another name, such as `master`, is no longer mirrored by `/close`, with or without the entry; push it yourself. An indented `mirror:` line inside another block counts as missing. `release.mjs --check` is red while the entry is missing, and `--resume-tail` refuses before it starts a publish.
+- **`/public-audit` judges embedded entities less strictly** (GL-2132). Missing required JSON-LD fields are errors only for main entities: top level, `@graph`, or with an `@id`. In an embedded entity they are an opportunity. A page with two or more `hreflang` values but no `x-default` now gets an opportunity too. A type definition inside `@context` no longer counts as an entity.
+- **Closing issues and filing carryover issues no longer wait forever for `glab` or `gh`** (GL-1178). A call is stopped after two minutes and reported as an error. It is not tried again, because the issue may already exist.
+
+### Fixed
+
+- **At the session cap, more commands count as unclear.** They are refused and not stored, and the message says how to run them again. For a command with GitHub and GitLab issues it now gives the advice for both.
+- **The staging-fence lock wrapper prints one deprecation line instead of three** (GL-2482). `withStagingFenceLock` no longer adds the lines of the two functions it calls. All exports with `StagingFenceLock` in the name are deprecated and go away in 6.0.0: since GL-2480 nothing in the plugin uses this lock, because the staging fence only records work trees and no longer blocks commits.
+- **README, install guide and user guide name `AGENTS.md` as the instruction file on every platform** (GL-2416). They still sent Claude Code users to `CLAUDE.md`, which bootstrap no longer writes. An existing `CLAUDE.md` keeps working; the user guide says which file is read when both exist.
+- **The exit 2 message of `/ux-grill` names where the pages redirected to** (GL-2591). Each target appears once, at most three are listed, and persona values stay redacted.
+- **A guard now also blocks without Node when the shell inherits `failglob` and `errexit`** (GL-2591). In bash an nvm folder without a match ended the hook launcher with exit 1, which Claude Code does not treat as a block. It now ends with exit 2.
+- **`/ux-grill` finds input fields and selects that are cut off by a small box with `overflow: hidden`** (GL-2146). A scaled box now limits a target by the size it shows, and a target wholly hidden by a collapsed accordion with padding is judged by its own size. The next comparison can show new findings for unchanged pages.
+- **Bootstrap names the next step when a repo has only a `CLAUDE.md` without a Session Config** (GL-2416). It stopped with no hint or a general one. It now says to run `git mv CLAUDE.md AGENTS.md` and start again. It still renames and overwrites nothing.
+- **The ecosystem-health wizard no longer writes into an empty `CLAUDE.md` or one that only imports `AGENTS.md`** (GL-2416). The block goes to `AGENTS.md` when that file has content. Otherwise the wizard writes only its policy file.
+- **Rules copied into a docs or notes vault no longer point to rules that are left out there** (GL-2594). `/bootstrap --sync-rules` drops those names from the `See Also` line, unless the vault has its own file of that name or its baseline requires the rule. The next sync updates existing copies once. Code repositories get the same files as before.
+- **`/security agent-setup --json` no longer prints where a symlinked skill points, because that path can name other repos** (GL-2211). Each entry now carries `location` (inside or outside `~/.claude` or the repo) instead of `realPath`.
+
 ## [5.32.1] - 2026-12-27
 
 **Check one thing if your sessions ever reached the issue cap:** open the `[Backlog-Sammel]` issues of your projects, and with `issue-budget.overflow: vault-note` the notes under `00-inbox/`. If one lists something that not everyone with access should read: on GitLab make the issue confidential, on GitHub delete it, because an edited issue keeps its old text in the history. Replace a password or token that stood there.

@@ -11,7 +11,7 @@ It agrees on a plan with you, runs your tests after each round of changes, and w
 
 [![Tests](https://github.com/Kanevry/session-orchestrator/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Kanevry/session-orchestrator/actions/workflows/test.yml)
 [![npm](https://img.shields.io/npm/v/session-orchestrator)](https://www.npmjs.com/package/session-orchestrator)
-[![Version](https://img.shields.io/badge/version-5.32.1-blue.svg)](https://github.com/Kanevry/session-orchestrator/blob/main/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-5.33.0-blue.svg)](https://github.com/Kanevry/session-orchestrator/blob/main/CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Website](https://img.shields.io/badge/website-session--orchestrator.com-blue)](https://session-orchestrator.com)
 
@@ -127,7 +127,7 @@ In this overview, `/session` stands for `/session-orchestrator:session` in Claud
 
 In the Claude Code prompt, run each command separately.
 
-1. Run `/session-orchestrator:bootstrap --fast --no-interview` once in a new project. It adds a Session Config block to `CLAUDE.md`.
+1. Run `/session-orchestrator:bootstrap --fast --no-interview` once in a new project. It adds a Session Config block to `AGENTS.md`.
 2. **Set the three check commands** in that block to what your project uses, for example `test-command: npm test`, `typecheck-command: npm run typecheck`, `lint-command: npm run lint`. Every other key is optional ([reference](docs/session-config-reference.md)).
 3. Run `/session-orchestrator:session feature` and describe the task. Review the plan before you approve it with `/session-orchestrator:go`. When the work is done, run `/session-orchestrator:close` to verify and commit it.
 

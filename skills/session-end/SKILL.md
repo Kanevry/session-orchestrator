@@ -254,24 +254,24 @@ between the markers and executes it, so no second copy of this command may exist
 # so a consumer repo (even one without a Session Config) skips with exit 0.
 # With a remote, Session Config `mirror` decides (#1034), read through parse-config.mjs:
 #   `mirror: none`       → never push, even with a 'github' remote (explicit opt-out)
-#   `mirror: github` or key absent (`mirror: null` counts as absent) → push HEAD,
-#                          but only after `github-export.mjs --plain-guard` (#1645):
-#                          when HEAD or origin's main (ls-remote, fetched if not
-#                          local) carries .orchestrator/policy/public-export.json,
-#                          the repo publishes curated only — a checkout whose
-#                          CLAUDE.md predates `mirror: curated` must not push its
-#                          full private history → WARN, exit 1, nothing pushed.
-#                          origin unreadable → same refusal (fail closed); no
-#                          'origin' remote → refused unless `mirror: github` is
-#                          set explicitly (nothing to check the policy against).
-#   `mirror: curated`    → publish ONE squash snapshot (scripts/github-export.mjs,
-#                          #1631) on top of the verified public github main,
-#                          never HEAD. Source anchor: only when HEAD is on branch
-#                          `main` AND equals origin's main (`git ls-remote`, after
-#                          the 4.3 push) — GitHub main deploys production, so a
+#   key absent or `mirror: null` → push nothing, name the missing entry, exit 0
+#                          (#2596): a remote alone is no approval to publish.
+#   Source anchor for `github` and `curated`: only when HEAD is on branch `main`
+#                          AND equals origin's main (`git ls-remote`, after the
+#                          4.3 push) — GitHub main deploys production, so a
 #                          feature branch or unpushed/unreviewed local commits
 #                          skip (exit 0, nothing pushed); origin unreadable →
-#                          WARN, exit 1. Export exit 3 = nothing to publish (no
+#                          WARN, exit 1. Only `github` accepts a repo without an
+#                          'origin' remote; the branch must still be `main`.
+#   `mirror: github`     → push the anchored commit to github main, but only after
+#                          `github-export.mjs --plain-guard` (#1645): when HEAD or
+#                          origin's main carries
+#                          .orchestrator/policy/public-export.json, the repo
+#                          publishes curated only and must not push its full
+#                          private history → WARN, exit 1, nothing pushed.
+#   `mirror: curated`    → publish ONE squash snapshot (scripts/github-export.mjs,
+#                          #1631) on top of the verified public github main,
+#                          never HEAD. Export exit 3 = nothing to publish (no
 #                          push), other non-zero → WARN, exit 1. Bound to the
 #                          scanned sha (read from the export's stdout only):
 #                          push URL must equal fetch URL, then `--verify <sha>`
@@ -328,18 +328,41 @@ elif ! mirror_cfg=$(printf '%s' "$cfg_json" | node -e 'let s="";process.stdin.on
   exit 1
 elif [ "$mirror_cfg" = "none" ]; then
   echo "GitHub mirror: 'mirror: none' in Session Config — skipping (not an error)."
-elif [ -n "$mirror_cfg" ] && [ "$mirror_cfg" != "github" ] && [ "$mirror_cfg" != "curated" ]; then
+elif [ -z "$mirror_cfg" ]; then
+  echo "GitHub mirror: nothing was pushed to the 'github' remote — Session Config has no 'mirror' entry. Add 'mirror: github' to mirror on /close, or 'mirror: none' to never mirror (not an error)."
+elif [ "$mirror_cfg" != "github" ] && [ "$mirror_cfg" != "curated" ]; then
   echo "WARN GitHub mirror: unknown 'mirror: ${mirror_cfg}' (expected none | github | curated) — nothing pushed." >&2
   exit 1
-elif [ "$mirror_cfg" = "curated" ]; then
-  if ! origin_ls=$(git ls-remote origin refs/heads/main 2>&1); then
-    echo "WARN GitHub mirror: cannot read origin's main — curated source not verifiable, nothing pushed." >&2
+else
+  head_sha=$(git rev-parse HEAD)
+  if [ "$mirror_cfg" = "github" ] && ! git remote get-url origin >/dev/null 2>&1; then
+    # No origin to compare with: an explicit `mirror: github` is enough, on main.
+    # Read main itself: a branch switched meanwhile must not reach github main.
+    origin_main=$(git rev-parse --verify --quiet refs/heads/main) || origin_main=""
+    origin_label="not compared, no 'origin' remote"
+  elif ! origin_ls=$(git ls-remote origin refs/heads/main 2>&1); then
+    echo "WARN GitHub mirror: cannot read origin's main — ${mirror_cfg} source not verifiable, nothing pushed." >&2
     echo "  git said: ${origin_ls}" >&2
     exit 1
+  else
+    origin_main=$(printf '%s\n' "$origin_ls" | awk '$2 == "refs/heads/main" { print $1 }')
+    origin_label="${origin_main:-none}"
   fi
-  origin_main=$(printf '%s\n' "$origin_ls" | awk '$2 == "refs/heads/main" { print $1 }')
-  if [ "$(git symbolic-ref --short -q HEAD)" != "main" ] || [ -z "$origin_main" ] || [ "$(git rev-parse HEAD)" != "$origin_main" ]; then
-    echo "GitHub mirror: 'mirror: curated' publishes only a HEAD on main that equals origin's main (HEAD $(git symbolic-ref --short -q HEAD || echo detached) $(git rev-parse --short HEAD), origin main ${origin_main:-none}) — skipping (not an error)."
+  if [ "$(git symbolic-ref --short -q HEAD)" != "main" ] || [ -z "$origin_main" ] || [ "$head_sha" != "$origin_main" ]; then
+    echo "GitHub mirror: 'mirror: ${mirror_cfg}' publishes only a HEAD on main that equals origin's main (HEAD $(git symbolic-ref --short -q HEAD || echo detached) $(git rev-parse --short HEAD), origin main ${origin_label}) — nothing pushed, skipping (not an error)."
+  elif [ "$mirror_cfg" = "github" ]; then
+    # Push the anchored sha, not HEAD: a parallel session may switch the branch meanwhile.
+    if ! GIT_NO_REPLACE_OBJECTS=1 node "$so_root/scripts/github-export.mjs" --plain-guard --mirror-key github; then
+      echo "WARN GitHub mirror: plain push of HEAD REFUSED (reason above) — nothing pushed." >&2
+      exit 1
+    elif push_out=$(git push github "${head_sha}:refs/heads/main" 2>&1); then
+      echo "GitHub mirror: pushed ${head_sha} -> ${mirror_url}"
+    else
+      echo "WARN GitHub mirror PUSH FAILED: ${head_sha} is NOT on ${mirror_url}" >&2
+      echo "${push_out}" >&2
+      echo "WARN Mirror is stale — anything wired to it (site deploy) will not update." >&2
+      exit 1
+    fi
   else
     # stdout carries ONLY the sha (stderr goes straight to the operator), so the
     # sha pushed below is the one the export scanned — never a ref name that could
@@ -369,16 +392,6 @@ elif [ "$mirror_cfg" = "curated" ]; then
       exit 1
     fi
   fi
-elif ! GIT_NO_REPLACE_OBJECTS=1 node "$so_root/scripts/github-export.mjs" --plain-guard --mirror-key "${mirror_cfg:-unset}"; then
-  echo "WARN GitHub mirror: plain push of HEAD REFUSED (reason above) — this repo publishes curated only; nothing pushed." >&2
-  exit 1
-elif push_out=$(git push github HEAD 2>&1); then
-  echo "GitHub mirror: pushed $(git rev-parse HEAD) -> ${mirror_url}"
-else
-  echo "WARN GitHub mirror PUSH FAILED: $(git rev-parse HEAD) is NOT on ${mirror_url}" >&2
-  echo "${push_out}" >&2
-  echo "WARN Mirror is stale — anything wired to it (site deploy) will not update." >&2
-  exit 1
 fi
 # --- github-mirror-push:end ---
 ```
@@ -386,6 +399,9 @@ fi
 State 3 exits non-zero on purpose: it is the only machine-readable signal that the mirror is
 behind. Report it to the operator in the session summary; do not retry silently and do not
 swallow it with `|| true`.
+
+**A skip goes into the summary too, with its reason.** Copy the printed line; a bare "skipped" hides
+that a repo which used to mirror without a `mirror` entry has stopped (#2596).
 
 ### 4.5 Only a Pipeline or Release Train Left
 
@@ -435,7 +451,7 @@ Present to the user the **Session Summary**: Completed / Abnahme offen (open `[A
 | `references/phase-3-documentation-updates.md` § 3.7d | Session-Eval (opt-in — #803) — `node "${CLAUDE_PLUGIN_ROOT}/scripts/eval-session.mjs" --json` scores the just-closed session; gated on `eval.enabled` + `eval.mode != off` (parsed by `scripts/lib/config/eval.mjs`), optional `eval-judge` dispatch + `writeEvalReport`, advisory/never-blocks-close, ordered after 3.7 (record must exist) and before 3.4/Phase 4 (record committed with the session). Full flow in `skills/eval/SKILL.md` |
 | `references/phase-3-7e-vault-orphans.md` | Phase 3.7e Vault Orphans (#1563) — `node "${CLAUDE_PLUGIN_ROOT}/scripts/vault-orphans.mjs" --since <started_at> --json` (`findVaultOrphans` in `scripts/lib/session-end/vault-orphans.mjs`, read-only `git ls-files --others`) names untracked vault files modified since the session start, minus `_generator: session-orchestrator-` files; candidates only (mtime is no proof), one Open Question via `appendOpenQuestionOnDisk`, never commits/moves/deletes in the vault; `unavailable` = "could not measure", never "no orphans"; gated on `vault-integration.enabled`, ordered after 3.7d and before 3.4 |
 | (inline) Phase 3.8 | Session Lock Release — `release()` uses the physical raw `session_id`; raw mismatch/absent is non-fatal but never repaired with semantic labels or proof (live ambiguity remains for TTL/Reaper); fs-errors are non-fatal; runs after STATE.md writes and before Phase 4 commit staging |
-| (inline) Phase 4 | Commit & Push — stage individually (PSA-004), commit, push to origin, then the `github-mirror-push` block (4 states: not-a-repo / no `github` remote / pushed / push failed), then 4.5 (only a pipeline or train left → one fleet Rücklauf `zug-<name>` in this turn, fleet integration only; no manifest, no self-close) |
+| (inline) Phase 4 | Commit & Push — stage individually (PSA-004), commit, push to origin, then the `github-mirror-push` block (not-a-repo / no `github` remote / skipped, e.g. no `mirror` entry / pushed / push failed), then 4.5 (only a pipeline or train left → one fleet Rücklauf `zug-<name>` in this turn, fleet integration only; no manifest, no self-close) |
 | `references/phase-4a-worktree-cleanup.md` | Phase 4a full procedural body — auto-promoted-worktree detection (`detectAutoPromotedWorktree`, marker-keyed since #1069), clean-check, clean auto-remove path, dirty 3-option AUQ (`Behalten`/`Löschen`/`Manuell`), PSA-003 + #490 ordering rationale |
 | `references/phase-4b-worktree-orphan-sweep.md` | Phase 4b full procedural body — `checkWorktreeOrphans()` read-only proposal set, the coordinator-rendered AUQ, opt-in `worktree-orphans.enabled` gate |
 | `references/phase-5-issue-cleanup.md` | Phase 5 full procedural body — close resolved issues via `node "${CLAUDE_PLUGIN_ROOT}/scripts/lib/issue-close-strip-labels.mjs" --close` (strip `status:*` → close → re-read; `closed: false` is a finding, not done, #308), Step 3 filing of the last Phase 1.85 plan incl. the deferred `createSpiralCarryoverIssue` and `markOpenQuestionAnsweredOnDisk`, Step 3b `[Backlog-Sammel]` collector, discovery issue template |

@@ -882,24 +882,27 @@ export function refundBooking({
  * many were not because they are or may be confidential.
  *
  * @param {{ count: number, max: number, overflowPath: string, overflowSink: string, overflowCount: number,
- *           parked?: number, withheld?: number, host?: string }} v
+ *           parked?: number, withheld?: number, hosts?: Array<'github'|'gitlab'> }} v
  * @returns {string}
  */
 export function formatBlockReason(v) {
   const withheld = v.withheld ?? 0;
+  const advice = {
+    github: [
+      '  - Confidential: GitHub has no confidential issues. Do not file it. Use a private security advisory.',
+      '  - Not confidential: write every flag and value out (no `$ARGS`, no `--input`), without a `confidential` flag. It is then parked.',
+    ],
+    gitlab: [
+      '  - Confidential: add `--confidential` (REST: `-F confidential=true`) and write every flag out. The cap does not count it.',
+      '  - Not confidential: add `--confidential=false` (REST: `-F confidential=false`) and write every flag and value out (no `$ARGS`, no `--input`), without `/confidential` anywhere: put a text that names it in a file first. It is then parked.',
+    ],
+  };
+  const hosts = v.hosts ?? ['gitlab'];
   const secrecy = withheld === 0 ? [] : [
     `${withheld} issue(s) of this command were NOT created and NOT parked: marked confidential, or the command does not show it.`,
     'Parked text ends in an open list. Nothing of this command ran, not even a file it writes: write a description file again in its own call first, or an older text is used.',
     'Then run each of these alone, as the only call of the command. A flag this check does not know counts as unclear.',
-    ...(v.host === 'github'
-      ? [
-          '  - Confidential: GitHub has no confidential issues. Do not file it. Use a private security advisory.',
-          '  - Not confidential: write every flag and value out (no `$ARGS`, no `--input`), without a `confidential` flag or a `/confidential` line. It is then parked.',
-        ]
-      : [
-          '  - Confidential: add `--confidential` (REST: `-F confidential=true`). The cap does not count it.',
-          '  - Not confidential: add `--confidential=false` (REST: `-F confidential=false`) and write every flag and value out (no `$ARGS`, no `--input`), without a `/confidential` line. It is then parked.',
-        ]),
+    ...hosts.flatMap((h) => (hosts.length > 1 ? [`On ${h === 'github' ? 'GitHub' : 'GitLab'}:`, ...advice[h]] : advice[h])),
   ];
   if (withheld > 0 && !v.parked) {
     return [`issue-budget: session cap reached — ${v.count}/${v.max} issues already created.`, ...secrecy].join('\n');

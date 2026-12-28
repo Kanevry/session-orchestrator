@@ -377,11 +377,18 @@ if [ "${SO_NODE_SEARCH_DIRS+x}" != x ]; then
 fi
 
 # 4. nvm keeps versioned dirs; glob order is lexical for this last resort.
-for cand in "${NVM_DIR:-${HOME:-}/.nvm}"/versions/node/*/bin/node; do
-  if trusted_program "$cand"; then
-    run_hook "$cand" "$@"
-  fi
-done
+# bash takes failglob from an inherited BASHOPTS (4.1 and later, also as sh). A
+# glob without a match is then an error, which together with errexit ends this
+# shell with 1. So the glob is tried in a subshell behind `if` first. `shopt`
+# is no way out: dash would look it up on the untrusted PATH.
+so_shim_nvm=${NVM_DIR:-${HOME:-}/.nvm}/versions/node
+if (: "$so_shim_nvm"/*/bin/node) 2>/dev/null; then
+  for cand in "$so_shim_nvm"/*/bin/node; do
+    if trusted_program "$cand"; then
+      run_hook "$cand" "$@"
+    fi
+  done
+fi
 
 # Diagnose relative PATH entries too, without ever invoking their node.
 if command -v node >/dev/null 2>&1; then

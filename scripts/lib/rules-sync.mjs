@@ -210,6 +210,38 @@ function escapeRegex(s) {
 }
 
 /**
+ * True when the consumer's file is its own, so a sync never touches it.
+ * Throws ENOENT when there is no such file.
+ * @param {string} path
+ * @returns {boolean}
+ */
+function isLocalRule(path) {
+  return !lstatSync(path).isFile() || !isPluginOwnedContent(readFileSync(path, 'utf8'));
+}
+
+/**
+ * Drops `names` from the ` · `-separated lines under `## See Also` (#2594).
+ * Only an entry that is exactly the name (backticks allowed) goes. An entry
+ * with extra text stays, and so does a line that would lose its last entry:
+ * an empty section would be worse than a name the drift check notes.
+ * @param {string} content
+ * @param {Set<string>} names
+ * @returns {string}
+ */
+function dropSeeAlsoNames(content, names) {
+  const lines = content.split('\n');
+  const heading = lines.findIndex((line) => /^##\s+See Also\s*$/i.test(line));
+  if (names.size === 0 || heading === -1) return content;
+  for (let i = heading + 1; i < lines.length && !/^#{1,6}\s/.test(lines[i]); i++) {
+    const eol = lines[i].endsWith('\r') ? '\r' : '';
+    const entries = lines[i].slice(0, lines[i].length - eol.length).split(' · ');
+    const kept = entries.filter((entry) => !names.has(entry.trim().replace(/^`(.*)`$/, '$1')));
+    if (kept.length > 0 && kept.length < entries.length) lines[i] = kept.join(' · ') + eol;
+  }
+  return lines.join('\n');
+}
+
+/**
  * Syncs canonical rules from the plugin's rules/ library into a consumer repo.
  *
  * When `validate` is true (the default — issue #722 Epic A Wave 2),
@@ -227,6 +259,9 @@ function escapeRegex(s) {
  * An allowlist skips unknown and nonmatching archetypes. An exclusion
  * list skips only matching archetypes and removes previous plugin copies.
  * Both lists on the same entry invalidate the manifest before any changes.
+ * Copies do not name a rule left out by an exclusion list under `## See Also`,
+ * unless it is required or the repo has its own file of that name (#2594).
+ * Every other byte equals the source.
  * When `categories` is null/omitted, sync every `_index.md` category that has
  * at least one concrete bullet entry. This keeps `/bootstrap --sync-rules`
  * ready for future opt-in categories without requiring CLI changes.
@@ -373,10 +408,28 @@ export function syncRules({
   const targetBasenames = new Map();
   const excluded = new Set();
 
-  for (const { relPath, archetypes, notArchetypes } of entries) {
+  // Names to leave out of `## See Also`. Read from the full manifest, not from
+  // `entries`: runs with different categories must write the same text.
+  const isExcluded = (entry) => Boolean(targetArchetype && entry.notArchetypes?.includes(targetArchetype));
+  const omittedNames = new Set(
+    fullManifest.filter(isExcluded).map((entry) => basename(entry.relPath)).filter((name) => {
+      const deliveredByOther = fullManifest.some((entry) => basename(entry.relPath) === name &&
+        !isExcluded(entry) && (!entry.archetypes || entry.archetypes.includes(targetArchetype)));
+      if (required.has(name) || deliveredByOther) return false;
+      try {
+        return !isLocalRule(join(targetDir, name));
+      } catch (err) {
+        // An unreadable file is still there, so its name stays.
+        return err.code === 'ENOENT';
+      }
+    }),
+  );
+
+  for (const entry of entries) {
+    const { relPath, archetypes } = entry;
     const fileName = basename(relPath);
     if (!required.has(fileName)) {
-      if (targetArchetype && notArchetypes?.includes(targetArchetype)) {
+      if (isExcluded(entry)) {
         skipped.push({ file: relPath, reason: 'archetype-excluded' });
         excluded.add(fileName);
         continue;
@@ -446,6 +499,8 @@ export function syncRules({
       }
     }
 
+    const newContent = dropSeeAlsoNames(srcContent, omittedNames);
+
     if (existsSync(targetPath)) {
       let targetContent;
       try {
@@ -465,7 +520,7 @@ export function syncRules({
         continue;
       }
 
-      if (targetContent === srcContent) {
+      if (targetContent === newContent) {
         // Already up to date
         skipped.push(fileName);
         continue;
@@ -474,7 +529,7 @@ export function syncRules({
       // Plugin-owned file with stale content — overwrite
       if (!dryRun) {
         try {
-          writeFileSync(targetPath, srcContent, 'utf8');
+          writeFileSync(targetPath, newContent, 'utf8');
         } catch (err) {
           errors.push({ file: targetPath, reason: `failed to write: ${err.message}` });
           continue;
@@ -486,7 +541,7 @@ export function syncRules({
       if (!dryRun) {
         try {
           mkdirSync(targetDir, { recursive: true });
-          writeFileSync(targetPath, srcContent, 'utf8');
+          writeFileSync(targetPath, newContent, 'utf8');
         } catch (err) {
           errors.push({ file: targetPath, reason: `failed to write: ${err.message}` });
           continue;
@@ -502,7 +557,7 @@ export function syncRules({
     const targetPath = join(targetDir, fileName);
     try {
       // A missing file throws ENOENT here: nothing to remove, nothing to report.
-      if (!lstatSync(targetPath).isFile() || !isPluginOwnedContent(readFileSync(targetPath, 'utf8'))) {
+      if (isLocalRule(targetPath)) {
         preserved.push(fileName);
         continue;
       }

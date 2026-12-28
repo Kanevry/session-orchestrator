@@ -72,7 +72,7 @@ Store all values for use in subsequent phases.
 
 **Path expansion:** Expand `~` to `$HOME` in `plan-baseline-path` (when set), `plan-prd-location`, and `plan-retro-location`. Verify expanded paths exist. `plan-baseline-path` is optional for every mode: `/plan new` uses it when configured, else the plugin's bundled templates (source switch in `mode-new.md` Phase 0); `feature` and `retro` run without it. If `plan-baseline-path` is set but doesn't exist, warn: "Baseline path not found at [path]. `/plan new` falls back to the plugin's bundled templates."
 
-If no `## Session Config` section exists at all, stop and report: "Error: No Session Config section found in CLAUDE.md (or AGENTS.md on Codex CLI). The `/plan` skill requires a `## Session Config` section."
+If no `## Session Config` section exists at all, stop and report: "Error: No Session Config section found in AGENTS.md (or an existing CLAUDE.md). The `/plan` skill requires a `## Session Config` section."
 
 > **Platform Note:** This skill uses `AskUserQuestion` extensively. On Codex CLI where this tool is unavailable, present all choices as numbered Markdown lists with "(Recommended)" on the first option. The user responds with their choice number. See `skills/_shared/platform-tools.md`.
 
@@ -130,16 +130,7 @@ Before each Q&A wave, dispatch 2-3 `Agent()` tool calls in a single message (par
 - **Reproduce the premise.** Re-measure the stated problem with a quoted command. If it does not reproduce, record it as a hypothesis in PRD § Evidence Baseline.
 - **Census local equivalents.** What already exists for this need (`build-value.md` BV-001 rung 2)? In 12 measured `/plan` runs the operator corrected 3 options with "that already exists".
 
-Example dispatch:
-
-```
-Agent({ subagent_type: "Explore", description: "Research market context for [topic]",
-  prompt: "Search online for [topic]. Report findings with pros/cons for each option." })
-Agent({ subagent_type: "Explore", description: "Analyze baseline templates",   // private branch only: dispatch when plan-baseline-path is configured, else skip (see item 2 above)
-  prompt: "Read the configured baseline at $BASELINE_PATH/templates/. List available archetypes, their README descriptions, and key features." })
-Agent({ subagent_type: "Explore", description: "Analyze repo context",
-  prompt: "Explore current repo for [relevant patterns]. Report affected files and existing conventions." })
-```
+Read `output-templates.md` § 3.1 before the first dispatch when you need the literal call shape.
 
 Wait for ALL agents to complete before proceeding. Use `run_in_background: false` for all agents.
 
@@ -162,29 +153,7 @@ Synthesize research results into 5 questions per wave. Split across 2 AskUserQue
 - Use `multiSelect: false` unless the question genuinely requires multiple selections
 - If two options are not mutually exclusive (a default plus an opt-in, or both modes behind one switch), offer that combination as an option of its own. In 12 measured runs, 50 of 156 answers were free text, and 17 of those read "as recommended, but …".
 
-Example payload:
-
-```
-AskUserQuestion({ questions: [
-  { question: "Which project archetype fits best?", header: "Archetype", options: [
-    { label: "nextjs-saas (Recommended)", description: "Pro: Full SaaS stack with auth, payments. Con: Heavier initial setup." },
-    { label: "express-service", description: "Pro: Lightweight API. Con: No frontend." },
-    { label: "docker-service", description: "Pro: Maximum flexibility. Con: More manual setup." },
-    { label: "Other", description: "Describe your preferred archetype." }
-  ], multiSelect: false },
-  { question: "Which visibility tier?", header: "Visibility", options: [
-    { label: "internal (Recommended)", description: "Pro: GitLab private, team access. Con: No external visibility." },
-    { label: "private", description: "Pro: + optional GitHub mirror. Con: Limited collaboration." },
-    { label: "public/OSS", description: "Pro: Open source, GitHub public + license. Con: Requires careful secret management." }
-  ], multiSelect: false },
-  { question: "Who is the target audience?", header: "Audience", options: [
-    { label: "Internal team (Recommended)", description: "Pro: Controlled rollout. Con: Limited feedback pool." },
-    { label: "B2B customers", description: "Pro: Revenue potential. Con: Higher quality bar." },
-    { label: "Public/developers", description: "Pro: Community contributions. Con: Support burden." },
-    { label: "Other", description: "Describe your target audience." }
-  ], multiSelect: false }
-]})
-```
+Read `output-templates.md` § 3.2 before the first question wave: one full example payload with three questions in this format.
 
 ### 3.3 Adaptive Depth
 
@@ -254,48 +223,7 @@ Why this phase exists: replayed against their later history, three shipped PRDs 
 
 > Skip this phase if `slopcheck.enabled: false` in Session Config (default).
 
-After the PRD is generated, scan the PRD body for package mentions and run
-`classifyPackages()` from `scripts/lib/slopcheck.mjs` against them.
-
-### Detection
-
-Look for these patterns in the PRD body:
-- npm: code-fenced blocks with `pnpm add`, `npm install`, `npm i`, or
-  bare package names in `## Dependencies` / `## Affected Files` sections
-- pip: `pip install`, `requirements.txt` references
-- cargo: `cargo add`, `Cargo.toml` deps section
-
-Extract package names + registry tuples: `[{name: 'react', registry: 'npm'}, ...]`.
-
-### Dispatch
-
-```javascript
-import { classifyPackages } from '../../scripts/lib/slopcheck.mjs';
-const results = await classifyPackages(detectedPackages);
-```
-
-### Handling per classification
-
-- **LEGITIMATE**: no action, continue.
-- **ASSUMED**: append "Package Legitimacy Audit" section to PRD body with the
-  ASSUMED list. No user interaction required. Operator can review before close.
-- **SUS**: AskUserQuestion: "Package <name> has audit warning: <evidence>.
-  Continue anyway, replace, or remove?"
-- **SLOP**: AskUserQuestion (BLOCKING): "Package <name> not found in <registry>
-  registry. Possible LLM hallucination. Options: abort plan, correct name,
-  mark as experimental in PRD body."
-
-### Fail-Soft
-
-If `classifyPackages` returns `{classification: 'ASSUMED', evidence: 'registry-timeout'}`
-or `'cache-error'`, treat as ASSUMED + log to stderr. Never block plan
-generation due to slopcheck failure — log + continue.
-
-### Skip Conditions
-
-- `slopcheck.enabled: false` in Session Config (default)
-- PRD contains no package mentions
-- `slopcheck.sources` does not include `plan` (e.g., set to `[discovery]` only)
+Skip it too when `slopcheck.sources` does not include `plan`. Otherwise read `slopcheck-audit.md` before Phase 5 and run its procedure on the saved PRD: `classifyPackages()` from `scripts/lib/slopcheck.mjs` checks every package the PRD names. A SLOP result (package not in the registry) is a BLOCKING AskUserQuestion, a SUS result needs the operator's answer, and a failed lookup never blocks the plan.
 
 ## Phase 5: PRD Review (skip for retro mode)
 
@@ -491,24 +419,7 @@ For each approved issue:
 
 ### 6.5 Final Report
 
-```
-## Plan Complete
-
-### Document
-- [PRD/Retro] saved to: [path]
-- Review status: [approved / accepted with notes]
-
-### Issues Created
-| # | Title | Priority | Labels | Blocks |
-|---|-------|----------|--------|--------|
-| <IID> | <title> | <priority> | <labels> | <blocked issues> |
-
-### Dependencies
-[Dependency graph as text: #1 → #2 → #4, #1 → #3, #5 (independent)]
-
-### Next Steps
-- [Contextual recommendations based on mode]
-```
+Read `output-templates.md` § 6.5 before writing the report and fill that template: document path and review status, issues created, dependencies, next steps.
 
 For `/plan new`, next steps include: "Run `/session feature` in the new repo to begin implementation."
 For `/plan feature`, next steps include: "Run `/session feature` to implement this PRD."
@@ -518,13 +429,7 @@ For `/plan retro`, next steps include: "Address improvement issues in your next 
 
 Once § 6.4 creates the Epic issue, its IID is known. Update the document to reference it, then commit as a **separate, small follow-up commit** — never amend the § 5.5.1 commit (amending risks clobbering a commit the session may already have pushed, or that a sibling session has based work on; see `parallel-sessions.md` PSA-003/PSA-004).
 
-1. Add or update a status line near the top of the document body (e.g. next to `**Status:**`) with `**Epic:** #<IID>`.
-2. Save the document to the same path used in § 4.3 / § 5.5.1.
-3. Commit:
-   ```bash
-   git add <doc-path>
-   git commit -m "docs(prd): link {project-or-feature-name} PRD to Epic #<IID>"
-   ```
+When an Epic was created, read `output-templates.md` § 6.6 before this commit: it gives the `**Epic:** #<IID>` line, the path and the commit command.
 
 Skip this step if issue creation was cancelled at § 6.3 ("Cancel") — there is no Epic number to backlink. For `/plan retro` without an Epic wrapper (fewer than 5 improvement actions — see § 6.1), skip this step as well.
 
@@ -543,7 +448,7 @@ Skip this step if issue creation was cancelled at § 6.3 ("Cancel") — there is
 
 ## Sub-File Reference
 
-This skill uses 9 sub-files in the same directory:
+This skill uses 11 sub-files in the same directory:
 
 | File | Purpose |
 |------|---------|
@@ -556,3 +461,5 @@ This skill uses 9 sub-files in the same directory:
 | `retro-template.md` | Retrospective document template for `/plan retro` |
 | `prd-reviewer-prompt.md` | PRD quality review instructions for the reviewer subagent |
 | `prd-premortem-panel.md` | Phase 4.5: Refute + Deepen briefs and the coordinator merge rules |
+| `slopcheck-audit.md` | Phase 3.5 procedure: detection patterns, dispatch, handling per classification (only when slopcheck is on) |
+| `output-templates.md` | Literal shapes: § 3.1 dispatch example, § 3.2 question payload, § 6.5 final report, § 6.6 Epic backlink steps |

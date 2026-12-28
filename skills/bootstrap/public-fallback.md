@@ -86,20 +86,24 @@ if [[ ! -e "$REPO_ROOT/AGENTS.md" ]] && [[ ! -f "$REPO_ROOT/CLAUDE.md" ]]; then
 fi
 ```
 
-If `claude init` exits 0 and produces a non-empty file, the renamed `AGENTS.md` is the base. Proceed to inject the Hard Rules block, then the Session Config block. A repo that already has only a legacy `CLAUDE.md` is left as is and gets the migration hint `git mv CLAUDE.md AGENTS.md` (see `skills/_shared/instruction-file-resolution.md`).
+If `claude init` exits 0 and produces a non-empty file, the renamed `AGENTS.md` is the base. Proceed to inject the Hard Rules block, then the Session Config block. A repo that already has only a legacy `CLAUDE.md` is left as is: the next block stops with exit 2 and prints the migration hint `git mv CLAUDE.md AGENTS.md`. Show it to the user (see `skills/_shared/instruction-file-resolution.md`).
 
 **Inject `## Hard Rules` section** — append the canonical hard-rules content BEFORE the Session Config block, if neither title is present. `## Hard Rules` is current; `## Harte Regeln` is the pre-#2246 German title that existing consumer repos still carry, so accept both (a re-bootstrap must not duplicate the section):
 
 ```bash
 [[ -n "${REPO_ROOT:-}" ]] && CDPATH= cd -P -- "$REPO_ROOT" || exit 2
 REPO_ROOT="$PWD"
-[[ ! -L AGENTS.md && -f AGENTS.md && -r AGENTS.md ]] || exit 2
-if ! grep -qE "^## (Hard Rules|Harte Regeln)" AGENTS.md; then
+# With only a legacy CLAUDE.md, the writer below refuses and names the rename.
+[[ ! -L AGENTS.md && ( ( -f AGENTS.md && -r AGENTS.md ) || ( ! -e AGENTS.md && -e CLAUDE.md ) ) ]] || exit 2
+if ! grep -qE "^## (Hard Rules|Harte Regeln)" AGENTS.md 2>/dev/null; then
   node --input-type=module - "${CLAUDE_PLUGIN_ROOT}" <<'NODE' || exit 2
 import { pathToFileURL } from 'node:url';
 const { appendBootstrapInstructions } = await import(pathToFileURL(process.argv[2] + '/scripts/lib/baseline-archetypes.mjs').href);
 try { appendBootstrapInstructions(process.cwd(), { rules: true }); }
-catch { process.exitCode = 2; }
+catch (error) {
+  if (error?.next) console.error(error.next);
+  process.exitCode = 2;
+}
 NODE
 fi
 ```

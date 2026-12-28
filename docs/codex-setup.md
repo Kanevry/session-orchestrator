@@ -139,7 +139,7 @@ The tracked Codex manifest uses a version such as `3.14.0+codex.20260717175716`.
 
 ### Session Config in AGENTS.md
 
-Add a `## Session Config` section to your project's `AGENTS.md`. The format is identical to the Claude Code `CLAUDE.md` config:
+Add a `## Session Config` section to your project's `AGENTS.md`. The format is the same on every platform:
 
 ```markdown
 ## Session Config
@@ -357,7 +357,7 @@ node scripts/validate-plugin.mjs
 | Interactive choices | AskUserQuestion tool | Numbered Markdown lists |
 | Agent dispatch | Agent tool | Codex subagents / typed roles |
 | State directory | `.claude/` | `.codex/` |
-| Config file | `CLAUDE.md` | `AGENTS.md` |
+| Config file | `AGENTS.md`; `CLAUDE.md` still supported | `AGENTS.md` |
 | Task tracking | TaskCreate/TaskUpdate | Text-based checklists |
 | Hook root | `$CLAUDE_PLUGIN_ROOT` | native `${PLUGIN_ROOT}` plus `CODEX_PLUGIN_ROOT` compatibility export |
 | MCP server root | `$CLAUDE_PLUGIN_ROOT`, injected into the server process | `mcp/servers.json` resolves the root for this plugin. Codex CLI 0.177.3 on macOS supplies no root variable in the bundled server arguments or environment. |

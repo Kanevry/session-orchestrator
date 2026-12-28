@@ -86,8 +86,8 @@ skill-evolution:
   autonomy: off            # off | advisory | autonomous-gated — opt-in self-evolution (default off)
 `;
   appendBootstrapInstructions(process.cwd(), { rules: rules === 'yes', config });
-} catch {
-  console.error('Check the instruction file and refresh any private bootstrap selection.');
+} catch (error) {
+  console.error(error?.next ?? 'Check the instruction file and refresh any private bootstrap selection.');
   process.exitCode = 2;
 }
 NODE
@@ -204,7 +204,7 @@ inherited Fast passes the confirmed contract ID and records all created paths.
 For an archetype exclusion, the writer removes only previous plugin copies. Required basenames stay selected.
 The writer handles selected rules as follows.
 - Missing → create
-- Exists, plugin-owned (the `<!-- source: session-orchestrator plugin ... -->` header is on line 1, or is the first line after a line-1 frontmatter's closing `---` — `isPluginOwnedContent()`, #1449) and byte-identical → skip silently
+- Exists, plugin-owned (the `<!-- source: session-orchestrator plugin ... -->` header is on line 1, or is the first line after a line-1 frontmatter's closing `---` — `isPluginOwnedContent()`, #1449) and identical to what the sync would write → skip silently
 - Exists, plugin-owned and stale → overwrite (the plugin copy is canonical)
 - Exists WITHOUT that header → preserved untouched (a repo-private rule the operator authored)
 

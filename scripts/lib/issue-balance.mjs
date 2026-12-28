@@ -328,6 +328,26 @@ export function formatIssueBalance(b) {
   return `Issues dieser Session: ${created}, ${closed}, ${saldo}${plus} (${repo})${popText}; gemessen ${b.measuredAt}`;
 }
 
+/**
+ * Render the effective issue budget as the one line session-start shows (#2174).
+ * `rest-waves` is independent of `mode`, so it is named with the budget off too.
+ * It shows the configuration only: a hook switched off by SO_DISABLED_HOOKS or
+ * the hook profile is not visible here.
+ *
+ * @param {{ config: {"max-per-session": number, mode: string, "rest-waves": number, "small-findings"?: string}, unreadable?: boolean }} opts
+ *   `unreadable` — the instruction file could not be read, `config` holds the defaults
+ * @returns {string}
+ */
+export function formatIssueBudget({ config, unreadable = false }) {
+  const { 'max-per-session': max, mode, 'rest-waves': restWaves, 'small-findings': small } = config;
+  const effect = mode === 'warn' ? 'warns only' : 'blocks above';
+  const budget = mode === 'off' ? 'off' : `on, ${max} non-exempt issues per session (${mode}: ${effect})`;
+  // Session-end collects them with the hook off too.
+  const collected = small === 'collect' ? ' | Small findings: collected in one issue' : '';
+  const note = unreadable ? ' ⚠ config not readable, defaults apply' : '';
+  return `Issue budget: ${budget} | Rest waves: ${restWaves === 0 ? 'off' : restWaves}${collected}${note}`;
+}
+
 // ---------------------------------------------------------------------------
 // LOW follow-up bundling (#1947 part 2)
 // ---------------------------------------------------------------------------

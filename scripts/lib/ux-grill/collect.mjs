@@ -385,20 +385,21 @@ async function readPageUrl(run) {
 
 /**
  * Where a route ended when that is not the page it asked for, else `null`. Only
- * the path (and a `#/` or `#!/` router path) is kept, never a query; another origin is
- * named `off-origin` without its address. A slash at the end is no redirect, nor
- * is the bare `#/` a hash router adds to its start page.
+ * the path (and a `#/` or `#!/` router path) is kept, never a query or a `;name=value`
+ * parameter; another origin is named `off-origin` without its address. A slash at the
+ * end is no redirect, nor is a `;jsessionid=` a server adds or the bare `#/` a hash
+ * router adds to its start page.
  */
 function redirectTarget(finalUrl, requested) {
   const asked = new URL(requested);
   if (finalUrl.origin !== asked.origin) return 'off-origin';
-  const trim = (text) => text.replace(/(?<=.)\/+$/, '');
-  const where = ({ pathname, hash }) => {
+  const where = ({ pathname, hash }, dropped) => {
+    const trim = (text) => text.replace(dropped, '').replace(/(?<=.)\/+$/, '');
     const route = /^#!?\/[^?#]*/.exec(hash)?.[0];
     return trim(pathname) + (route ? trim(route).replace(/^#!?$/, '') : '');
   };
-  const target = where(finalUrl);
-  return target === where(asked) ? null : target;
+  const session = /;jsessionid=[^/;]*/gi;
+  return where(finalUrl, session) === where(asked, session) ? null : where(finalUrl, /;[^/]*/g);
 }
 
 /**
@@ -1317,12 +1318,16 @@ function summarizeSkips(skipped) {
   return [...byWhat.values()];
 }
 
-function noMeasurementsMessage(skipped, redirected) {
+/** `redirectedRoutes`: route path → `{viewport, to}[]`, each `to` already redacted. */
+function noMeasurementsMessage(skipped, redirectedRoutes) {
   const counts = new Map();
   for (const { reason } of skipped) counts.set(reason, (counts.get(reason) ?? 0) + 1);
-  if (redirected) counts.set('redirected', redirected);
+  if (redirectedRoutes.size) counts.set('redirected', redirectedRoutes.size);
   const reasons = [...counts].map(([reason, count]) => `${count} × ${reason}`).join(', ');
-  return `No routes or journeys were measured (${reasons || 'no route or journey viewport pairs'}).`;
+  const targets = [...new Set([...redirectedRoutes.values()].flat().map(({ to }) => to))];
+  const more = targets.length > 3 ? ` and ${targets.length - 3} more` : '';
+  const redirects = targets.length ? ` Redirected to: ${targets.slice(0, 3).join(', ')}${more}.` : '';
+  return `No routes or journeys were measured (${reasons || 'no route or journey viewport pairs'}).${redirects}`;
 }
 
 /**
@@ -1817,7 +1822,7 @@ export async function collect({
   return {
     runId, runDir, findings, runRecord, skipped, skipSummary: summarizeSkips(skipped),
     exitCode: measured ? 0 : UNMEASURED_EXIT_CODE,
-    message: measured ? null : noMeasurementsMessage(skipped, redirectedRoutes.size),
+    message: measured ? null : noMeasurementsMessage(skipped, redirectedRoutes),
   };
 }
 

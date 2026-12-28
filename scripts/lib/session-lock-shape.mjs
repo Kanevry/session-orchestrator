@@ -17,7 +17,7 @@ export function isValidLockTtlHours(ttlHours) {
  *
  * **The two consumers, and why they must not drift apart:**
  *
- *   - `scripts/lib/session-lock.mjs` `parseLock()` — the lock manager's own
+ *   - `scripts/lib/session-lock/staleness.mjs` `parseLock()` — the lock manager's own
  *     reader; a value that fails this predicate is `null` there.
  *   - `scripts/lib/session-identity/own-session.mjs` `readLockIds()` — the
  *     dependency-free stand-in that reads the same two ids out of the same

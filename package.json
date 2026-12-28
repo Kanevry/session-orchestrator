@@ -1,6 +1,6 @@
 {
   "name": "session-orchestrator",
-  "version": "5.32.1",
+  "version": "5.33.0",
   "description": "Your AI coding agent, with a plan, a check and a memory. Free and open source (MIT license). For Claude Code, Codex CLI, Cursor and Pi.",
   "author": "Bernhard Götzendorfer",
   "type": "module",
@@ -72,7 +72,6 @@
     "!scripts/structure-map.mjs",
     "!scripts/wait-for-npm-version.mjs",
     "!scripts/lib/fleet-checkin-audit.mjs",
-    "!scripts/lib/gitlab-ops/stale-mr-sweep.mjs",
     "!scripts/lib/guard-probe/git-effect.mjs",
     "!scripts/desk-notify.mjs",
     "!scripts/fleet-checkin-audit.mjs",

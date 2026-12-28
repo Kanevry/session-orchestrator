@@ -282,9 +282,8 @@ export function setOutcome(contents, outcome) {
 //
 // They live in this barrel rather than in `state-md/`: the barrel is the
 // documented entry point for STATE.md work, and the edge barrel → session-lock
-// already exists (state-md/frontmatter-mutators.mjs imports `withStateMdLock`
-// from it), so no cycle is created — session-lock.mjs imports nothing from
-// this module or its submodules.
+// creates no cycle — session-lock.mjs imports nothing from this module or its
+// submodules.
 // ---------------------------------------------------------------------------
 
 /**

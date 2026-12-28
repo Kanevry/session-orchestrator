@@ -273,7 +273,7 @@ function formatLoopDenyReason(config, { lane = 'loop' } = {}) {
  *
  * @param {{ projectDir: string, sessionId: string|null,
  *           state: { count: number, exempt: number, overflow: object[], sessionId: string|null },
- *           chargeable: Array<{ text: string, title: string|null, description: string|null,
+ *           chargeable: Array<{ text: string, tokens: Array<{ text: string, quoted: boolean, parts?: object[] }>, title: string|null, description: string|null,
  *                               descriptionFile: string|null, repo: string|null,
  *                               confidentiality: boolean|null, openStated: boolean,
  *                               shape: { host: string }, cwdChanged: boolean }>,
@@ -282,7 +282,7 @@ function formatLoopDenyReason(config, { lane = 'loop' } = {}) {
  *           now?: string }} opts
  * @returns {{ count: number, max: number, overflowPath: string,
  *             overflowSink: string, overflowCount: number,
- *             parked: number, withheld: number, host: string|undefined }}
+ *             parked: number, withheld: number, hosts: string[] }}
  */
 function parkOverflow({
   projectDir,
@@ -306,7 +306,9 @@ function parkOverflow({
       cwdChanged: s.cwdChanged,
       confidentiality: s.confidentiality,
       openStated: s.openStated,
-      command: s.text,
+      // Without heredocs (quoted, no `parts`): the lexer hangs one on the last command
+      // of its line, so here may stand the text of a neighbour.
+      command: s.tokens.filter((t) => t.parts || !t.quoted).map((t) => t.text).join(' '),
       at: now,
     });
     if (record.confidential === false) state.overflow.push(record);
@@ -322,7 +324,7 @@ function parkOverflow({
     overflowCount: state.overflow.length,
     parked,
     withheld: withheld.length,
-    host: withheld[0]?.shape.host,
+    hosts: [...new Set(withheld.map((s) => s.shape.host))],
   };
 }
 

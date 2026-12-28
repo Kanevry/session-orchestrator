@@ -45,32 +45,10 @@ import { parseArgs } from 'node:util';
 import { isMainModule } from './is-main-module.mjs';
 import { resolveRepoSpec } from './vcs-repo-spec.mjs';
 import { execFileSync } from './native-command.mjs';
+import { runCli } from './vcs/port.mjs';
 
 /** Regex that matches any `status:*` label name. */
 const STATUS_LABEL_RE = /^status:/;
-
-/**
- * Run a CLI command and return { ok, stdout, stderr }. Never throws.
- *
- * @param {string} cmd
- * @param {string[]} args
- * @param {typeof execFileSync} [execFile] injectable executor (tests)
- * @returns {{ ok: boolean, stdout: string, stderr: string }}
- */
-function runCli(cmd, args, execFile = execFileSync) {
-  try {
-    const stdout = execFile(cmd, args, {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    return { ok: true, stdout: String(stdout ?? ''), stderr: '' };
-  } catch (err) {
-    const stderr =
-      err && err.stderr ? String(err.stderr) : err && err.message ? String(err.message) : 'unknown error';
-    const stdout = err && err.stdout ? String(err.stdout) : '';
-    return { ok: false, stdout, stderr };
-  }
-}
 
 /**
  * Read an issue as JSON via `glab issue view --output json` (every field) or

@@ -177,8 +177,10 @@ for (const command of ['Get-Content .env', 'gc .env', 'type .env', 'Get-ChildIte
   "gci Env: -Exclude '-Name'", "Get-ChildItem Env: -Filter '-Name'", 'Get-ChildItem Env: "-Name"', 'Get-ChildItem Env: -Name | % { (Get-Item "Env:$_").Value }',
   // Script blocks, parenthesised and subexpression forms, and .NET file reads.
   'if ($true) { Get-ChildItem Env: }', 'if ($true) { Write-Output $env:GITHUB_TOKEN }', 'if ($true) { $env:GITHUB_TOKEN }', '1..1 | % { gc .env }', '(Get-ChildItem Env:).Value', '$(Get-ChildItem Env:)', '@(Get-Content .env)', "[IO.File]::ReadAllText('.env')", 'Write-Output ([System.IO.File]::ReadAllLines("$PWD\\.env.local"))',
-  // An assignment does not catch what a block writes to the host, and a condition ends at its statement.
-  '$x = if ($true) { Write-Host $env:GITHUB_TOKEN } else { 1 }', '$x = if ($true) { 1 }; gc .env', "do { 1 } while (0); [IO.File]::ReadAllText('.env')"]) {
+  // An assignment does not catch what a block writes to the host, and a condition ends before its block and at its statement.
+  '$x = if ($true) { Write-Host $env:GITHUB_TOKEN } else { 1 }', "if ($true) { [IO.File]::ReadAllText('.env') }", "do { 1 } while (0); [IO.File]::ReadAllText('.env')",
+  // The parentheses of a method call are no group around the read: the call prints the content, `.Length` comes after.
+  "[Console]::WriteLine([IO.File]::ReadAllText('.env')).Length"]) {
   test(`PowerShell ${command} is refused like cat .env; core never runs`, opts(), async ($, on) => {
     const w = world(on)
     expect(JSON.stringify(await $.tool.call(powershell(command)))).toContain('sec008')

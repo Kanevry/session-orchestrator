@@ -592,9 +592,14 @@ function readBufferOrNull(p) {
   }
 }
 
-// A baseline may prepend an import to existing project instructions.
-// Any content besides the import belongs in the comparison.
-function isAgentsPointer(claude) {
+/**
+ * Is this CLAUDE.md nothing but an `@AGENTS.md` import?
+ * A baseline may prepend an import to existing project instructions.
+ * Any content besides the import belongs in the comparison.
+ * @param {Buffer} claude
+ * @returns {boolean}
+ */
+export function isAgentsPointer(claude) {
   return /^@(?:\.\/)?AGENTS\.md$/.test(claude.toString('utf8').trim());
 }
 

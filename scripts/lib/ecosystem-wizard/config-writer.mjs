@@ -5,6 +5,8 @@
 
 import { existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { isAgentsPointer } from '../claude-md-budget-lint.mjs';
+import { resolveInstructionFile } from '../common.mjs';
 import { configEditTarget } from '../config/edit-target.mjs';
 import {
   findSessionConfigBlock,
@@ -152,16 +154,21 @@ function _buildEcosystemSnippetLines(config) {
 }
 
 /**
- * Resolves the config file path (CLAUDE.md or AGENTS.md).
+ * Resolves the config file to write to (CLAUDE.md or AGENTS.md). Empty files
+ * count as absent. A CLAUDE.md that only imports AGENTS.md is never the target:
+ * the block goes to AGENTS.md, or nowhere when that file is missing or empty.
  * @param {string} repoRoot
  * @returns {string|null}
  */
 export function resolveConfigFile(repoRoot) {
-  const claude = join(repoRoot, 'CLAUDE.md');
-  const agents = join(repoRoot, 'AGENTS.md');
-  if (existsSync(claude)) return claude;
-  if (existsSync(agents)) return agents;
-  return null;
+  const found = resolveInstructionFile(repoRoot);
+  if (found?.kind !== 'claude') return found?.path ?? null;
+  try {
+    if (isAgentsPointer(readFileSync(found.path))) return found.other;
+  } catch {
+    // Unreadable: keep the path, the writer reports the error.
+  }
+  return found.path;
 }
 
 /**

@@ -86,7 +86,7 @@ Read by: `skills/session-start/SKILL.md` (Phase 4.5), `skills/session-plan/SKILL
 ```yaml
 vcs: gitlab                            # github | gitlab — auto-detected from remote when unset
 gitlab-host: gitlab.example.com        # only if remote URL doesn't expose it
-mirror: github                         # session-end pushes to the `github` remote (none | github | curated; absent = push if remote exists; curated = public snapshot via scripts/github-export.mjs)
+mirror: github                         # session-end pushes main to the `github` remote (none | github | curated; absent = nothing is pushed; curated = public snapshot via scripts/github-export.mjs)
 cross-repos: [related-repo-1]          # bare name → ~/Projects/<name>; `/` or `~/` = path; rule: session-config-reference.md § cross-repos
 pencil: path/to/design.pen             # design-code alignment input
 ecosystem-health: true                 # toggle health-endpoint probes
@@ -146,7 +146,7 @@ issue-budget:
   small-findings: issue                # issue | collect (low and medium follow-ups go into the one collector issue)
 ```
 
-Quantity cap, not a quality filter — `discovery-*-threshold` above cannot bound creation volume. `priority::critical`, the carryover class and `broken-window` issues are exempt. Read by: `hooks/pre-bash-issue-budget.mjs`, `scripts/lib/spiral-carryover.mjs`, `skills/session-end/SKILL.md` Phase 5 Step 3b; `rest-waves` by Phase 1.85 (`scripts/issue-balance.mjs --rest`); `small-findings` by the hook and Phase 1.85.
+Quantity cap, not a quality filter — `discovery-*-threshold` above cannot bound creation volume. `priority::critical`, the carryover class and `broken-window` issues are exempt. Read by: `hooks/pre-bash-issue-budget.mjs`, `scripts/lib/spiral-carryover.mjs`, `skills/session-end/SKILL.md` Phase 5 Step 3b; `rest-waves` by Phase 1.85 (`scripts/issue-balance.mjs --rest`); `small-findings` by the hook and Phase 1.85; the session-start budget line by `scripts/issue-balance.mjs --budget`.
 
 ## Persistence & Safety
 

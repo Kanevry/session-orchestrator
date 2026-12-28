@@ -151,7 +151,7 @@ After reload, use the same commands:
 | Aspect | Claude Code | Codex | Pi |
 |---|---|---|---|
 | Package format | Claude plugin manifest | Codex plugin manifest | `package.json.pi` package |
-| Config file | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` preferred; `CLAUDE.md` supported |
+| Config file | `AGENTS.md`; `CLAUDE.md` still supported | `AGENTS.md` | `AGENTS.md` preferred; `CLAUDE.md` supported |
 | State directory | `.claude/` | `.codex/` | `.pi/` |
 | Tool guard event | `PreToolUse` | `PreToolUse` | `tool_call` bridge |
 | Agent dispatch | Native Agent tool | Codex subagents / typed roles | Sequential v1 |
