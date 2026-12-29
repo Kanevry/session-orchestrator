@@ -12,11 +12,8 @@ args-schema:
     description: "Produce complete-body proposal in .orchestrator/pending-dream.md, no mutations."
   - flag: --apply-pending
     description: "Consume .orchestrator/pending-dream.md (atomic apply)."
-description: >
-  Use this skill when performing manual memory consolidation (Dream-equivalent). Reviews, consolidates, and prunes memory files
-  under ~/.claude/projects/*/memory/. Run after major refactors, every 5+ sessions, or when memory
-  quality degrades (broken links, stale references, contradictions, MEMORY.md > 200 lines).
-  Invoke with /memory-cleanup.
+description: >-
+  Use to tidy the agent memory files of a project: merge duplicates, fix broken links and contradictions, shorten MEMORY.md. After big refactors, every five sessions, or when MEMORY.md passes 200 lines. Trigger: /memory-cleanup.
 ---
 
 # Memory Cleanup — Manual Dream Process

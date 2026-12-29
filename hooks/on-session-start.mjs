@@ -1542,7 +1542,7 @@ async function main() {
 
   // Phase 4 measurement probes — the mechanical caller (#1128).
   //
-  // `skills/session-start/SKILL.md` § Phase 4 names the probes with module paths
+  // `skills/session-start/references/phase-4-*.md` name the probes with module paths
   // and entry functions (the `PROBES` registry in
   // `scripts/lib/session-start-probes.mjs` is the source of truth for the count).
   // Measured 2026-08-23 at `4f6404e` (a smaller family then), not one of them had

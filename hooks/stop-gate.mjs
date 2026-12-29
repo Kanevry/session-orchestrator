@@ -90,10 +90,11 @@
  * and says so (#1743). Not measured on a Windows host.
  */
 
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
 import { isMainModule } from '../scripts/lib/is-main-module.mjs';
+import { resolveInstructionFile } from '../scripts/lib/common.mjs';
 import { getProjectDir, linkedWorktreeSpot } from '../scripts/lib/platform.mjs';
 import { writeJsonAtomicSync } from '../scripts/lib/io.mjs';
 import { isInteractiveSession } from '../scripts/lib/telemetry/consent.mjs';
@@ -145,19 +146,17 @@ function readStdinJson() {
 }
 
 /**
- * The Session Config host file: CLAUDE.md, else AGENTS.md. Null when neither
- * exists (nothing configured, gate off). A file that exists but cannot be read
- * throws, so the caller reports it instead of treating it as "off".
+ * The first non-empty instruction file, or null if absent. CLAUDE.md before AGENTS.md:
+ * only Claude Code registers this hook, and `SO_PLATFORM` could come from settings an
+ * agent can write.
+ * Let the caller report read errors instead of treating them as "off".
  *
  * @param {string} projectDir
  * @returns {string|null}
  */
 function readConfigFile(projectDir) {
-  for (const name of ['CLAUDE.md', 'AGENTS.md']) {
-    const file = path.join(projectDir, name);
-    if (existsSync(file)) return readFileSync(file, 'utf8');
-  }
-  return null;
+  const file = resolveInstructionFile(projectDir);
+  return file ? readFileSync(file.path, 'utf8') : null;
 }
 
 /**
@@ -210,6 +209,13 @@ function readAttempts(file, maxAttempts) {
   } catch {
     return 0;
   }
+}
+
+function clearCounter(file) {
+  try {
+    // A directory may have taken the counter's place.
+    rmSync(file, { force: true, recursive: true });
+  } catch { /* Cleanup must never change the check result. */ }
 }
 
 /**
@@ -301,7 +307,7 @@ export async function decideStop(input, { env = process.env, projectDir = getPro
   }
 
   if (!failure) {
-    rmSync(counterFile, { force: true });
+    clearCounter(counterFile);
     return { code: 0 };
   }
 
@@ -321,8 +327,7 @@ export async function decideStop(input, { env = process.env, projectDir = getPro
     };
   };
   if (attempts >= cfg.maxAttempts) {
-    // recursive: a folder in place of the file must not turn this into an error.
-    rmSync(counterFile, { force: true, recursive: true });
+    clearCounter(counterFile);
     return endRed('');
   }
   // writeJsonAtomicSync creates the directory and never throws; it returns an

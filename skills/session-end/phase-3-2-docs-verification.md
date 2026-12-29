@@ -13,10 +13,11 @@ Use `scripts/lib/state-md.mjs` to parse the frontmatter safely — do NOT re-imp
 ```bash
 node --input-type=module -e "
 import {readFileSync} from 'node:fs';
-import {parseFrontmatter} from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/state-md.mjs';
+import {parseStateMd} from '${CLAUDE_PLUGIN_ROOT}/scripts/lib/state-md.mjs';
 const raw = readFileSync('<state-dir>/STATE.md', 'utf8');
-const fm = parseFrontmatter(raw);
-const tasks = fm['docs-tasks'];
+const state = parseStateMd(raw);
+if (!state) { console.error('STATE.md has no readable frontmatter'); process.exit(1); }
+const tasks = state.frontmatter['docs-tasks'];
 if (!Array.isArray(tasks)) { process.stdout.write('ABSENT'); process.exit(0); }
 process.stdout.write(JSON.stringify(tasks));
 "

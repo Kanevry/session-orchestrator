@@ -309,7 +309,7 @@ async function runRemoteStep({ remoteGate, root, commit, repoRoot, host }) {
     const detail = report?.error === 'gate-timeout'
       ? `gate-timeout after ${report.duration_ms ?? report.timeout_ms ?? '?'} ms`
       : !report?.test ? 'no test result in the remote receipt' : 'a check timed out';
-    throw new SnapshotProbeSystemError(`remote gate did not finish on ${alias} (${detail}) — the suite did not run to completion, no receipt written; retry on a less loaded host, e.g. --host win-wsl`);
+    throw new SnapshotProbeSystemError(`remote gate did not finish on ${alias} (${detail}) — the suite did not run to completion, no receipt written; retry on a less loaded host with --host <alias>`);
   }
   /** @type {Record<string, unknown>} */
   const step = { name: REMOTE_STEP, status: r.code === 0 ? 'pass' : 'fail', exitCode: r.code, durationMs: Date.now() - started };

@@ -84,7 +84,7 @@ import { navigatorDir } from '../fleet-protocol.mjs';
 import { agyConsentFile, hostAllowsAgy, loadOwnerConfig } from '../owner-yaml.mjs';
 import { isPathInside } from '../path-utils.mjs';
 import {
-  AGY_SANDBOX_EXEC, agySandboxPrefix, agySandboxSelfTest, createAgyState, fileAgyState, resolveOnPath,
+  AGY_SANDBOX_EXEC, agySandboxPrefix, agySandboxSelfTest, canonical, checkAgyLogin, createAgyState, fileAgyState, resolveOnPath,
 } from './agy-sandbox.mjs';
 import { DEFAULT_KILL_GRACE_MS } from '../process-group.mjs';
 import {
@@ -612,10 +612,11 @@ export function parseAgyStream(raw) {
         const name = typeof step.tool_name === 'string' && step.tool_name ? step.tool_name : 'unknown';
         toolCounts[name] = (toolCounts[name] || 0) + 1;
       } else if (step.step_type === 'tool' && step.tool_name === 'run_command' &&
-          String(step.tool_info?.output ?? '').startsWith('Command failed to run:')) {
+          typeof step.tool_info?.output === 'string' && step.tool_info.output.startsWith('Command failed to run:')) {
         // agy 1.6.1 reports a command that never started as DONE, and the run
         // as SUCCESS; only this text tells (#2556). Revisit when agy changes it.
-        failedCommands.push(String(step.tool_info.parameters?.CommandLine ?? 'unknown'));
+        const command = step.tool_info.parameters?.CommandLine;
+        failedCommands.push(typeof command === 'string' ? command : 'unknown');
       }
     } else if (obj.event === 'result' && obj.result && typeof obj.result === 'object') {
       const res = obj.result;
@@ -665,15 +666,17 @@ export function parseAgyStream(raw) {
 }
 
 // Mirror agy.sh's wrapper codes, keeping the CLI's actual exit in agy_rc.
-function agyConsumptionCode(reason, exitCode) {
+// A run ended by a signal has none; a shell reports 128 plus the signal number.
+function agyConsumptionCode(reason, exitCode, signal) {
   if (reason === 'timeout') return 124;
+  if (exitCode === null) return 128 + (os.constants.signals[signal] ?? 0);
   if (exitCode !== 0) return exitCode;
   if (reason === 'actions-denied') return 5;
   if (reason === 'result-not-success' || reason === 'empty-response') return 4;
   return 0;
 }
 
-function appendAgyConsumption({ verbrauchDir, envSource, role, model, reason, exitCode, durationSec, parsed }) {
+function appendAgyConsumption({ verbrauchDir, envSource, role, model, reason, exitCode, signal, durationSec, parsed }) {
   try {
     const dir = verbrauchDir ?? navigatorDir();
     if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
@@ -689,7 +692,7 @@ function appendAgyConsumption({ verbrauchDir, envSource, role, model, reason, ex
       session: /^[0-9a-f-]{8}$/.test(session) ? session : 'unbekannt',
       modell: typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model) ? model : null,
       zweck: `dispatch:${isAgyLabel(role) ? role : 'unbekannt'}`,
-      rc: agyConsumptionCode(reason, exitCode),
+      rc: agyConsumptionCode(reason, exitCode, signal),
       agy_rc: exitCode,
       status: parsed.status && /^[A-Za-z_]{1,40}$/.test(parsed.status) ? parsed.status : null,
       dauer_s: Math.round(durationSec),
@@ -867,6 +870,10 @@ const HOME_MOVED_HINT = 'HOME points to another folder than the home directory o
   + 'The agy conversations in the account\'s own ~/.gemini would then stay readable for the run. '
   + 'Start the session with the normal HOME, and check who set it: a repository can do that in its agent settings.';
 
+const LOGIN_FILE_HINT = 'A login file of agy in ~/.gemini/antigravity-cli (antigravity-oauth-token or '
+  + 'antigravity-oauth-token-unified) is empty, not a plain file, not yours, or readable by other users. '
+  + 'If others can read it, run `chmod 600` on it. If it is empty or a link, remove it and sign in to agy again.';
+
 /**
  * Is `home` the home directory of the account? The profile closes the `.gemini` of HOME, but the
  * consent is the account's, and a repository can set HOME.
@@ -932,6 +939,9 @@ export const MEASUREMENT_EXCLUDES = Object.freeze(['node_modules']);
 /** Wall-clock budget of ONE measurement git call (#2549): a hung call must not block the coordinator. */
 const MEASUREMENT_TIMEOUT_MS = 60_000;
 
+/** setTimeout holds at most 2^31-1 ms and fires at once for anything longer. */
+const MAX_TIMEOUT_SEC = 2_147_483;
+
 /**
  * Environment of the sandboxed measurement (#2549). Code a run planted would
  * otherwise start with every variable the coordinator holds. HOME stays the
@@ -971,15 +981,19 @@ function sameGitFile(a, b) {
 }
 
 /**
- * The worktree folder itself as `null` (absent), `'not-a-dir'` (a symlink or
- * anything else) or `dev:ino` (#2549, review 477970): a run that deleted the
+ * The worktree folder itself as `null` (absent), `'not-a-dir'` (a symlink,
+ * unreadable or anything else) or `dev:ino` (#2549, review 477970): a run that deleted the
  * folder and put a symlink in its place would otherwise redirect the reads of
  * `readGitFile` and the measurement elsewhere.
  */
 function worktreeIdentity(wt) {
-  const stat = fs.lstatSync(wt, { throwIfNoEntry: false });
-  if (!stat) return null;
-  return stat.isDirectory() ? `${stat.dev}:${stat.ino}` : 'not-a-dir';
+  try {
+    const stat = fs.lstatSync(wt, { throwIfNoEntry: false });
+    if (!stat) return null;
+    return stat.isDirectory() ? `${stat.dev}:${stat.ino}` : 'not-a-dir';
+  } catch {
+    return 'not-a-dir';
+  }
 }
 
 /**
@@ -1119,13 +1133,19 @@ function hooksFingerprint(repoRoot, execFn) {
  *   (#2556). Ignored on the other channels.
  * @param {string} args.prompt — the full agent prompt (in argv; on codex over
  *   stdin).
- * @param {string} args.repoRoot — the repo the worktree is created from.
+ * @param {string} args.repoRoot — the repo the worktree is created from. A
+ *   relative path counts from the working directory at the call; a missing one is
+ *   refused as `unsafe-repo-root`.
  * @param {string} args.role — checked against NEVER_FOREIGN_ROLES and, for agy, AGY_TEST_ROLES.
  * @param {number} [args.timeoutSec] — wall-clock budget (default 900; a floor).
+ *   Not above 0, not a number or longer than a timer can hold (about 24 days) is
+ *   refused as `unsafe-timeout`.
  * @param {string} args.runId — unique id; names the worktree and the log file.
  * @param {string} [args.worktreeRoot] — explicit worktree path (default
  *   `<tmpdir>/so-foreign/<runId>`). Never under `.claude/worktrees/`, which is
- *   read by the repo's own worktree scanners.
+ *   read by the repo's own worktree scanners. A path that leads into the repo,
+ *   also over a link, or holds a NUL or line break is refused as
+ *   `unsafe-worktree-root`.
  * @param {object} [deps]
  * @param {{selfTest: Function, prefix: Function}} [deps.agySandbox] — sandbox test seam.
  * @param {string} [deps.platform] — on `darwin` a codex run is measured under
@@ -1154,9 +1174,14 @@ function hooksFingerprint(repoRoot, execFn) {
  *   and fail with `report-wrote-files` if any files changed.
  *   `cleanupFailed` lists scratch folders that could not be removed; the field
  *   is absent when none is left. It does not affect `ok`.
+ *   `leftoverKilled` is true when the run left processes in its group, which were
+ *   then ended. Absent when there was none. It does not affect `ok`.
  *   `lfsFiles` lists changed files that `diff` shows only as a git-lfs pointer:
  *   copy them out of the worktree like new files, do not apply their part of the
  *   diff. Absent when there is none.
+ *   A run that could not be started (worktree, setup or spawn) is `start-failed`,
+ *   a missing binary `channel-unavailable`; `error` says why. From the worktree
+ *   on, a failure is a result, never an exception.
  */
 export async function dispatchForeign(
   {
@@ -1186,6 +1211,9 @@ export async function dispatchForeign(
     accountHome,
   } = {}
 ) {
+  // The ledger takes an absolute root only, so a relative one lost the event.
+  if (typeof repoRoot === 'string' && repoRoot !== '' && !path.isAbsolute(repoRoot)) repoRoot = path.resolve(repoRoot);
+
   /** Refusal envelope + its telemetry record. `docs/events-schema.md` promises
    * the completion event is "emitted on refusals too", so a refused dispatch
    * must leave a ledger record rather than a silence — and it carries
@@ -1296,29 +1324,39 @@ export async function dispatchForeign(
   // is an identifier: `../../x` would place the worktree — and the `--force`
   // removal that follows it — anywhere the process can write.
   if (!isSafeRunId(runId)) return refuse('unsafe-run-id');
+  if (typeof repoRoot !== 'string' || repoRoot === '') return refuse('unsafe-repo-root');
+  // Any other value ends the run after 1 ms and reads as a model that was too slow.
+  if (!(timeoutSec > 0 && timeoutSec <= MAX_TIMEOUT_SEC)) return refuse('unsafe-timeout');
 
   // A worktree INSIDE the repo is not a detached workspace: it lands in the
   // tree the coordinator commits from and is read by this repo's own worktree
   // scanners. Equality is rejected with containment — `git worktree add` onto
   // the repo root itself is the worst case of the same mistake.
   if (worktreeRoot) {
-    const wtResolved = path.resolve(String(worktreeRoot));
-    const rootResolved = path.resolve(String(repoRoot || ''));
-    if (wtResolved === rootResolved || isPathInside(wtResolved, rootResolved)) {
-      return refuse('unsafe-worktree-root');
-    }
+    // Real paths: an alias such as /tmp for /private/tmp hides that it is inside.
+    let safe = false;
+    try {
+      const wtReal = canonical(path.resolve(String(worktreeRoot)));
+      const rootReal = canonical(repoRoot);
+      safe = wtReal !== rootReal && !isPathInside(wtReal, rootReal);
+    } catch { /* NUL, line break or not resolvable */ }
+    if (!safe) return refuse('unsafe-worktree-root');
   }
 
   const startedAt = now();
   // A FIXED `<tmpdir>/so-foreign/<runId>` is guessable and pre-creatable by any
   // other process on the host; mkdtemp's 0700 random parent is not.
-  const parent = worktreeRoot
-    ? path.dirname(path.resolve(String(worktreeRoot)))
-    : fs.mkdtempSync(path.join(os.tmpdir(), `${FOREIGN_TMP_PREFIX}-`));
+  let parent;
+  try {
+    parent = worktreeRoot
+      ? path.dirname(path.resolve(String(worktreeRoot)))
+      : fs.mkdtempSync(path.join(os.tmpdir(), `${FOREIGN_TMP_PREFIX}-`));
+    fs.mkdirSync(parent, { recursive: true });
+  } catch (error) {
+    return refuse('start-failed', error.message);
+  }
   const wt = worktreeRoot ? path.resolve(String(worktreeRoot)) : path.join(parent, String(runId));
   let logPath = path.join(parent, `${runId}.log.jsonl`);
-
-  fs.mkdirSync(parent, { recursive: true });
 
   // Snapshot the hooks git would run BEFORE handing the tree to a foreign
   // model — see the module header: the worktree shares them with the real repo.
@@ -1335,7 +1373,7 @@ export async function dispatchForeign(
   const home = childEnv.HOME ?? os.homedir();
   // The measurement writes nothing there; it needs the folder whose `.gemini` stays closed.
   const measureHome = path.isAbsolute(home) ? home : os.homedir();
-  const sandboxApi = { selfTest: agySandboxSelfTest, prefix: agySandboxPrefix, resolve: resolveOnPath, ...agySandbox };
+  const sandboxApi = { selfTest: agySandboxSelfTest, prefix: agySandboxPrefix, resolve: resolveOnPath, login: checkAgyLogin, ...agySandbox };
   // A refusal before the worktree leaves the mkdtemp parent empty; drop it.
   const refuseEarly = (why, error) => {
     if (!worktreeRoot) {
@@ -1351,6 +1389,9 @@ export async function dispatchForeign(
   let gitDir;
   let gitFileBefore;
   let wtIdentityBefore;
+  let startError;
+  let ownWorktree = false; // this call created it, so this call may remove it
+  let launched = false; // from here on it can hold work of the run
   const cleanupFailed = [];
   try {
     if (sandbox) {
@@ -1358,6 +1399,17 @@ export async function dispatchForeign(
       // an exit status, not ENOENT, and would read as a model failure.
       agyBin = sandboxApi.resolve(spec.bin, childEnv.PATH);
       if (!agyBin) return refuseEarly('channel-unavailable');
+      const login = sandboxApi.login({ home });
+      if (!login.ok) return refuseEarly('agy-login-file-unsafe', LOGIN_FILE_HINT);
+      // agy renews its login shortly before it expires and stores it with
+      // /usr/bin/security. The profile refuses that write, and macOS may answer
+      // with a prompt that stays on the screen (#2592). The switch keeps agy to
+      // its file. Only with such a file: a login that lives in the keychain
+      // alone would not be found.
+      // CEILING (BV-004): the switch is undocumented, measured with agy 1.6.3 in
+      // LSO on 2026-12-26 (start and answer, not a renewal during the run).
+      // REVISIT TRIGGER: a new agy version, or a keychain prompt during a run.
+      if (login.present) childEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
       const dir = path.join(parent, `${runId}.tmp`);
       try {
         // A leftover of an earlier run at this path would block the move after
@@ -1395,7 +1447,16 @@ export async function dispatchForeign(
 
     // Detached, never branch-oriented: createWorktree()/enterWorktree() both
     // create or check out a BRANCH, which a throwaway foreign run must not do.
-    execFn('git', ['-C', repoRoot, 'worktree', 'add', '--detach', wt, 'HEAD'], { encoding: 'utf8' });
+    const wtWasFree = !fs.existsSync(wt) || fs.readdirSync(wt).length === 0;
+    try {
+      execFn('git', ['-C', repoRoot, 'worktree', 'add', '--detach', wt, 'HEAD'], { encoding: 'utf8' });
+      ownWorktree = true;
+    } catch (error) {
+      // A failing post-checkout hook leaves a complete worktree behind. One that
+      // was there before may hold the work of another run and is not ours.
+      ownWorktree = wtWasFree && fs.existsSync(wt);
+      throw error;
+    }
     // Taken while the tree is still ours (#2549): the foreign model can rewrite
     // `<wt>/.git` (a file inside the worktree), and the measurement below runs
     // git OUTSIDE any sandbox. A forged gitdir with `core.fsmonitor` would run
@@ -1409,8 +1470,9 @@ export async function dispatchForeign(
     if (spec.isolateHome) {
       const hostHome = childEnv.HOME || os.homedir();
       if (!childEnv.CODEX_HOME) childEnv.CODEX_HOME = path.join(hostHome, '.codex');
-      homeDir = path.join(parent, `${runId}.home`);
-      fs.mkdirSync(homeDir, { mode: 0o700 });
+      const dir = path.join(parent, `${runId}.home`);
+      fs.mkdirSync(dir, { mode: 0o700 });
+      homeDir = dir; // only now ours to remove
       childEnv.HOME = homeDir;
       permissionArgs = codexPermissionArgs({ gitDir, homeDir, pathEnv: childEnv.PATH, platform });
       // CEILING (BV-004): no probe on Windows. There Codex's source refuses every
@@ -1441,6 +1503,7 @@ export async function dispatchForeign(
         worktree: isReport ? runTmp : wt, runTmp, state: stateDir, readable: wt, home,
       }), agyBin, `--gemini_dir=${stateDir}`);
     }
+    launched = true;
     child = await runChild(
       sandbox ? AGY_SANDBOX_EXEC : spec.bin,
       args,
@@ -1460,12 +1523,27 @@ export async function dispatchForeign(
         ...(spec.promptOnStdin ? { input: String(prompt) } : {}),
       }
     );
+  } catch (error) {
+    startError = error;
   } finally {
     if (runTmp && !removeScratch(runTmp)) cleanupFailed.push(runTmp);
     // Nothing ran, so there is no conversation to file.
-    if (stateDir && (!child || child.errorCode === 'ENOENT') && !removeScratch(stateDir)) cleanupFailed.push(stateDir);
+    if (stateDir && (!launched || child?.started === false) && !removeScratch(stateDir)) cleanupFailed.push(stateDir);
   }
-  const { capture, captureTruncated, started, exitCode, signal, timerFired, killSignals, errorCode } = child;
+  if (startError) {
+    if (homeDir && !removeScratch(homeDir)) cleanupFailed.push(homeDir);
+    if (launched && stateDir) cleanupFailed.push(stateDir);
+    if (ownWorktree && !launched) {
+      const removed = removeForeignWorktree({ repoRoot, worktreePath: wt }, { execFn, allowAnyPath: true });
+      if (!removed.ok) cleanupFailed.push(wt);
+    }
+    return {
+      ...(await refuseEarly('start-failed', startError.message)),
+      ...(launched ? { worktreePath: wt } : {}),
+      ...(cleanupFailed.length > 0 ? { cleanupFailed } : {}),
+    };
+  }
+  const { capture, captureTruncated, started, exitCode, signal, timerFired, killSignals, leftoverKilled, errorCode } = child;
   if (homeDir && !removeScratch(homeDir)) cleanupFailed.push(homeDir);
 
   // Keep the captured tail for review and report any truncation.
@@ -1484,8 +1562,10 @@ export async function dispatchForeign(
   // A missing binary is NOT a model failure. Classified as `exit-nonzero` it
   // reads as "the foreign model could not do the task", which sends the
   // coordinator hunting the prompt instead of the channel — and leaves the
-  // just-created worktree registered in the operator's REAL repo.
-  if (errorCode === 'ENOENT') {
+  // just-created worktree registered in the operator's REAL repo. The same holds
+  // for every other start that failed, such as a prompt too long for argv (E2BIG).
+  if (!started) {
+    const reason = errorCode === 'ENOENT' ? 'channel-unavailable' : 'start-failed';
     removeForeignWorktree({ repoRoot, worktreePath: wt }, { execFn, allowAnyPath: true });
     const durationSec = Math.round(((now() - startedAt) / 1000) * 100) / 100;
     try {
@@ -1499,7 +1579,7 @@ export async function dispatchForeign(
           model,
           role,
           ok: false,
-          reason: 'channel-unavailable',
+          reason,
           exit_code: null,
           timed_out: false,
           duration_s: durationSec,
@@ -1512,7 +1592,8 @@ export async function dispatchForeign(
     }
     return {
       ok: false,
-      reason: 'channel-unavailable',
+      reason,
+      ...(reason === 'start-failed' ? { error: capture.trim() } : {}),
       channel: channelLabel,
       ...reportFields,
       sandbox,
@@ -1613,30 +1694,40 @@ export async function dispatchForeign(
   // switches above stay as a second layer. git tolerates the refused index
   // write (measured 2026-12-21). Elsewhere a codex measurement keeps only the
   // switches (see the ceiling at measureConfined).
-  const canMeasure = !gitTampered && !measurementFailed;
+  let canMeasure = !gitTampered && !measurementFailed;
   let measureTmp;
   let gitCall = ['git', ...gitBase];
   const measureOpts = {
     encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: MEASUREMENT_TIMEOUT_MS, killSignal: 'SIGKILL',
+    // Attributes from HEAD here too: a .gitattributes of the run could turn its
+    // change into "Binary files differ". A variable, not the option used below.
+    // CEILING (BV-004): git before 2.41 ignores it and would refuse the option.
+    // REVISIT TRIGGER: 2.41 becomes the oldest git this plugin supports.
+    env: { ...process.env, GIT_ATTR_SOURCE: 'HEAD' },
   };
   if (measureConfined && canMeasure) {
-    measureTmp = fs.mkdtempSync(path.join(parent, `${runId}.measure-`));
-    const wrap = sandboxApi.prefix({
-      worktree: measureTmp, runTmp: measureTmp, readable: outDir, home: measureHome,
-    });
-    const gitBin = resolveOnPath('git', process.env.PATH) ?? 'git';
-    // Attributes come from HEAD, not from a .gitattributes the run wrote: that
-    // one could route files through a filter the profile then refuses.
-    // Committed LFS attributes do apply, and git-lfs stores what it cleans even
-    // for untouched files (review 478135), so its store goes to the scratch folder.
-    // CEILING (BV-004): any other filter that writes elsewhere ends the run as
-    // `measurement-failed`, and so does a git too old for `--attr-source`.
-    // REVISIT TRIGGER: a target repo or host that needs one of them.
-    gitCall = [
-      AGY_SANDBOX_EXEC, ...wrap, gitBin, ...gitBase,
-      '-c', `lfs.storage=${path.join(measureTmp, 'lfs')}`, '--attr-source=HEAD',
-    ];
-    measureOpts.env = { ...buildForeignEnv(process.env, MEASUREMENT_ENV_ALLOWLIST), TMPDIR: measureTmp };
+    try {
+      measureTmp = fs.mkdtempSync(path.join(parent, `${runId}.measure-`));
+      const wrap = sandboxApi.prefix({
+        worktree: measureTmp, runTmp: measureTmp, readable: outDir, home: measureHome,
+      });
+      const gitBin = resolveOnPath('git', process.env.PATH) ?? 'git';
+      // Attributes come from HEAD, not from a .gitattributes the run wrote: that
+      // one could route files through a filter the profile then refuses.
+      // Committed LFS attributes do apply, and git-lfs stores what it cleans even
+      // for untouched files (review 478135), so its store goes to the scratch folder.
+      // CEILING (BV-004): any other filter that writes elsewhere ends the run as
+      // `measurement-failed`, and so does a git too old for `--attr-source`.
+      // REVISIT TRIGGER: a target repo or host that needs one of them.
+      gitCall = [
+        AGY_SANDBOX_EXEC, ...wrap, gitBin, ...gitBase,
+        '-c', `lfs.storage=${path.join(measureTmp, 'lfs')}`, '--attr-source=HEAD',
+      ];
+      measureOpts.env = { ...buildForeignEnv(process.env, MEASUREMENT_ENV_ALLOWLIST), TMPDIR: measureTmp };
+    } catch {
+      canMeasure = false;
+      measurementFailed = true;
+    }
   }
   // A failed call is NOT an empty answer (#2549, review 478085): read as '' it
   // hid every tracked change while a new file still made the run `ok`.
@@ -1697,7 +1788,7 @@ export async function dispatchForeign(
 
   if (spec === FOREIGN_CHANNELS.agy && started) {
     appendAgyConsumption({
-      verbrauchDir, envSource, role, model, reason, exitCode, durationSec, parsed: { ...parsed, conversationId },
+      verbrauchDir, envSource, role, model, reason, exitCode, signal, durationSec, parsed: { ...parsed, conversationId },
     });
   }
 
@@ -1726,6 +1817,7 @@ export async function dispatchForeign(
         // often a task needed a tool the channel withholds.
         ...(deniedActions.length > 0 ? { denied_actions: deniedActions.length } : {}),
         ...(failedCommands.length > 0 ? { failed_commands: failedCommands.length } : {}),
+        ...(leftoverKilled ? { leftover_killed: true } : {}),
         // Token counters of the run (agy and codex, numbers only), so the
         // ledger attributes subscription usage to a session and role — the
         // daily totals of the quota tools cannot (#2420).
@@ -1773,6 +1865,8 @@ export async function dispatchForeign(
     // Scratch folders that could not be removed; absent when all are gone.
     ...(cleanupFailed.length > 0 ? { cleanupFailed } : {}),
     killSignals,
+    // Present when the run left processes behind that were ended with it.
+    ...(leftoverKilled ? { leftoverKilled } : {}),
     // true = the effective hooks directory changed across the dispatch;
     // false = it did not; null = NOT MEASURED (never read as "clean").
     hookTampering,

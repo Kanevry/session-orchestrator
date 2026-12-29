@@ -130,7 +130,7 @@
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.33.0</span></span></a>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.34.1</span></span></a>
     <nav class="nav" aria-label="Main"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide">Guide</a><a href="/lead">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a></nav>
     <p class="lang"><a href="/" aria-current="page" lang="en">EN</a><a href="/de" lang="de">DE</a></p>
     <details class="nav-menu"><summary>Menu</summary><nav class="nav" aria-label="Mobile navigation"><a href="/guide#how-it-works">How it works</a><a href="/commands">Commands</a><a href="/guide">Guide</a><a href="/lead">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a><a class="menu-de" href="/de" lang="de" hreflang="de">Deutsch</a></nav></details>
@@ -152,11 +152,11 @@
       </div>
     </div>
 
-    <p class="sr">You type three commands along one line. /session: you say what you want, and the plan is only a dashed line. /go: nothing is built before your yes; from there the line is solid. It works in rounds, three for a feature, checked with your tests. /close: it notes what is done for next time.</p>
+    <p class="sr">You type three commands along one line. /session-orchestrator:session: you say what you want, and the plan is only a dashed line. /go: nothing is built before your yes; from there the line is solid. It works in rounds, three for a feature, checked with your tests. /close: it notes what is done for next time.</p>
     <div class="zone" id="zone">
-      <div class="st st-ask"><span class="dot run" data-t="0.08"></span><p class="lab lab-ask run" data-t="0.1"><code class="h-cmd">/session</code>Say what<br> you want.</p></div>
+      <div class="st st-ask"><span class="dot run" data-t="0.08"></span><p class="lab lab-ask run" data-t="0.1"><code class="h-cmd">/session-<wbr>orchestrator:<wbr>session</code>Say what<br> you want.</p></div>
       <div class="st st-yes" id="st-yes">
-        <button class="dot dot-yes run" id="yes" type="button" data-t="0.7" aria-expanded="true" aria-controls="yes-card" aria-label="Real line from a run: the end of /session"></button>
+        <button class="dot dot-yes run" id="yes" type="button" data-t="0.7" aria-expanded="true" aria-controls="yes-card" aria-label="Real line from a run: the end of /session-orchestrator:session"></button>
         <p class="lab lab-yes run" data-t="0.74"><code class="h-cmd">/go</code>Nothing is built<br> before your yes.</p>
         <span class="yes-card" id="yes-card" role="note"><span class="ck">Real run, shortened</span><code>Ready to execute? Use /go to begin&nbsp;…</code></span>
       </div>
@@ -174,11 +174,11 @@
     </div>
     <div class="jobs">
       <div class="job">
-        <div><p class="job-k">Tidy up<code>/session housekeeping</code></p><p class="job-n">One round, done directly.</p></div>
+        <div><p class="job-k">Tidy up<code>/session-orchestrator:<wbr>session housekeeping</code></p><p class="job-n">One round, done directly.</p></div>
         <div class="job-line" data-n="1"></div>
       </div>
       <div class="job">
-        <div><span class="tag">Start here</span><p class="job-k">Build one thing<code>/session feature</code></p><p class="job-n">Three rounds.</p></div>
+        <div><span class="tag">Start here</span><p class="job-k">Build one thing<code>/session-orchestrator:<wbr>session feature</code></p><p class="job-n">Three rounds.</p></div>
         <div class="job-line" data-n="3" data-real="1" data-fix="1">
           <div class="callout" id="callout">
             <span class="ck">Round 2 of the real run, and the loop back</span>
@@ -189,7 +189,7 @@
         </div>
       </div>
       <div class="job">
-        <div><p class="job-k">Something big<code>/session deep</code></p><p class="job-n">Four rounds, or five if it first looks around, changing nothing.</p></div>
+        <div><p class="job-k">Something big<code>/session-orchestrator:<wbr>session deep</code></p><p class="job-n">Four rounds, or five if it first looks around, changing nothing.</p></div>
         <div class="job-line" data-n="5" data-ghost="1"></div>
       </div>
     </div>
@@ -199,7 +199,7 @@
   <section class="h-sec wrap" id="next" aria-labelledby="next-h" data-group="s2">
     <div class="sec-head">
       <h2 class="h2" id="next-h">The next session continues here.</h2>
-      <p class="h-lede">Its memory is notes in your repo, in plain text: what's done, what's next, and the rules you said yes to. <code>/close</code> writes them, and your next <code>/session</code> reads them.</p>
+      <p class="h-lede">Its memory is notes in your repo, in plain text: what's done, what's next, and the rules you said yes to. <code>/close</code> writes them, and your next <code>/session-orchestrator:<wbr>session</code> reads them.</p>
     </div>
     <div class="h-proof" id="proof">
       <div class="said">

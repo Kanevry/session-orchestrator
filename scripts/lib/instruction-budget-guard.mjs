@@ -99,9 +99,11 @@
  * still compare against whatever ceiling it is given.
  */
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveInstructionFile } from './common.mjs';
+import { instructionPreference } from './platform.mjs';
 import { eventsFilePath, scanEventsBackwards } from './events.mjs';
 import {
   FRONTMATTER_NOT_AT_TOP,
@@ -635,25 +637,23 @@ export function loadInstructionBudgetConfig(repoRoot, opts = {}) {
 }
 
 /**
- * The instruction file the budget loader actually reads: `CLAUDE.md` when it
- * exists and is readable, else `AGENTS.md`, else null (#1995 F4). A
- * `CLAUDE.md` stub therefore shadows a block that lives only in `AGENTS.md` —
- * the calibrate CLI and the banner name THIS file so the operator pastes the
- * block where it is read.
+ * The calibrate CLI and banner name the active host's instruction file,
+ * even when its budget block is missing (#1995 F4).
  *
  * @param {string} [repoRoot] - default process.cwd()
  * @returns {{ name: 'CLAUDE.md' | 'AGENTS.md', path: string, content: string } | null}
  */
 export function resolveInstructionBudgetHostFile(repoRoot) {
-  for (const name of /** @type {const} */ (['CLAUDE.md', 'AGENTS.md'])) {
-    const file = join(repoRoot ?? process.cwd(), name);
-    try {
-      if (existsSync(file)) return { name, path: file, content: readFileSync(file, 'utf8') };
-    } catch {
-      // unreadable — try the next candidate
-    }
+  const root = repoRoot ?? process.cwd();
+  const prefer = instructionPreference(root);
+  const file = resolveInstructionFile(root, { prefer });
+  if (!file) return null;
+  try {
+    const name = file.kind === 'agents' ? 'AGENTS.md' : 'CLAUDE.md';
+    return { name, path: file.path, content: readFileSync(file.path, 'utf8') };
+  } catch {
+    return null;
   }
-  return null;
 }
 
 /**

@@ -1,6 +1,6 @@
 ---
 name: convergence-monitoring
-description: "Monitor iterative improvement loops for convergence. Three signals — shrinking diff, pass-rate plateau, velocity — drive a Stop/Continue/Investigate decision at each inter-wave checkpoint. Distinct from /evolve (retrospective) and session-reviewer (wave output review): convergence-monitoring answers \"are we making progress?\" not \"was the last wave correct?\". Primary consumer: /autoresearch loops and wave-executor inter-wave checkpoints."
+description: Monitor multi-wave sessions for convergence. Three signals (shrinking diff, pass-rate plateau, velocity) drive a STOP, CONTINUE, or INVESTIGATE verdict at inter-wave checkpoints. Distinct from /evolve and session-reviewer.
 disable-model-invocation: true
 ---
 

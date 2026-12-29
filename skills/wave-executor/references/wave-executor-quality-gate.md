@@ -1,6 +1,6 @@
 # Wave Executor — Inter-Wave Quality-Gate (Auto-Fix Loop, #521)
 
-> Reference of the wave-executor skill, split out of `SKILL.md` (#1246). Body moved **byte-identical**; only this header is new.
+> Reference of the wave-executor skill, split out of `SKILL.md` (#1246). Body moved **byte-identical**; since then this header and the last section, § Vault-Sync Diff Reporting (#327), were added.
 > **Sibling-file paths inside this body are relative to the parent directory, not to `references/`**: `SKILL.md` → `../SKILL.md`, `wave-loop.md` → `../wave-loop.md`, `circuit-breaker.md` → `../circuit-breaker.md`. They were deliberately NOT rewritten, so the moved bytes stay verifiable against the pre-split file.
 > Read after each wave completes, before proceeding to the next wave or session-end — see `../SKILL.md` § Inter-Wave Quality-Gate for the pointer.
 
@@ -65,3 +65,22 @@ real failure is a regression vector. The fixer prompt should explicitly say:
 
 After each quality-gate PASS, the coordinator refreshes the session-lock heartbeat via the post-wave STATE.md step. See `wave-loop.md § 3a. Post-Wave: Update STATE.md` — step 5 contains the `updateHeartbeat` instruction and best-effort framing. The `sessionId` passed to `updateHeartbeat` is the session identifier established by session-start Phase 1.2 `acquire()` and stored in `.orchestrator/session.lock` (its `session_id` field); it matches the STATE.md frontmatter `session:` field written during Pre-Wave 1b initialization.
 
+## Vault-Sync Diff Reporting (#327)
+
+Read this when the inter-wave Quality-Lite checkpoint runs vault-sync. Prefer `--mode=diff` over full enforcement: it shows only the regressions of the current wave, not issues that existed at session start.
+
+**Once a baseline exists:**
+
+```bash
+VAULT_DIR=<vault-dir> bash skills/vault-sync/validator.sh --mode diff
+```
+
+It prints the diff JSON block (`{ new_errors, resolved_errors, baseline_count, current_count, schema_hash }`) on stdout. Put a compact summary into the checkpoint output. Act on `new_errors` only; `resolved_errors` are informational.
+
+**No baseline file** at `<vault-dir>/.orchestrator/metrics/vault-sync-baseline.json` → run `--mode=baseline` once before the next wave starts, then `--mode=diff` at every later checkpoint.
+
+**Schema changed:** when the vendored schema in `validator.mjs` changes, the schema hash no longer matches. The validator falls back to full enforcement with a WARN on stderr. Re-run `--mode=baseline` manually before you resume diff mode.
+
+**Force full enforcement:** set `vault-sync.mode: full` in Session Config or pass `--mode full`. Without that, diff mode is the default once a baseline exists.
+
+Baseline file shape, diff output schema and schema-hash handling: `skills/vault-sync/SKILL.md` § Modes (#327).

@@ -319,9 +319,9 @@ export const DURATION_WINDOW_RECORDS = 50;
  * - no `reused_from` (a receipt ran nothing), no serial `rerun` and no
  *   `timed_out` (both are load, not code);
  * - one host: the one with the most records among the newest
- *   {@link DURATION_WINDOW_RECORDS}, ties to the newest (#2500 N1). M4, m5 and
- *   win-wsl differ by more than any margin here, and one machine can push
- *   under two aliases (`win-wsl` 155, `win-wsl-remote` 4 on 2026-12-17), so
+ *   {@link DURATION_WINDOW_RECORDS}, ties to the newest (#2500 N1). Hosts
+ *   differ by more than any margin here, and one machine can push under two
+ *   aliases (155 runs under one, 4 under the other on 2026-12-17), so
  *   "the host of the newest run" made a rare alias null every gate.
  *   NAMED CEILING (BV-004): aliases of one machine are not merged. REVISIT
  *   TRIGGER: the rare alias becomes the majority, or host names get a canonical

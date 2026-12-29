@@ -41,7 +41,7 @@ Do **not** hand-write a `backlogLimit` here. The window default lives once, in
 example read 50 of 89 open issues and reported `critical: 0` / `stale: 0` from the
 truncated window (fixed in `c20d4d2`).
 
-`buildLiveSignals` is the single SSOT for the Signals shape consumed by `selectMode` and by the autopilot driver protocol (see `skills/autopilot/SKILL.md § Production Wiring`). Phase 7.5 here and the autopilot in-process driver MUST go through this helper — do not inline the recipe in either call site.
+`buildLiveSignals` is the single SSOT for the Signals shape consumed by `selectMode` and by the autopilot driver protocol (see `skills/autopilot/SKILL.md` § Driver Wiring). Phase 7.5 here and the autopilot in-process driver MUST go through this helper — do not inline the recipe in either call site.
 
 **Key source bindings (Phase → field):**
 

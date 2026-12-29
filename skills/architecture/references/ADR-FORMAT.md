@@ -1,26 +1,33 @@
 # ADR Format
 
-ADRs live in `docs/adr/` and use sequential numbering: `0001-slug.md`, `0002-slug.md`, etc.
-
-Create the `docs/adr/` directory lazily — only when the first ADR is needed.
+Architecture Decision Records live in `docs/adr/` with sequential numbering: `0001-slug.md`, `0002-slug.md`, and so on. Create `docs/adr/` only when the first ADR is needed.
 
 ## Template
 
 ```md
 # {Short title of the decision}
 
-{1-3 sentences: what's the context, what did we decide, and why.}
+Status: accepted
+
+{1–3 sentences: the context, the decision, and why.}
 ```
 
-That's it. An ADR can be a single paragraph. The value is in recording *that* a decision was made and *why* — not in filling out sections.
+Keep it short. One paragraph is enough when it records *what* was decided and *why*.
 
 ## Optional sections
 
-Only include these when they add genuine value. Most ADRs won't need them.
+Add these only when they carry real value:
 
-- **Status** frontmatter (`proposed | accepted | deprecated | superseded by ADR-NNNN`) — useful when decisions are revisited
-- **Considered Options** — only when the rejected alternatives are worth remembering
-- **Consequences** — only when non-obvious downstream effects need to be called out
+- **Considered Options:** rejected alternatives worth remembering so they are not re-proposed.
+- **Consequences:** non-obvious downstream effects.
+
+## When a decision changes
+
+An outdated ADR is **never deleted**.
+
+1. Write a new ADR with the next sequential number and mention the replaced approach under **Considered Options**.
+2. Update the outdated ADR's `Status:` line to link directly to the new record:
+   `Status: superseded by [ADR-NNNN](./NNNN-slug.md)`
 
 ## Numbering
 
@@ -28,20 +35,20 @@ Scan `docs/adr/` for the highest existing number and increment by one.
 
 ## When to offer an ADR
 
-All three of these must be true:
+Offer an ADR only when all three hold:
 
-1. **Hard to reverse** — the cost of changing your mind later is meaningful
-2. **Surprising without context** — a future reader will look at the code and wonder "why on earth did they do it this way?"
-3. **The result of a real trade-off** — there were genuine alternatives and you picked one for specific reasons
+1. **Hard to reverse:** changing course later carries real cost.
+2. **Surprising without context:** a future reader would ask why it was done this way.
+3. **Real trade-off:** genuine alternatives existed and were rejected for specific reasons.
 
-If a decision is easy to reverse, skip it — you'll just reverse it. If it's not surprising, nobody will wonder why. If there was no real alternative, there's nothing to record beyond "we did the obvious thing."
+Skip easy-to-reverse or obvious choices.
 
 ### What qualifies
 
-- **Architectural shape.** "We're using a monorepo." "The write model is event-sourced, the read model is projected into Postgres."
-- **Integration patterns between contexts.** "Ordering and Billing communicate via domain events, not synchronous HTTP."
-- **Technology choices that carry lock-in.** Database, message bus, auth provider, deployment target. Not every library — just the ones that would take a quarter to swap out.
-- **Boundary and scope decisions.** "Customer data is owned by the Customer context; other contexts reference it by ID only." The explicit no-s are as valuable as the yes-s.
-- **Deliberate deviations from the obvious path.** "We're using manual SQL instead of an ORM because X." Anything where a reasonable reader would assume the opposite. These stop the next engineer from "fixing" something that was deliberate.
-- **Constraints not visible in the code.** "We can't use AWS because of compliance requirements." "Response times must be under 200ms because of the partner API contract."
-- **Rejected alternatives when the rejection is non-obvious.** If you considered GraphQL and picked REST for subtle reasons, record it — otherwise someone will suggest GraphQL again in six months.
+- **Architectural shape:** monorepo vs polyrepo, event-sourced write model, read projections.
+- **Cross-context integration:** async domain events instead of synchronous HTTP.
+- **High-lock-in technology:** database, message bus, auth provider, deployment target.
+- **Scope and ownership limits:** which context owns which data and what other contexts must not touch.
+- **Deliberate deviations:** manual SQL instead of an ORM so nobody later "fixes" an intentional choice.
+- **Invisible constraints:** compliance rules or partner latency limits not evident in code.
+- **Non-obvious rejections:** why a plausible alternative was ruled out.

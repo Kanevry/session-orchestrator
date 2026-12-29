@@ -1,33 +1,29 @@
 ---
 name: harness-audit
-description: Run the harness audit and report the rubric score for this repository
+description: Run harness audit and report this repository's rubric score.
 user-invocable: true
+disable-model-invocation: true
 model: inherit
 ---
+
 # Harness Audit
 
-> **Plugin root:** `${CLAUDE_PLUGIN_ROOT}`. Claude Code replaces this with the plugin's absolute path when it loads this file. Where it appears unreplaced — in a file this skill reads with the Read tool, or on Codex, Cursor or Pi — the plugin root is the directory that contains this skill's `skills/` folder (two levels above the folder of this SKILL.md). Write that absolute path literally into every command that starts a plugin script: the Bash tool has no plugin variable, and shell variables do not survive between tool calls.
+> **Plugin root:** `${CLAUDE_PLUGIN_ROOT}`. Where unreplaced (Read tool, Codex, Cursor, Pi), resolve two levels above this file's directory and write that absolute path literally in commands.
 
 ## Invocation
 
-`/harness-audit` takes no arguments — `$ARGUMENTS` is always ignored; anything passed is discarded without a warning. Run the audit exactly as described below and report the rubric score.
-
-The user wants to audit this repository against the session-orchestrator harness rubric. There are no arguments.
-
-Run the audit script and surface the results:
+Ignore `$ARGUMENTS` without warning. Run:
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/scripts/harness-audit.mjs"
 ```
 
-The script writes a concise human-readable summary to stderr and emits a JSON record to stdout. Capture both:
+The script writes a summary to stderr, JSON to stdout, and appends the JSON record to `.orchestrator/metrics/audit.jsonl` automatically.
 
-1. Print the stderr summary verbatim so the user sees it immediately.
-2. Parse the stdout JSON and report:
-   - `summary.overall_band` — `healthy`, `warn`, or `critical`
-   - `summary.overall_mean_0_10` — the numeric score
-   - Any category with `score_0_10 < 7`, listing its name and score
+1. Print stderr verbatim.
+2. Parse stdout JSON and report:
+   - `summary.overall_band` (`healthy`, `warn`, or `critical`)
+   - `summary.overall_mean_0_10`
+   - Any category with `score_0_10 < 7` (name and score)
 
-The full JSON record is also appended automatically to `.orchestrator/metrics/audit.jsonl` by the script — no additional action needed.
-
-If the script exits non-zero, report the error output to the user verbatim. Do not interpret or retry.
+On non-zero exit, report error output verbatim. Do not interpret or retry.

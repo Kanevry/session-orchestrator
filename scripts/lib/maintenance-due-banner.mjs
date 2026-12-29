@@ -81,6 +81,7 @@ import { sweepExpiredLearnings } from './learnings/expiry-sweep.mjs';
 import { shouldDispatchAutoDialectic } from './auto-dialectic.mjs';
 import { shouldDispatchAutoDream } from './auto-dream.mjs';
 import { resolveMemoryDir } from './memory-paths.mjs';
+import { typedCommand } from './platform.mjs';
 import { resolveLedgerPath } from './ledger-path.mjs';
 import { readCanonicalSessions, isMeasuredSession } from './sessions-canonical.mjs';
 import {
@@ -810,7 +811,7 @@ export async function checkMaintenanceDue(opts = {}) {
       `⚠ maintenance due: ${computed.due.length} of ${computed.total}` +
       (detail ? ` (${detail})` : '') +
       unknown +
-      ' — run /session housekeeping.' +
+      ` — run ${typedCommand('session housekeeping')}.` +
       (deadLine ? `\n${deadLine}` : '');
 
     return { severity: 'warn', message, ...facts };

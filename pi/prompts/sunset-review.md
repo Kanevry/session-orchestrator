@@ -1,5 +1,5 @@
 ---
-description: Use /sunset-review to find unused or stale skills, agents and commands. Compare dispatch starts with static references and report candidates for investigation, demotion or retirement in Markdown and JSON. Review quarterly. Never delete anything automatically.
+description: "Use /sunset-review to find unused or stale skills, agents and commands. Compares telemetry and static references, reporting investigate, demote or retire candidates in Markdown and JSON. Quarterly; never auto-deletes."
 argument-hint: "[--kind skill|agent|command] [--window-days N]"
 ---
 

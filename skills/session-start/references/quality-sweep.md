@@ -1,6 +1,6 @@
 # Housekeeping step: quality sweep (#2391)
 
-The last step of the housekeeping maintenance loop. It turns the scattered quality checks — dependency CVEs, outdated packages, complexity, dead code, architectural friction, repo compliance — into one pass that leaves a record. It has no command of its own: it runs inside `/session housekeeping`.
+Step 9 of the housekeeping maintenance loop. It turns the scattered quality checks — dependency CVEs, outdated packages, complexity, dead code, architectural friction, repo compliance — into one pass that leaves a record. It has no command of its own: it runs inside `/session housekeeping`.
 
 ## When it runs
 
@@ -33,7 +33,7 @@ Show any stderr warning (an unknown value was ignored) to the operator. If the c
 1. **Collect.** Run in this order and keep every finding with its source:
    1. `/security deps` — pipe through `scripts/security-emit.mjs` as that skill describes. Check `fixedIn` even for `fix-now` findings. A patched version may be unavailable.
    2. `/discovery` in embedded mode with scope `arch,infra,code`, keeping only the probes `dependency-security`, `outdated-dependencies`, `complexity-hotspots`, `dead-code` and `architectural-friction` (the scope arguments select categories, not single probes; drop the other probes' findings).
-   3. `/repo-audit`.
+   3. `/repo-audit`: read `skills/repo-audit/SKILL.md` under the plugin root and follow it. The Skill tool does not start it.
    4. `node "${CLAUDE_PLUGIN_ROOT}/scripts/quality-pulse.mjs" --json` — include the overdue checks and the trend in `gate_durations.gates` in the summary. When `regression` is `null`, report its reason.
 
    A source that cannot run (a missing tool, no lockfile) is named in the summary with its reason; it is not a finding.

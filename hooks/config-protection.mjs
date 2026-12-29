@@ -41,10 +41,10 @@
  *      edit loosens a gate, one stderr line says it was ignored; the verdict
  *      does not change.
  *   3. mode (#2371): a checked-in `config-protection.mode` can only tighten.
- *      The effective mode is the stricter of the working copy and the committed
- *      state (HEAD), so rewriting `strict` to `warn` in the working copy changes
- *      nothing; an Edit/Write of the instruction file that lowers the mode in
- *      effect is itself judged as a loosening. Downgrading is host-local only:
+ *      It is strict when CLAUDE.md or AGENTS.md sets it, in the working copy or
+ *      in the committed state (HEAD), on every host (#2416). An Edit/Write that
+ *      leaves neither working-copy file strict, where one was, is itself judged
+ *      as a loosening. Downgrading is host-local only:
  *      `SO_CONFIG_PROTECTION_MODE=warn` in the launch environment. The same
  *      value from the `env` of `.claude/settings*.json` is ignored with one
  *      stderr line (#2398): an agent can write that file.
@@ -66,6 +66,7 @@ import { emitAllow, emitDeny } from '../scripts/lib/io.mjs';
 import { emitEvent } from '../scripts/lib/events.mjs';
 import { normalizeMsysPath } from '../scripts/lib/command-blocker.mjs';
 import { getProjectDir } from '../scripts/lib/platform.mjs';
+import { maskSource } from '../scripts/lib/js-mask.mjs';
 import { hookProgram } from '../scripts/lib/program-lookup.mjs';
 import { spawnSync } from '../scripts/lib/native-command.mjs';
 import {
@@ -176,7 +177,7 @@ async function classifyTarget(filePath, root) {
 // Session Config source + effective mode (#2371)
 // ---------------------------------------------------------------------------
 
-/** The instruction files the Session Config is read from, in read order. */
+/** The instruction files that can set the mode. The stop gate takes the first non-empty one. */
 const INSTRUCTION_FILES = ['CLAUDE.md', 'AGENTS.md'];
 
 /** Launch-environment variable that downgrades the mode host-locally (#2371). */
@@ -206,39 +207,11 @@ async function realpathOrNull(p) {
 }
 
 /**
- * A missing leaf can still have a real parent and a chain of file aliases.
- * Follow the final symlinks relative to their actual directory. Only ENOENT at
- * the leaf establishes a creation target. Hardlinks have no path to follow
- * (shell-created, outside this accident guard's scope).
- * @param {string} p
- * @returns {Promise<string|null>}
- */
-async function missingTargetPath(p) {
-  let current = normalizeMsysPath(p, process.platform);
-  const seen = new Set();
-  while (seen.size <= 40) {
-    const parent = await realpathOrNull(path.dirname(current));
-    if (parent === null) return null;
-    const leaf = path.join(parent, path.basename(current));
-    if (seen.has(leaf)) return null;
-    seen.add(leaf);
-    try {
-      if (!(await fs.lstat(leaf)).isSymbolicLink()) return null;
-    } catch (error) {
-      return error.code === 'ENOENT' ? leaf : null;
-    }
-    try {
-      const link = await fs.readlink(leaf);
-      current = path.isAbsolute(link) ? link : parent + path.sep + link;
-    } catch { return null; }
-  }
-  return null;
-}
-
-/**
  * All root instruction names that would see the proposed content.
  * A CLAUDE.md or AGENTS.md in a subdirectory counts only when a root
- * instruction name resolves to it (#2373).
+ * instruction name resolves to it (#2373). A link to a missing file needs no
+ * match: creating a file cannot end a strict mode. Hardlinks have no path to
+ * follow (shell-created, outside this accident guard's scope).
  * @param {string} filePath
  * @param {string} root
  * @param {string|null} real
@@ -246,29 +219,31 @@ async function missingTargetPath(p) {
  */
 async function resolveInstructionFiles(filePath, root, real) {
   const lexical = foldPath(filePath);
-  const target = real ?? await missingTargetPath(filePath);
   const matches = [];
   for (const name of INSTRUCTION_FILES) {
     const slot = path.join(root, name);
     if (foldPath(slot) === lexical) {
       matches.push(name);
-    } else if (target !== null) {
-      const slotTarget = real === null ? await missingTargetPath(slot) : await realpathOrNull(slot);
-      if (slotTarget !== null && foldPath(slotTarget) === foldPath(target)) matches.push(name);
+    } else if (real !== null) {
+      const slotTarget = await realpathOrNull(slot);
+      if (slotTarget !== null && foldPath(slotTarget) === foldPath(real)) matches.push(name);
     }
   }
   return matches;
 }
 
 /**
- * The Session Config text the hook judges: the first non-empty instruction
- * file, CLAUDE.md before AGENTS.md. Missing files count as empty.
- * @param {Record<string, string>} texts
- * @returns {string}
+ * Both instruction files of the working copy. An unreadable file counts as empty.
+ * @param {string} root
+ * @returns {Promise<string[]>}
  */
-function sessionConfigText(texts) {
-  for (const name of INSTRUCTION_FILES) if (texts[name]) return texts[name];
-  return '';
+function instructionTexts(root) {
+  return Promise.all(INSTRUCTION_FILES.map((name) => fs.readFile(path.join(root, name), 'utf8').catch(() => '')));
+}
+
+/** @param {string[]} texts @returns {boolean} true when one of them sets `mode: strict` */
+function anyStrict(texts) {
+  return texts.some((text) => _parseConfigProtection(text).mode === 'strict');
 }
 
 /**
@@ -285,29 +260,27 @@ function gitEnv() {
 }
 
 /**
- * True when the committed state (HEAD) sets `config-protection.mode: strict`.
- * Any git failure reads as "not strict", so the working copy alone decides —
- * the pre-#2371 behaviour, never looser than it.
- * @param {string} root
- * @returns {boolean}
- */
-function committedModeIsStrict(root) {
-  const text = committedInstructionText(root);
-  return text !== '' && _parseConfigProtection(text).mode === 'strict';
-}
-
-/**
- * The instruction file at HEAD, read in the hook's own order: the first
- * non-empty one. '' on any git failure (no git, no repo, no commit, timeout).
- * Both files come from ONE `git cat-file --batch --follow-symlinks` call,
- * bounded at 1 s by default (hook budget 5 s, hooks/hooks.json), so a committed
- * symlink (e.g. CLAUDE.md → AGENTS.md) is read as the file it names, not as its
- * link text. Also used by hooks/stop-gate.mjs (#2514).
+ * CLAUDE.md at HEAD, else AGENTS.md if that is empty or absent; '' when neither
+ * can be read. Used by hooks/stop-gate.mjs (#2514).
  * @param {string} root
  * @param {number} [timeout] ms
  * @returns {string}
  */
-export function committedInstructionText(root, timeout = 1000) {
+export function committedInstructionText(root, timeout) {
+  return committedInstructionTexts(root, timeout).find((text) => text !== '') ?? '';
+}
+
+/**
+ * Both instruction files at HEAD. [] on any git failure (no git, no repo, no
+ * commit, timeout).
+ * They come from ONE `git cat-file --batch --follow-symlinks` call, bounded at
+ * 1 s by default (hook budget 5 s, hooks/hooks.json), so a committed symlink
+ * (e.g. CLAUDE.md → AGENTS.md) is read as the file it names, not as its link text.
+ * @param {string} root
+ * @param {number} [timeout] ms
+ * @returns {string[]}
+ */
+function committedInstructionTexts(root, timeout = 1000) {
   const r = spawnSync(
     hookProgram('git', root),
     ['-C', root, 'cat-file', '--batch', '--follow-symlinks'],
@@ -319,8 +292,7 @@ export function committedInstructionText(root, timeout = 1000) {
       maxBuffer: 16 * 1024 * 1024,
     }
   );
-  if (r.status !== 0 || !Buffer.isBuffer(r.stdout)) return '';
-  return parseCatFileBatch(r.stdout).find((text) => text !== '') ?? '';
+  return r.status === 0 && Buffer.isBuffer(r.stdout) ? parseCatFileBatch(r.stdout) : [];
 }
 
 /**
@@ -354,20 +326,21 @@ function parseCatFileBatch(out) {
 /**
  * The mode in effect: `warn` when the launch environment (not the project
  * settings file, #2398) downgrades it, else the stricter of the working copy
- * and HEAD. HEAD is read only when the working copy is not already strict.
- * @param {'warn'|'strict'} workingMode
+ * and HEAD. HEAD is read only when the working copy is not already strict. Any
+ * git failure reads as "not strict", so the working copy alone decides.
+ * @param {boolean} workingStrict
  * @param {string} root
  * @returns {{ mode: 'warn'|'strict', source: 'env'|'working-copy'|'head' }}
  */
-function effectiveMode(workingMode, root) {
+function effectiveMode(workingStrict, root) {
   if ((process.env[MODE_ENV] || '').trim().toLowerCase() === 'warn') {
     // A value from an agent-writable settings file is no launch environment (#2398, #2408).
     const fromProject = projectSettingsSource(MODE_ENV, root);
     if (!fromProject) return { mode: 'warn', source: 'env' };
     warnProjectSourcedIgnored(MODE_ENV, fromProject);
   }
-  if (workingMode === 'strict') return { mode: 'strict', source: 'working-copy' };
-  if (committedModeIsStrict(root)) return { mode: 'strict', source: 'head' };
+  if (workingStrict) return { mode: 'strict', source: 'working-copy' };
+  if (anyStrict(committedInstructionTexts(root))) return { mode: 'strict', source: 'head' };
   return { mode: 'warn', source: 'working-copy' };
 }
 
@@ -586,19 +559,34 @@ function tsconfigStrictState(text) {
 }
 
 /**
- * Extract gitleaks allowlist signal lines: count of [[allowlist]]/[allowlist]
- * headers + regexes/paths/stopwords entry lines.
+ * Count the gitleaks allowlist sections, the kinds of exemption in them and their
+ * entries. Each is a number of its own: a new kind or section widens the allowlist
+ * even when entries go at the same time. `global` holds the sections that apply to
+ * every rule. Strings are read as a whole, so a `#` or `[` inside a regex is data.
+ * NAMED CEILING (BV-004): an entry replaced by a wider one keeps the count.
  * @param {string} text
- * @returns {number}
+ * @returns {{ global: number, sections: number, kinds: number, entries: number }}
  */
 function gitleaksAllowlistSignal(text) {
-  if (!text) return 0;
-  const lines = text.split(/\r?\n/);
-  let count = 0;
-  for (const line of lines) {
-    const t = line.trim();
-    if (/^\[\[?allowlist\]?\]/.test(t)) count += 1;
-    else if (/^(regexes|paths|stopwords|commits)\b/.test(t)) count += 1;
+  const token = /^[ \t]*\[\[?([\w.\-"' \t]+)\]|^[ \t]*(["']?)([\w-]+)\2[ \t]*=|'''[\s\S]*?'''|"""[\s\S]*?"""|'[^'\n]*'|"(?:\\.|[^"\\\n])*"|#.*/gm;
+  const count = { global: 0, sections: 0, kinds: 0, entries: 0 };
+  let inAllowlist = false;
+  let widens = false;
+  for (const [match, section, , key] of (text ?? '').matchAll(token)) {
+    if (section !== undefined) {
+      const name = section.replace(/["' \t]/g, '');
+      inAllowlist = /(?:^|\.)allowlists?$/.test(name);
+      widens = false;
+      if (inAllowlist) count.sections += 1;
+      if (inAllowlist && !name.includes('.')) count.global += 1;
+    } else if (key !== undefined) {
+      // Counted in every section: a header can spell allowlist in a way this reader misses ("\u0061llowlist").
+      const exempts = /^(?:regexes|paths|stopwords|commits)$/.test(key);
+      if (exempts) count.kinds += 1;
+      widens = inAllowlist && exempts;
+    } else if (widens && !match.startsWith('#')) {
+      count.entries += 1;
+    }
   }
   return count;
 }
@@ -616,12 +604,19 @@ function gitleaksAllowlistSignal(text) {
 function detectLoosening(basename, oldContent, newContent) {
   const reasons = [];
   try {
+    const isGitleaks = /^\.?gitleaks\.toml$/.test(basename);
+    // A commented-out setting is gone, and a word in a comment is no setting.
+    // Directives (2.) live in comments, so they are counted in the full text.
+    const code = (text) => (isGitleaks ? text : maskSource(text ?? '', { keepLiterals: true }));
+    const oldCode = code(oldContent);
+    const newCode = code(newContent);
+
     // 1. threshold lowered OR removed: iterate keys present in OLD (not just
     //    NEW) so a threshold that was present in old and is gone in new (the
     //    delete-the-line bypass) is flagged as loosening, not just a numeric
     //    decrease. A key absent from new is treated as value 0.
-    const oldT = extractThresholds(oldContent);
-    const newT = extractThresholds(newContent);
+    const oldT = extractThresholds(oldCode);
+    const newT = extractThresholds(newCode);
     for (const [key, oldVal] of oldT) {
       if (newT.has(key) && LOWER_IS_STRICTER.has(key) && basename === ESLINT_JSON_CONFIG) continue;
       const newVal = newT.has(key) ? newT.get(key) : 0;
@@ -639,26 +634,30 @@ function detectLoosening(basename, oldContent, newContent) {
     }
 
     // 3. rule removed / turned off: net decrease in ON severities or net
-    //    increase in OFF severities.
-    const oldS = countRuleSeverities(oldContent);
-    const newS = countRuleSeverities(newContent);
-    if (newS.on < oldS.on || newS.off > oldS.off) {
-      reasons.push(`rule-relaxed (on ${oldS.on}→${newS.on}, off ${oldS.off}→${newS.off})`);
+    //    increase in OFF severities. Only ESLint and commitlint have severities:
+    //    elsewhere `tabWidth: 2` or `retry: 0` is a plain number.
+    if (/^(?:\.?eslint|commitlint)/.test(basename)) {
+      const oldS = countRuleSeverities(oldCode);
+      const newS = countRuleSeverities(newCode);
+      if (newS.on < oldS.on || newS.off > oldS.off) {
+        reasons.push(`rule-relaxed (on ${oldS.on}→${newS.on}, off ${oldS.off}→${newS.off})`);
+      }
     }
 
     // 4. widened gitleaks allowlist (only for gitleaks files).
-    if (basename === '.gitleaks.toml' || basename === 'gitleaks.toml') {
+    if (isGitleaks) {
       const oldG = gitleaksAllowlistSignal(oldContent);
       const newG = gitleaksAllowlistSignal(newContent);
-      if (newG > oldG) {
-        reasons.push(`gitleaks-allowlist-widened (${oldG}→${newG})`);
+      const wider = Object.keys(newG).filter((part) => newG[part] > oldG[part]);
+      if (wider.length > 0) {
+        reasons.push(`gitleaks-allowlist-widened (${wider.map((part) => `${part} ${oldG[part]}→${newG[part]}`).join(', ')})`);
       }
     }
 
     // 5. tsconfig strictness relaxed (only for tsconfig files).
     if (/^tsconfig.*\.json$/.test(basename)) {
-      const oldTs = tsconfigStrictState(oldContent);
-      const newTs = tsconfigStrictState(newContent);
+      const oldTs = tsconfigStrictState(oldCode);
+      const newTs = tsconfigStrictState(newCode);
       // A strict flag was true and is now NOT true (flipped false or removed).
       for (const flag of oldTs.strictTrue) {
         if (!newTs.strictTrue.has(flag)) {
@@ -675,19 +674,6 @@ function detectLoosening(basename, oldContent, newContent) {
     return [];
   }
   return reasons;
-}
-
-/**
- * #2371 — the loosening reason of an instruction-file edit: the mode this hook
- * reads drops from `strict` (a lowered line, a removed line or block, or a
- * shadowing file) to `warn`. Tightening and neutral edits yield none.
- *
- * @param {'warn'|'strict'} before — mode read from the working copy before the edit
- * @param {'warn'|'strict'} after — mode read with the edit applied
- * @returns {string[]}
- */
-function detectModeLowering(before, after) {
-  return before === 'strict' && after !== 'strict' ? [`config-protection.mode strict→${after}`] : [];
 }
 
 // ---------------------------------------------------------------------------
@@ -732,8 +718,8 @@ async function main() {
       oldContent = await fs.readFile(filePath, 'utf8');
     } catch {
       // ENOENT (or unreadable) → FIRST-TIME CREATION. Nothing to loosen in a
-      // config file; a first instruction file can still shadow the one the
-      // mode is read from today, so it is judged against an empty old file.
+      // config file. An instruction file is judged by the texts read from the
+      // root below: this spelling of its path may be one Node cannot open.
       if (instructionFiles.length === 0) return emitAllow();
       oldContent = '';
     }
@@ -747,9 +733,7 @@ async function main() {
       fullOld = toLf(await fs.readFile(filePath, 'utf8'));
     } catch {
       // File does not exist yet → for a config file not a real edit target
-      // (nothing to loosen). An instruction file can be CREATED by an Edit with
-      // an empty old_string, and a new one can shadow the file the mode is read
-      // from, so it is judged against an empty old file (as for Write).
+      // (nothing to loosen). An instruction file is judged as for Write.
       if (instructionFiles.length === 0) return emitAllow();
       fullOld = '';
     }
@@ -771,7 +755,7 @@ async function main() {
       if (os === '') {
         // An empty old_string fills an empty or missing file with new_string;
         // anywhere else it has no defined anchor — skip. Only the instruction
-        // file needs the fill (#2371): it can shadow the mode source.
+        // file needs the fill (#2371): a MultiEdit can clear it and refill it.
         if (instructionFiles.length > 0 && fullNew === '') fullNew = ns;
         continue;
       }
@@ -793,26 +777,24 @@ async function main() {
 
   // Read Session Config (mode + ignored-key checks) from CLAUDE.md / AGENTS.md.
   // Any read failure resolves to the parser defaults (enabled:true, mode:warn).
-  /** @type {Record<string, string>} */
-  const instructionTexts = {};
-  for (const file of INSTRUCTION_FILES) {
-    try {
-      instructionTexts[file] = await fs.readFile(path.join(root, file), 'utf8');
-    } catch {
-      instructionTexts[file] = '';
-    }
-  }
-  const cfgContent = sessionConfigText(instructionTexts);
-  const { enabled, mode: workingMode } = _parseConfigProtection(cfgContent);
+  const configTexts = await instructionTexts(root);
 
   // Heuristic. An instruction file is judged only for the mode it carries — the
   // config-file heuristics would read its prose ("error", "off", "lines: 80").
-  // The mode after the edit is read the way this hook reads it, so emptying
-  // CLAUDE.md in favour of a laxer AGENTS.md (or the reverse shadowing) counts.
-  for (const name of instructionFiles) instructionTexts[name] = newContent;
-  const reasons = instructionFiles.length === 0
-    ? detectLoosening(configName, oldContent, newContent)
-    : detectModeLowering(workingMode, _parseConfigProtection(sessionConfigText(instructionTexts)).mode);
+  // It loosens only when strict was set in one of the two and is in none after.
+  // `earlier_writes`: the files the same Codex patch writes before this one
+  // (hooks/codex-apply-patch-guard.mjs); two harmless halves can end strict.
+  let reasons = [];
+  if (instructionFiles.length === 0) {
+    reasons = detectLoosening(configName, oldContent, newContent);
+  } else if (anyStrict(configTexts)) {
+    const after = [...configTexts];
+    for (const write of [...(input.earlier_writes ?? []), { file_path: filePath, content: newContent }]) {
+      const { instructionFiles: names } = await classifyTarget(write.file_path, root);
+      for (const name of names) after[INSTRUCTION_FILES.indexOf(name)] = write.content;
+    }
+    if (!anyStrict(after)) reasons = ['config-protection.mode strict→warn'];
+  }
   if (reasons.length === 0) return emitAllow(); // tightening / neutral
 
   // #2209 — neither `allow-config-weakening: true` (part 1) nor
@@ -823,13 +805,13 @@ async function main() {
   // guard at the bottom of this file reads the launch environment. The keys stay parsed only to TELL the operator they are
   // ignored, and only when it would have mattered (a loosening edit); they never
   // change the verdict.
-  if (_isConfigWeakeningAllowed(cfgContent)) {
-    process.stderr.write(IGNORED_KEY_WARNING);
+  if (configTexts.some(_isConfigWeakeningAllowed)) process.stderr.write(IGNORED_KEY_WARNING);
+  if (configTexts.some((text) => !_parseConfigProtection(text).enabled)) {
+    process.stderr.write(IGNORED_ENABLED_WARNING);
   }
-  if (!enabled) process.stderr.write(IGNORED_ENABLED_WARNING);
 
   // #2371 — HEAD is read only here: a protected target AND a loosening found.
-  const effective = effectiveMode(workingMode, root);
+  const effective = effectiveMode(anyStrict(configTexts), root);
   if (effective.source === 'head') process.stderr.write(HEAD_STRICT_NOTE);
   const blocked = effective.mode === 'strict';
 
@@ -854,7 +836,10 @@ async function main() {
     // (never exit 2 — see the module docblock). Event already emitted above.
     return emitDeny(
       summary,
-      'Keep the gate as it is or tighten it.'
+      instructionFiles.length === 0
+        ? 'Keep the gate as it is or tighten it.'
+        : 'Keep `config-protection.mode: strict` in CLAUDE.md or AGENTS.md. '
+          + 'To move it, set it in the other file first.'
     );
   }
 

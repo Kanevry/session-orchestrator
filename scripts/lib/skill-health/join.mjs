@@ -27,6 +27,12 @@
  * `unknown` (which means "not found in the ledger at all" — a different failure
  * mode a caller may want to distinguish from "found but phantom").
  *
+ * TYPED COMMANDS: a row with `trigger: "typed"` counts in `triggers.typed` only,
+ * never in `selections` or the outcomes: those judge how well the MODEL picks a
+ * skill, and one use can leave a typed and a model row. A skill that is only ever
+ * typed shows `selections: 0` and is still in use. Scripts type commands too, so
+ * `typed` does not prove a person.
+ *
  * Part of Epic #645 — Skill Self-Evolution Foundation, Layer 2.
  */
 
@@ -36,6 +42,7 @@ import { fileURLToPath } from 'node:url';
 
 import { isMeasuredSession, readCanonicalSessions } from '../sessions-canonical.mjs';
 import { resolveEventsLedgerRoot } from '../platform.mjs';
+import { isTypedInvocation } from '../skill-invocations-schema.mjs';
 
 const DEFAULT_INVOCATIONS_PATH = path.resolve(
   fileURLToPath(import.meta.url),
@@ -117,6 +124,7 @@ function buildSessionMap(sessionRecords) {
  *     [skill: string]: {
  *       skill: string,
  *       selections: number,
+ *       triggers: { typed: number, model: number, unknown: number },
  *       sessions: string[],
  *       outcomes: { complete: number, partial: number, failed: number, spiral: number, unknown: number, abandoned: number }
  *     }
@@ -157,19 +165,24 @@ export async function joinSkillOutcomes({
     const skill = inv.skill;
     const sessionId = typeof inv.session_id === 'string' ? inv.session_id : null;
 
-    totalSelections += 1;
-
     if (!bySkill.has(skill)) {
       bySkill.set(skill, {
         skill,
         selectionCount: 0,
+        triggers: { typed: 0, model: 0, unknown: 0 },
         sessions: new Set(),
         outcomes: { complete: 0, partial: 0, failed: 0, spiral: 0, unknown: 0, abandoned: 0 },
       });
     }
 
     const record = bySkill.get(skill);
+    if (isTypedInvocation(inv)) {
+      record.triggers.typed += 1;
+      continue;
+    }
+    record.triggers[inv.trigger === 'model' ? 'model' : 'unknown'] += 1;
     record.selectionCount += 1;
+    totalSelections += 1;
 
     if (sessionId) {
       const isNew = !record.sessions.has(sessionId);
@@ -212,6 +225,7 @@ export async function joinSkillOutcomes({
     bySkillObj[skill] = {
       skill: rec.skill,
       selections: rec.selectionCount,
+      triggers: rec.triggers,
       sessions: [...rec.sessions].sort(),
       outcomes: rec.outcomes,
     };

@@ -77,7 +77,7 @@ import { VALID_SESSION_PROFILES } from './session-schema/constants.mjs';
 // #1835: leaf module, stdlib only — counts what a stub did, decides when that counts as measured.
 import { emptyWorkCounts, countWorkEvent, addSkillCalls, workEvidenceFor, isNoRunEvidence, NO_RUN_ACTION, SO_RUN_EVENT, SO_RUN_SKILLS, SKILL_HOOK_PLATFORMS } from './session-schema/work-evidence.mjs';
 // #1835 MITTEL-A: a Skill tool call writes no event, only a skill-invocations row.
-import { DEFAULT_SKILL_INVOCATIONS_PATH } from './skill-invocations-schema.mjs';
+import { DEFAULT_SKILL_INVOCATIONS_PATH, isTypedInvocation } from './skill-invocations-schema.mjs';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -664,7 +664,9 @@ function isCandidateDeadByAge({ relaxDeadByAge, assumeDeadBeforeMs, lastEventMs,
  * Ceiling (BV-004): two genuinely separate calls with an identical key that
  * landed one per file collapse to one. Revisit when a ledger writer can emit
  * such twins (e.g. a coarser timestamp than milliseconds).
- * Rows are filtered exactly like `countSkillInvocationsBySession`. A missing
+ * Rows are filtered exactly like `countSkillInvocationsBySession`: a typed
+ * command is no activity (a lone `/close` is not work) and is in no count. It
+ * still reaches `soRunIds`, because typing `/session` starts a run. A missing
  * file (ENOENT) is a readable zero; any other read error marks the result
  * unreadable but the remaining files are still counted. Never throws on I/O.
  *
@@ -704,6 +706,7 @@ export function countSkillInvocationsAcrossFiles(filePaths, readFileSync = fs.re
       if (row === null || typeof row !== 'object' || row.event !== 'selected') continue;
       if (typeof row.session_id !== 'string' || row.session_id === '') continue;
       if (SO_RUN_SKILLS.includes(row.skill)) soRunIds.add(row.session_id);
+      if (isTypedInvocation(row)) continue;
       const key = JSON.stringify([row.timestamp ?? null, row.skill ?? null, row.session_id, row.event]);
       const entry = perFile.get(key) ?? { sessionId: row.session_id, n: 0 };
       entry.n += 1;

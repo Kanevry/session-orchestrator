@@ -67,7 +67,7 @@ import { fileURLToPath } from 'node:url';
 import { basename, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { resolveInstructionFile } from './common.mjs';
-import { detectPlatform, resolveConfigFile } from './platform.mjs';
+import { instructionPreference } from './platform.mjs';
 import { isSessionConfigHeading } from './config/section-extractor.mjs';
 import { isMainModule } from './is-main-module.mjs';
 
@@ -357,7 +357,7 @@ export function checkClaudeMdBudgetLint(opts = {}) {
   let filePath;
   try {
     const root = resolve(repoRoot);
-    const prefer = resolveConfigFile(detectPlatform(root)) === 'AGENTS.md' ? 'agents' : 'claude';
+    const prefer = instructionPreference(root);
     const instructionFile = resolveInstructionFile(root, { prefer });
     if (!instructionFile) return null;
     filePath = instructionFile.path;
@@ -501,7 +501,7 @@ function parseArgs(argv) {
 function resolveLintTarget(args) {
   if (args.file) return args.file;
   const repoRoot = resolve(args.repoRoot);
-  const instructionFile = resolveInstructionFile(repoRoot);
+  const instructionFile = resolveInstructionFile(repoRoot, { prefer: instructionPreference(repoRoot) });
   if (!instructionFile) {
     throw new ClaudeMdLintInfraError(`no CLAUDE.md or AGENTS.md found under ${repoRoot}`);
   }

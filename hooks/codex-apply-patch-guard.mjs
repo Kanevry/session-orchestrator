@@ -480,13 +480,16 @@ async function decide(input, text, route) {
 
   const deadline = guardDeadline();
   const warnings = [];
+  // Config protection judges CLAUDE.md and AGENTS.md together (#2416), so it has
+  // to know what this patch already did to the other one.
+  const earlier = [];
   for (const file of foldPatchFiles(parsed.files)) {
     const mapped = toToolCalls(file, cwd, applyHunksToText);
     if ('deny' in mapped) return { deny: `apply_patch blocked: ${mapped.deny} [apply_patch: ${mapped.path}]` };
     for (const call of mapped.calls) {
       const payload = { ...base, tool_name: call.tool_name, tool_input: call.tool_input };
       for (const guard of EDIT_GUARDS) {
-        const outcome = runGuard(guard, payload, cwd, deadline);
+        const outcome = runGuard(guard, guard === 'config-protection.mjs' ? { ...payload, earlier_writes: earlier } : payload, cwd, deadline);
         if (outcome.verdict === 'deny') {
           const suffix = ` [apply_patch: ${call.path}]`;
           if (!outcome.envelope) return { deny: `apply_patch blocked (fail closed): ${outcome.reason}${suffix}` };
@@ -496,6 +499,7 @@ async function decide(input, text, route) {
         }
         if (outcome.warning) warnings.push(outcome.warning);
       }
+      earlier.push(call.tool_input);
     }
   }
   return { line: warnings.length > 0 ? JSON.stringify({ systemMessage: warnings.join('\n') }) : null };

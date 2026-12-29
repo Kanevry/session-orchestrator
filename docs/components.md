@@ -7,42 +7,42 @@ Detailed component inventory and architecture reference for Session Orchestrator
 ```mermaid
 flowchart LR
     USER([Operator]) -->|invokes /session| COORD[Coordinator]
-    COORD -->|reads| SK["Skills<br/>34 you type · 23 background"]
-    COORD -->|invokes| CMD[Commands<br/>36 slash-cmds]
+    COORD -->|reads| SK["Skills<br/>38 you type · 22 background"]
+    COORD -->|invokes| CMD[Commands<br/>40 slash-cmds]
     COORD -->|dispatches| AG[Agents<br/>14 typed sub-agents]
     AG -.->|parallel waves| W1[code-implementer]
     AG -.-> W2[test-writer]
     AG -.-> W3[security-reviewer]
     AG -.-> W4[session-reviewer]
-    HOOK[Hooks<br/>10 event types] -.->|enforce scope + commands| COORD
+    HOOK[Hooks<br/>11 event types] -.->|enforce scope + commands| COORD
     COORD -->|writes| METRIC[.orchestrator/metrics/<br/>sessions · learnings · events]
 ```
 
-## Skills (57: 34 you type, 23 in the background)
+## Skills (60: 38 you type, 22 in the background)
 
 - **Lifecycle:** `go`, `close`, `session-start`, `session-plan`, `wave-executor`, `session-end`, `quality-gates`, `using-orchestrator`
-- **Authoring:** `mcp-builder`, `hook-development`, `frontmatter-guard`
-- **Planning & discovery:** `plan`, `audit`, `harness-audit`, `discovery`, `repo-audit`, `brainstorm`, `write-executable-plan`, `debug`, `claude-md-drift-check`, `grill`, `deepen` (same scope, deeper work: rawer inputs, sharper methods, an outside judge), `backlog` (checks GitLab issues for labels, readiness, size and dependencies, then proposes refinements for approval)
-- **Architecture:** `architecture` (carries the former `domain-model` grilling flow plus the `CONTEXT.md`/ADR formats under `skills/architecture/references/`)
+- **Authoring:** `mcp-builder`, `hook-development`, `frontmatter-guard`, `writing-for-agents`
+- **Planning & discovery:** `plan`, `audit`, `harness-audit`, `discovery`, `repo-audit`, `prototype` (throwaway code for one question), `brainstorm`, `write-executable-plan`, `debug`, `claude-md-drift-check`, `grill`, `deepen` (same scope, deeper work: rawer inputs, sharper methods, an outside judge), `backlog` (checks GitLab issues for labels, readiness, size and dependencies, then proposes refinements for approval)
+- **Architecture:** `architecture` (carries the former `domain-model` grilling flow plus the `GLOSSARY.md`/ADR formats; an existing `CONTEXT.md` is still read, under `skills/architecture/references/`)
 - **Cross-session:** `learn`, `evolve`, `convergence-monitoring`, `memory-cleanup`, `reconcile`, `sunset-review`, `eval`
 - **Vault & docs:** `vault-sync`, `vault-mirror`, `docs-orchestrator`
-- **Ecosystem:** `bootstrap`, `release`, `gitlab-ops`, `gitlab-portfolio`, `portfolio`, `ecosystem-health`, `mode-selector`, `autopilot`, `dispatcher`, `remote-offload`, `spinout`, `npm-publish`
+- **Ecosystem:** `bootstrap`, `wizard` (script for steps only a person can do), `release`, `gitlab-ops`, `gitlab-portfolio`, `portfolio`, `ecosystem-health`, `mode-selector`, `autopilot`, `dispatcher`, `remote-offload`, `spinout`, `npm-publish`
 - **Testing:** `test`, `test-runner`, `playwright-driver`, `peekaboo-driver`, `ux-grill`, `test-audit`, `public-audit` (measures the public technical discoverability of an explicitly configured site: redirects, metadata, JSON-LD, sitemaps, robots, crawler responses; no login, no browser, no ranking claims)
 - **Content review:** `persona-panel`
 - **Security:** `security` (read-only `/security`: `status`, `deps`, `posture`, `agent-setup`, plus a `review` router to the `security-reviewer` agent; measures through `scripts/security.mjs`)
 - **Operator ergonomics:** `eli5` (plain-language restatement of the last answer)
 - **Visualization:** `tmux-layout` (opt-in operator side-channel — [ADR-0007](https://github.com/Kanevry/session-orchestrator/blob/main/docs/adr/0007-tmux-visualization-substrate.md))
 
-## Commands (36)
+## Commands (40)
 
-A slash command has exactly ONE definition. 34 are skills with `user-invocable: true` in `skills/<name>/SKILL.md` (the same file the model dispatches; `argument-hint` and `disable-model-invocation` live there too), and 2 are plain `commands/*.md` files without a same-named skill. Claude Code registers both shapes as `/session-orchestrator:<name>`, so a name that exists as both a command file and a user-invocable skill is listed twice in the `/` picker — `tests/commands/headless-bare-command-availability.test.mjs` forbids that twin. Claude Code lists a skill whose frontmatter has NO `user-invocable` key too, so every one of the 57 skills states the key explicitly: the other 23 say `false` and stay out of the picker (#1515).
+A slash command has exactly ONE definition. 38 are skills with `user-invocable: true` in `skills/<name>/SKILL.md` (the same file the model dispatches; `argument-hint` and `disable-model-invocation` live there too), and 2 are plain `commands/*.md` files without a same-named skill. Claude Code registers both shapes as `/session-orchestrator:<name>`, so a name that exists as both a command file and a user-invocable skill is listed twice in the `/` picker — `tests/commands/headless-bare-command-availability.test.mjs` forbids that twin. Claude Code lists a skill whose frontmatter has NO `user-invocable` key too, so every one of the 60 skills states the key explicitly: the other 22 say `false` and stay out of the picker (#1515).
 
 ### Slash command list
 
-- **Skills (34):** `/architecture`, `/audit`, `/autopilot`, `/backlog`, `/bootstrap`, `/brainstorm`, `/close`, `/debug`, `/deepen`, `/discovery`, `/dispatcher`, `/eli5`, `/eval`, `/evolve`, `/go`, `/grill`, `/harness-audit`, `/learn`, `/memory-cleanup`, `/persona-panel`, `/plan`, `/portfolio`, `/public-audit`, `/reconcile`, `/release`, `/repo-audit`, `/security`, `/spinout`, `/sunset-review`, `/test`, `/test-audit`, `/tmux-layout`, `/ux-grill`, `/write-executable-plan`.
+- **Skills (38):** `/architecture`, `/audit`, `/autopilot`, `/backlog`, `/bootstrap`, `/brainstorm`, `/close`, `/debug`, `/deepen`, `/discovery`, `/dispatcher`, `/eli5`, `/eval`, `/evolve`, `/go`, `/grill`, `/harness-audit`, `/learn`, `/memory-cleanup`, `/persona-panel`, `/plan`, `/portfolio`, `/prototype`, `/public-audit`, `/reconcile`, `/release`, `/repo-audit`, `/security`, `/spinout`, `/sunset-review`, `/test`, `/test-audit`, `/tmux-layout`, `/using-orchestrator`, `/ux-grill`, `/wizard`, `/write-executable-plan`, `/writing-for-agents`.
 - **Command files (2):** `/session` (its skill is `session-start`) and `/templates-ack` (an in-session hook bypass with no skill body).
 
-Measured on 2026-12-17 in the working tree on HEAD `811c0464`. The first command counts skills, the second lists user-invocable skills and the third counts distinct slash commands.
+Measured on 2026-12-29. The first command counts skills, the second lists user-invocable skills and the third counts distinct slash commands.
 
 ```sh
 ls -d skills/*/ | grep -v _shared | wc -l
@@ -50,7 +50,7 @@ grep -l '^user-invocable: true' skills/*/SKILL.md | sed 's|skills/||; s|/SKILL.m
 { ls commands/*.md | sed 's|commands/||; s|\.md$||'; grep -l '^user-invocable: true' skills/*/SKILL.md | sed 's|skills/||; s|/SKILL.md$||'; } | sort -u | wc -l
 ```
 
-Under `claude -p`, `/session` and `/plan` are reserved terminal built-ins; use `/session-orchestrator:session` and `/session-orchestrator:plan` there.
+Claude Code owns `/session`, `/plan` and `/debug`; use `/session-orchestrator:session`, `/session-orchestrator:plan` and `/session-orchestrator:debug` there, also under `claude -p`.
 
 ## Agents (14 typed sub-agents)
 
@@ -58,9 +58,9 @@ Under `claude -p`, `/session` and `/plan` are reserved terminal built-ins; use `
 
 Custom agents live in `agents/` (plugin) or `.claude/agents/` (project) as Markdown with YAML frontmatter. The authoring spec — required fields, body conventions, validation commands — is in [`docs/agent-authoring.md`](./agent-authoring.md), following the canonical [code.claude.com/sub-agents](https://code.claude.com/docs/en/sub-agents) contract.
 
-## Hook event types (10)
+## Hook event types (11)
 
-The full Claude wiring uses: `SessionStart` (banner + init), `SessionEnd` (close events), `PreToolUse/Edit|Write` (scope enforcement + config protection + sessions-ledger guard), `PreToolUse/Bash` (destructive-command guard + enforce-commands + templates-first + work-tree recorder (`pre-bash-staging-fence`, #2480) + memory-propose audit), `PostToolUse` (edit validation + opt-in frontend-slop detection + loop-guard + context threshold), `Stop` (session events), `SubagentStop` (telemetry), `PostToolUseFailure` (corrective context + loop-guard failure signature), `PostToolBatch` (wave signal + operator-steer), `SubagentStart` (telemetry), `CwdChanged` (cwd-change record).
+The full Claude wiring uses: `SessionStart` (banner + init), `SessionEnd` (close events), `UserPromptExpansion` (typed-command count), `PreToolUse/Edit|Write` (scope enforcement + config protection + sessions-ledger guard), `PreToolUse/Bash` (destructive-command guard + enforce-commands + templates-first + work-tree recorder (`pre-bash-staging-fence`, #2480) + memory-propose audit), `PostToolUse` (edit validation + opt-in frontend-slop detection + loop-guard + context threshold), `Stop` (session events), `SubagentStop` (telemetry), `PostToolUseFailure` (corrective context + loop-guard failure signature), `PostToolBatch` (wave signal + operator-steer), `SubagentStart` (telemetry), `CwdChanged` (cwd-change record).
 
 Codex uses the curated seven-event project subset `SessionStart`, `PreToolUse`, `PostToolUse`, `SubagentStart`, `SubagentStop`, `Stop`, and `SessionEnd`. Claude-only events are not exposed there. The Edit/Write guards run on Codex through the `apply_patch` adapter (`hooks/codex-apply-patch-guard.mjs`, #1913); see `docs/codex-setup.md` § Hook Surface and Trust for what stays unwired. The manifest uses native `${PLUGIN_ROOT}` while exporting `CODEX_PLUGIN_ROOT` plus `SO_PLATFORM=codex` for shared compatibility code.
 
@@ -87,7 +87,7 @@ In Claude Code, the startup banner appears on `startup` and `resume`. Session tr
 - **ADR-0018 npm publish route after the token sunset.** Accepted 2026-11-02 (#1906, owner decision queue #7906): from January 2027 a Bypass-2FA token can only stage a publish; npm trusts GitHub Actions, GitLab.com and CircleCI as OIDC publishers, not a self-hosted GitLab. In force since 2026-12-14 (#1923): `release.mjs --publish` takes Option B, trusted publishing from the curated GitHub mirror's workflow (`--trusted` is a no-op alias); Option C, `npm stage publish` with the owner's approval on npmjs.com, is the explicit `--publish --stage`; `--direct` keeps the old token route until 2027-01-01; rationale [ADR-0018](https://github.com/Kanevry/session-orchestrator/blob/main/docs/adr/0018-npm-publish-route-after-token-sunset.md).
 - **Plugin validators.** `scripts/validate-plugin.mjs` runs the validator set under `scripts/lib/validate/*.mjs` (49 modules on disk, measured 2026-09-24 with `ls scripts/lib/validate/*.mjs | wc -l`); a failing BLOCKING validator fails the run. Newest blocking member: `check-learnings-shell-writes.mjs` (#1446) — blocks instruction prose that tells an agent to write `learnings.jsonl` with a shell redirect. Before it: `check-hook-entry-guards.mjs` — an AST oracle over every hook registered in the four hook manifests, flagging a missing entry guard or a top-level profile exit, either of which makes an imported hook module execute its whole program.
 - **Codex:** `.codex-plugin/plugin.json` (tracked `+codex.<UTC timestamp>` version), generated command and skill entrypoints under `.codex-plugin/skills/`, compatibility config, agent role definitions, and the public marketplace/add/list lifecycle implemented by `scripts/codex-install.mjs`. `scripts/generate-codex-skills.mjs` produces the name union with commands taking precedence; [Codex usage](codex-setup.md#usage) explains selection. Every installer run refreshes via `plugin add`; hook trust remains an operator decision in a fresh task through `/hooks`.
-- **Cursor:** `.cursor-plugin/plugin.json` registers canonical skills and `mcp/servers.json` using Cursor's native manifest format. Additional native component discovery is explicitly disabled; `scripts/cursor-install.mjs` supplies the existing command and hook adapters. The former standard root manifest was moved to prevent [Codex manifest interception](codex-setup.md#manifest-compatibility).
+- **Cursor:** `.cursor-plugin/plugin.json` registers the canonical skills, the commands and rules under `.cursor/`, `.cursor-plugin/hooks.json` and `.cursor-plugin/mcp.json` using Cursor's native manifest format; `agents` stays empty. `scripts/cursor-install.mjs` is the per-project alternative and links the same commands, rules and hooks. The former standard root manifest was moved to prevent [Codex manifest interception](codex-setup.md#manifest-compatibility).
 - **Pi:** `package.json` `pi` manifest, `pi/extensions/session-orchestrator.ts` bridge, `hooks/hooks-pi.json`, `scripts/pi-install.mjs`.
 - **Portable cross-harness surface (generated, never hand-edited):** root `AGENTS.md` (byte-identical copy of `CLAUDE.md`) and `.agents/skills/<name>/SKILL.md` — mirrors carrying only spec-legal frontmatter plus a pointer body. These two surfaces are written by `scripts/generate-agents-skills.mjs` and drift-checked via its `--check` form inside `scripts/validate-plugin.mjs`. Native plugin manifests are maintained separately, with versions updated by `scripts/release.mjs`.
 - **Scripts:** deterministic CLI tools (parse-config, run-quality-gate, validate-wave-scope, validate-plugin, token-audit, autopilot, session-shape) plus shared lib under `scripts/lib/*.mjs` — e.g. `session-shape.mjs` (the one wave-shape resolver for `/session` mode + `--profile`), `maintenance-due-banner.mjs` (the single session-start probe for the whole maintenance loop), `session-end/tail-runner.mjs` (the mechanical apply-half of Phase 3.6.4's Expired-Learnings Sweep), `issue-budget-reconcile.mjs` (close-time recorded-vs-charged cross-check), `telemetry/pricing.mjs` (per-model USD-per-token rates for cost estimation), `process-group.mjs` (the one `spawnInGroup`/`killProcessGroup` primitive both quality-gate paths use) and `orphan-reaper.mjs` (stable entry + CLI over `orphan-reaper/`: the pure `decideReapCandidates` decision, `runOrphanScan`, the bounded B5 audit) — all covered by the vitest suite. Standalone CLIs added in the same cycle: `scripts/check-sessions-integrity.mjs` (validates the just-written `sessions.jsonl` record against the schema AND vault-mirror's real render path; exit 0/1/2). `scripts/session-ledger-census.mjs` (#1835, read-only) sorts every `abandoned` stub into `empty / conversation / dispatched / unmeasured` from its `work_evidence` field or the events ledger, and prints close and abort rates with and without measured empty restarts. `scripts/apply-session-learnings.mjs` (#1446) is the only sanctioned session-end/retro write path for `learnings.jsonl`: confirm/contradict, strict validation of new records, passive decay, then `pruneLearnings()`; dry-run by default, exit 0/1/2. `scripts/ledger-catchup.mjs` (#1726) fast-forwards a checkout whose versioned ledgers carry local-only lines and re-appends them through each ledger's validator; dry-run by default, backup under the git common dir (`docs/sessions-ledger-repair.md`). Config parsers live beside their block: `scripts/lib/config/reaper.mjs`, `scripts/lib/config/gate.mjs`.
@@ -121,7 +121,7 @@ Surface counts measured 2026-09-06 by this repo's 360° ecosystem probe (GitHub-
 | Axis | session-orchestrator | `open-gsd/gsd-core` |
 |---|---|---|
 | Commands / skills / agents | 26 / 50 / 14 | 70 / 71 / 35 |
-| Hook guards | 29 hook files, 10 event types | 28 hooks, incl. write / read / prompt / workflow / secret-read / agent-isolation / worktree-path guards |
+| Hook guards | 29 hook files, 11 event types | 28 hooks, incl. write / read / prompt / workflow / secret-read / agent-isolation / worktree-path guards |
 | Cross-session learning | `/evolve` + confidence-scored `learnings.jsonl`; reconcile turns eligible learnings into PROPOSED rules an operator approves one by one | `gsd-extract-learnings`, `gsd-mempalace-*` |
 | Harness coverage | Claude Code, Codex CLI, Cursor IDE, Pi (4) | 44 `capabilities/` directories (pi, hermes, kimi, windsurf, opencode, ollama, …) |
 | Install | marketplace / clone + installer script per harness | `npx @opengsd/gsd-core@latest` |

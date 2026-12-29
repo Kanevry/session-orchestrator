@@ -82,7 +82,7 @@ Agent({ subagent_type: "Explore", description: "Check ecosystem for conflicts",
 3. **Target audience** — Options informed by market research agent. User selects or provides custom.
 4. **User-Story-Schicht** — "User-Story-Schicht für dieses Feature erzeugen?" Immer fragen (kein Audience-Heuristik-Gate). Drei Antwortoptionen: **Ja (Als/möchte/damit)** — klassische Persona-Story-Form; **Ja (job-story)** — job-story-Form ("When [situation], I want [motivation], so I can [outcome]"); **Nein** — byte-identisches Status-quo-Verhalten. Bei einer der beiden "Ja"-Optionen emittiert die PRD eine optionale ## User Stories Sektion (je Story ein ↳ AC-Pointer) in der gewählten Form; bei "Nein" wird die Sektion vollständig weggelassen.
 5. **Core problem being solved** — Open-ended. Claude suggests structure if answer is vague.
-6. **GitLab group** — Select the GitLab host explicitly, then discover available groups dynamically. *Private path:* run `ls $BASELINE_PATH/templates/` for project types, and check for a groups config in `$BASELINE_PATH/config/` or run `glab api --hostname "$GITLAB_HOST" "groups?per_page=100&min_access_level=10"` to discover GitLab groups — read each entry's `full_path` field. (`glab` has no `group` subcommand at all — invoking one exits 1 with `Unknown command "group"`.) *Public path:* skip the `$BASELINE_PATH` lookups and ask the host first (AskUserQuestion; the options come from the configured `vcs` and the remotes already known to the user, never from a filesystem search). With `vcs: gitlab` (or a GitLab host chosen), set `GITLAB_HOST` to it and run only the `glab api --hostname "$GITLAB_HOST" "groups?per_page=100&min_access_level=10"` discovery above, reading each `full_path`. With GitHub, offer the owners from `gh api --hostname "${GITHUB_HOST:-github.com}" user/orgs --jq '.[].login'` plus the user's own login (`gh api user --jq .login`); host-pinning and syntax per [`gitlab-ops`](../gitlab-ops/SKILL.md) § Canonical Project Identity and § Common CLI Commands. If discovery fails or returns nothing (no CLI, not logged in), say so in one line and offer the remaining options. Always include **No remote yet** (the plan finishes locally; Phase 4 prints the issue table instead of creating issues). Present findings via AskUserQuestion.
+6. **GitLab group** — Select the GitLab host explicitly, then discover available groups dynamically. *Private path:* run `ls $BASELINE_PATH/templates/` for project types, and check for a groups config in `$BASELINE_PATH/config/` or run `glab api --hostname "$GITLAB_HOST" "groups?per_page=100&min_access_level=10"` to discover GitLab groups — read each entry's `full_path` field. (`glab` has no `group` subcommand at all — invoking one exits 1 with `Unknown command "group"`.) *Public path:* skip the `$BASELINE_PATH` lookups and ask the host first (AskUserQuestion; the options come from the configured `vcs` and the remotes already known to the user, never from a filesystem search). With `vcs: gitlab` (or a GitLab host chosen), set `GITLAB_HOST` to it and run only the `glab api --hostname "$GITLAB_HOST" "groups?per_page=100&min_access_level=10"` discovery above, reading each `full_path`. With GitHub, offer the owners from `gh api --hostname "${GITHUB_HOST:-github.com}" user/orgs --jq '.[].login'` plus the user's own login (`gh api user --jq .login`); host-pinning and syntax per [`gitlab-ops`](../gitlab-ops/SKILL.md) § Canonical Project Identity and § Common CLI Commands. If discovery fails or returns nothing (no CLI, not logged in), say so in one line and offer the remaining options; on the private path, where a group is required, name the login check (`glab auth status`) and let the user type the group's full path. On the public path always include **No remote yet** (the plan finishes locally; Phase 4 saves the issue list as a file instead of creating issues). The private path has no such option, because its setup script creates the remote project. Present findings via AskUserQuestion.
 
 ### Optional private capability context — after Wave 1
 
@@ -173,45 +173,73 @@ Agent({ subagent_type: "Explore", description: "Research success benchmarks",
 
 ## Phase 3: Repo Setup
 
-After PRD is approved by user:
+Runs after the user approved the PRD. It creates the repo and never publishes the product.
 
-**Public path — Steps 1-4 replaced.** Print "No baseline configured — skipping baseline project setup; scaffolding from the bundled `<archetype>` template." Then create the project directory, `git init` it, and scaffold it with the `/bootstrap` public fallback: run [`public-fallback.md`](../bootstrap/public-fallback.md) § Public Path — Standard Tier with `CONFIRMED_ARCHETYPE` = the Wave 1 archetype and `REPO_ROOT` = the new directory. That copies `${CLAUDE_PLUGIN_ROOT}/templates/<archetype>/` and writes the project-instruction file; nothing reads a path outside the plugin. If Wave 1 Q6 chose a remote, create it with the matching CLI (`glab repo create` / `gh repo create`) at the chosen visibility, then continue with Step 5. With **No remote yet**, skip remote creation, visibility and branch protection with the notice "No remote chosen — remote creation, visibility and branch protection skipped." and continue with Step 5.
+**Public path — Steps 1-4 replaced.** Print "No baseline configured — skipping baseline project setup; scaffolding from the bundled `<archetype>` template." Then create the project directory, `git init` it, and scaffold it with the `/bootstrap` public fallback: run [`public-fallback.md`](../bootstrap/public-fallback.md) § Public Path — Standard Tier with `CONFIRMED_ARCHETYPE` = the chosen archetype and `REPO_ROOT` = the new directory. That copies `${CLAUDE_PLUGIN_ROOT}/templates/<archetype>/` and writes the project-instruction file; nothing reads a path outside the plugin. That section ends before the lock, so finish [`standard-template.md`](../bootstrap/standard-template.md) with `PATH_TYPE=public`: the inherited Fast steps not yet done, then Step 3a to Step 7. Step 6 writes `.orchestrator/bootstrap.lock`, Step 7 makes the first commit. Ask nothing again; tier and archetype are settled.
 
-### Step 1: Invoke setup-project.sh (private path)
+If the user chose a remote, create it with the matching CLI (`glab repo create` / `gh repo create`) at the chosen visibility. With **No remote yet**, print "No remote chosen — remote creation, visibility and branch protection skipped." Continue with Step 5.
 
-Map gathered answers to script input choices:
+### Step 1: Run setup-project.sh (private path)
+
+Pass every answer as a flag. Never feed answers through stdin in question order: a new question in the script shifts every later answer. Run this as one call; the check directly before the setup stops on any mismatch.
+
+Before you start it, tell the user: the first push runs the checks of the new project. That takes a few minutes, longer while the runner is busy.
 
 ```bash
-# Resolve input choices dynamically from setup-project.sh:
-# 1. Read $BASELINE_PATH/scripts/setup-project.sh
-# 2. Parse menu/select/case statements to find choice→name mappings
-# 3. Map user's selected archetype name → numeric choice for TYPE_CHOICE
-# 4. Map user's selected style name → numeric choice for STYLE_CHOICE (if applicable)
-# 5. Map user's selected group name → numeric choice for GROUP_CHOICE
-# Do NOT hardcode numeric mappings — they must be derived from the script.
-#
-# GROUP_CHOICE is a MENU INDEX, never a namespace. Keep the group's real
-# namespace in a separate variable — every later step addresses the project as
-# "<group-path>/<project>", and a numeric index there silently targets nothing.
-GROUP_PATH="$(...)"    # e.g., "products" — the full_path of the chosen group
-
 # These values identify the NEW project, not the directory in which this plan runs.
-# Select the host with the group; do not let glab infer it from an ambient remote.
+# GROUP_PATH is the group's full_path, never a menu number.
 GITLAB_HOST="<selected GitLab hostname>"
+GROUP_PATH="<full_path of the chosen group>"
+PROJECT_NAME="<project-name>"
 PROJECT_PATH="$GROUP_PATH/$PROJECT_NAME"
 ENCODED_PROJECT_PATH="$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$PROJECT_PATH")"
-(
-  echo "$TYPE_CHOICE"    # e.g., "1" for nextjs-minimal
-  echo "$STYLE_CHOICE"   # e.g., "1" for vega (private path only; bundled templates carry no styles)
-  echo "$PROJECT_NAME"   # e.g., "my-cool-app"
-  echo "$GROUP_CHOICE"   # e.g., "1" for products
-  echo "y"               # confirm
-) | bash "$BASELINE_PATH/scripts/setup-project.sh"
+ARCHETYPE="<chosen archetype>"
+STYLE="<chosen style, empty when the archetype has none>"
+PRD_LANG="<de or en; en when the PRD is in another language>"
+APPETITE="<1 week: small, 2 weeks: medium, 6 weeks: big>"
+VISIBILITY="<private, internal or public, as chosen>"
+PLUGIN_VERSION="$(node -p 'require(process.argv[1]).version' "${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json")"
+
+SETUP="$BASELINE_PATH/scripts/setup-project.sh"
+# --no-kickoff: Phase 4 creates the only epic.
+SETUP_ARGS=(--type "$ARCHETYPE" --lang "$PRD_LANG" --appetite "$APPETITE" --name "$PROJECT_NAME"
+  --group "$GROUP_PATH" --visibility "$VISIBILITY" --no-kickoff --plugin-version "$PLUGIN_VERSION" --yes)
+if [[ -n "$STYLE" ]]; then SETUP_ARGS+=(--style "$STYLE"); fi
+
+SETUP_FLAGS="$(bash "$SETUP" --flags --json </dev/null)" || SETUP_FLAGS=""
+printf '%s' "$SETUP_FLAGS" | node -e '
+const stop = (why) => { console.error("Setup stopped, nothing created: " + why); process.exit(2); };
+let list;
+try { list = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch {}
+list = list?.flags ?? list;
+if (!Array.isArray(list)) stop("setup-project.sh does not support --flags --json. Update the baseline, then run this step again.");
+const known = new Map(list.map((f) => ["--" + f.name.replace(/^-+/, ""), f]));
+const args = process.argv.slice(1);
+const set = new Map(args.flatMap((a, i) => (a.startsWith("--") ? [[a, args[i + 1]]] : [])));
+const bad = [];
+for (const [name, value] of set) {
+  const flag = known.get(name);
+  const values = Array.isArray(flag?.values) ? flag.values : [];
+  if (!flag) bad.push(name + " is unknown to the script");
+  else if (value === "") bad.push(name + " is empty");
+  else if (Array.isArray(flag.types) && !flag.types.includes(set.get("--type"))) bad.push(name + " does not fit the type " + set.get("--type"));
+  else if (values.length && value && !value.startsWith("--") && !values.includes(value)) bad.push(name + " does not accept " + value);
+}
+for (const [name, flag] of known) if (flag.required === true && !set.has(name)) bad.push(name + " is required but not set");
+if (bad.length) stop(bad.join("; "));
+' -- "${SETUP_ARGS[@]}" || exit 2
+bash "$SETUP" "${SETUP_ARGS[@]}" </dev/null
 ```
 
-### Step 2: Verify success (private path)
+On a stop, show the line and end here; the PRD is saved. Exit 2 from the setup itself names a missing flag. On any other failure, show the output and check what already exists before a second run.
 
-Check the setup script exit code. Confirm the selected path exists without fetching a full REST project object:
+When the script ends by printing a command that only the user may allow, such as read access to your own packages, say in one plain sentence what it does and what fails without it. Run exactly that one command after a yes; otherwise list it as an open step at the end. If it prints none, say nothing.
+
+Report two things apart: "project created", and the result of its first pipeline. A created project with a red first pipeline is not done.
+
+### Step 2: Verify the project (private path)
+
+Confirm the path without fetching a full REST project object:
 
 ```bash
 glab api --hostname "$GITLAB_HOST" graphql \
@@ -219,29 +247,15 @@ glab api --hostname "$GITLAB_HOST" graphql \
   -f fullPath="$PROJECT_PATH" | jq -er '.data.project.fullPath'
 ```
 
-### Step 3: Adjust visibility (private path)
-
-If visibility is not `internal` (the default):
+### Step 3: Verify visibility (private path)
 
 ```bash
-# There is no `glab repo edit`, and `glab repo update` carries no --visibility
-# flag (its FLAGS are --archive/--defaultBranch/-d/--description). The encoded
-# endpoint and explicit host target the new project independently of the CWD.
-glab api --silent --hostname "$GITLAB_HOST" -X PUT \
-  "projects/${ENCODED_PROJECT_PATH}" \
-  -f visibility=private   # or visibility=public
-
-# Fetch only the scalar needed to verify the mutation, never a full REST object.
 glab api --hostname "$GITLAB_HOST" graphql \
   -f query='query($fullPath: ID!) { project(fullPath: $fullPath) { visibility } }' \
   -f fullPath="$PROJECT_PATH" | jq -er '.data.project.visibility'
 ```
 
-> The GraphQL verification query is read-only and requests only `visibility`; the
-> PUT's unused response is intentionally suppressed. Confirm the selected host and
-> path before running the mutation.
-
-For public/OSS, also configure GitHub mirror if applicable.
+If it differs from the chosen visibility, stop and tell the user. For public/OSS, also configure the GitHub mirror if applicable.
 
 ### Step 4: Set branch protection (private path)
 
@@ -253,53 +267,35 @@ glab api --silent --hostname "$GITLAB_HOST" -X POST \
   -f merge_access_level=30
 ```
 
-### Step 5: Populate AGENTS.md
+### Step 5: Check the setup, add the plan values
 
-The project-instruction file is `AGENTS.md` on every platform. Never create a `CLAUDE.md` beside it. Add `## Session Config` section with fields derived from the planning session. Include at minimum:
+Check both in the new repo; without them its first session sets it up a second time:
 
-- `plan-baseline-path` (private path only — omit it on the public path, as `/bootstrap` does)
-- `plan-default-visibility`
-- `plan-prd-location`
-- Any project-specific config from gathered requirements
+```bash
+grep -E '^(version|tier):' .orchestrator/bootstrap.lock   # must print both keys
+grep -n '^## Session Config' AGENTS.md
+```
+
+If one is missing, tell the user which. For a missing lock, name the fix: `/bootstrap --retroactive` in the new repo writes it without scaffolding again. Do not write the lock by hand. Never create a `CLAUDE.md` beside `AGENTS.md`.
+
+Then add only these to the existing `## Session Config`: `plan-default-visibility`, `plan-prd-location`, and `plan-baseline-path` (private path only).
 
 ### Step 6: Commit PRD
 
-Copy the approved PRD from the path saved in Phase 2 into the new repo's `docs/prd/`, then commit it there. This step meets the PRD Commit Gate for `/plan new` (`SKILL.md` § Phase 5.5); run its § 5.5.2 checks in the new repo before Phase 4. Use a descriptive commit message:
+Copy the approved PRD into the new repo's `docs/prd/` and commit it there. This step meets the PRD Commit Gate for `/plan new` (`SKILL.md` § Phase 5.5); run its § 5.5.2 checks in the new repo before Phase 4.
 
 ```bash
-git add docs/prd/YYYY-MM-DD-{project-name}.md
+git add docs/prd/YYYY-MM-DD-{project-name}.md AGENTS.md
 git commit -m "docs: add project PRD from /plan new session"
 ```
 
 ### Step 7: Scaffold Steering Docs
 
-Create `.orchestrator/steering/` with three stub documents populated from planning answers.
-Steering docs give every future session stable product/tech/structure context without re-reading
-AGENTS.md from scratch (consumed by session-start Phase 2.6).
+Write three short files in `.orchestrator/steering/`; session-start Phase 2.6 loads them into every later session. Use real content from the PRD, never three stubs:
 
-```bash
-mkdir -p .orchestrator/steering
-```
-
-**`product.md`** — mission + scope derived from Wave 1 (core decisions) and Wave 3 (MVP scope):
-- Mission: one sentence from the project pitch in PRD Section 1
-- Target users: from PRD Section 3 (personas)
-- In-scope features: from PRD Section 4 In-Scope MVP list
-- Out of scope: from PRD Section 4 Out-of-Scope list
-
-**`tech.md`** — stack + commands + constraints derived from Wave 2 (tech decisions):
-- Runtime stack: archetype + chosen tech stack + language/framework
-- Key commands: test, lint, typecheck, install (from archetype defaults)
-- Coverage thresholds: from archetype template if present, else leave as placeholder
-- Constraints: archetype-specific pitfalls (fill in or leave `_TODO_` for follow-up)
-
-**`structure.md`** — directory map + inventory from the scaffolded repo:
-- Top-level directory map: run `ls -1` and annotate each directory with its purpose
-- Inventory counts: fill in after scaffolding completes (skills/commands/agents as applicable)
-- Key files: entry points, SSOT files, main config files
-
-Write each file with real content from planning answers — never leave all three as pure stubs.
-At minimum, `product.md` must contain the mission sentence and the In-Scope list from the PRD.
+- **`product.md`** — mission (one sentence), first user, In-Scope and Out-of-Scope lists.
+- **`tech.md`** — stack, the install, test, lint and typecheck commands, coverage thresholds and pitfalls of the archetype.
+- **`structure.md`** — top-level directories with their purpose, entry points and main config files.
 
 ```bash
 git add .orchestrator/steering/
@@ -353,7 +349,7 @@ Use the AskUserQuestion payload in `SKILL.md` § 6.3 verbatim — the issue tabl
 
 ### Step 5: Create via glab
 
-Public path: with a GitHub remote, create the same issues with `gh issue create` (syntax per the gitlab-ops skill). With **No remote yet**, print the confirmed issue table, skip Steps 5-6 with the notice "No remote chosen — issues not created; the table above is the backlog.", and finish.
+Public path: with a GitHub remote, create the same issues with `gh issue create` (syntax per the gitlab-ops skill). With **No remote yet**, write the confirmed issue table with its acceptance criteria to `docs/plans/YYYY-MM-DD-<slug>-issues.md` in the new repo and commit it. Print it, skip Steps 5-6 with the notice "No remote chosen — issues not created; the backlog is in <path>.", and finish.
 
 ```bash
 # Create epic
@@ -362,7 +358,7 @@ glab issue create -R "https://${GITLAB_HOST}/${PROJECT_PATH}" --title "$EPIC_TIT
 
 # Create sub-issues
 glab issue create -R "https://${GITLAB_HOST}/${PROJECT_PATH}" --title "$ISSUE_TITLE" --description "$ISSUE_DESC" \
-  --label "type:feature,priority::$PRIORITY,status:ready,area:$AREA,appetite:$APPETITE"
+  --label "type:feature,priority::$PRIORITY,status:ready,area:$AREA,appetite:<1w|2w|6w>"
 ```
 
 ### Step 6: Set dependency links

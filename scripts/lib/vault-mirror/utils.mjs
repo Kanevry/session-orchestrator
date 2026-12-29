@@ -40,7 +40,7 @@ function slugSubject(subject, normalize) {
   let s = subject;
   if (s.includes('/')) {
     const parts = s.split('/').filter(Boolean);
-    s = parts[parts.length - 1];
+    s = parts.at(-1) ?? '';
   }
   return normalize(s)
     .replace(/[._]/g, '-')
@@ -256,11 +256,10 @@ export function truncateAtWord(str, maxLen) {
   return lastSpace > 0 ? truncated.slice(0, lastSpace) : truncated;
 }
 
-/** Determine if a YAML title value needs quoting (contains : # \ or starts with -). */
+/** Quote a YAML title value that would not read back as itself, or would break its line. */
 export function yamlQuoteIfNeeded(value) {
-  if (/[:#{}[\],&*?|<>=!%@`\\]/.test(value) || value.startsWith('-') || value.startsWith('"')) {
-    return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-  }
+  // A JSON string is a valid double-quoted YAML scalar.
+  if (/[:#{}[\],&*?|<>=!%@`\\\p{Cc}]|^[-"']/u.test(value)) return JSON.stringify(value);
   return value;
 }
 

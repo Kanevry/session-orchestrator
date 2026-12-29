@@ -20,6 +20,7 @@ import { basename, dirname, posix } from 'node:path';
 
 import { makeCheckResult, makeFinding } from './contract.mjs';
 import { changedFiles, isGitExecError, isSafeRef, pathExistsAt, showFile } from './floating-tags.mjs';
+import { npmrcEntries } from './npmrc.mjs';
 import { performance } from 'node:perf_hooks';
 
 /**
@@ -37,22 +38,18 @@ export function lockfileKind(path) {
   return null;
 }
 
-/** Value of `key=value` in an ini-style `.npmrc`, or null. Comments (`#`, `;`) are skipped. */
+/** Value npm reads for `key` in an `.npmrc`, or null. */
 export function npmrcValue(text, key) {
-  for (const raw of String(text ?? '').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line || line.startsWith('#') || line.startsWith(';')) continue;
-    const m = /^([^=\s]+)\s*=\s*(.*)$/.exec(line);
-    if (m && m[1] === key) return m[2].trim();
-  }
-  return null;
+  return new Map(npmrcEntries(text)).get(key) ?? null;
 }
 
-/** A set value that is not empty, `0`, `false` or `null`. */
-function isEnabled(value) {
-  if (value === null || value === undefined) return false;
-  const v = String(value).trim().replace(/^["']|["']$/g, '').toLowerCase();
-  return v !== '' && v !== '0' && v !== 'false' && v !== 'null';
+/** A minimum age in days or minutes: any number above 0. */
+const isAge = (value) => Number(String(value ?? '').replace(/^["']|["']$/g, '')) > 0;
+
+/** A TOML value (date or duration) that is set: comment and quotes removed. */
+function isTomlSet(raw) {
+  const m = /^(?:"([^"]*)"|'([^']*)'|([^#]*))/.exec(raw);
+  return !['', '0', 'false'].includes((m[1] ?? m[2] ?? m[3]).trim());
 }
 
 /** `exclude-newer` inside `[tool.uv]` of a pyproject.toml. */
@@ -65,7 +62,7 @@ function pyprojectHasExcludeNewer(text) {
       continue;
     }
     const m = /^exclude-newer\s*=\s*(.+)$/.exec(line);
-    if (inUv && m && isEnabled(m[1])) return true;
+    if (inUv && m && isTomlSet(m[1])) return true;
   }
   return false;
 }
@@ -76,7 +73,7 @@ function uvTomlHasExcludeNewer(text) {
     const line = raw.trim();
     if (line.startsWith('[')) return false;
     const m = /^exclude-newer\s*=\s*(.+)$/.exec(line);
-    if (m && isEnabled(m[1])) return true;
+    if (m && isTomlSet(m[1])) return true;
   }
   return false;
 }
@@ -157,12 +154,12 @@ async function gateFor(repoRoot, head, lockfile, kind) {
   for (const dir of configDirs(lockfile)) {
     const npmrc = await readConfig(repoRoot, head, dir, '.npmrc');
     if (kind === 'npm') {
-      if (isEnabled(npmrcValue(npmrc, 'min-release-age')) || isEnabled(npmrcValue(npmrc, 'before'))) return 'gated';
+      if (isAge(npmrcValue(npmrc, 'min-release-age')) || !Number.isNaN(Date.parse(npmrcValue(npmrc, 'before')))) return 'gated';
     } else if (kind === 'pnpm') {
-      if (npmrcCountsForPnpm && isEnabled(npmrcValue(npmrc, 'minimum-release-age'))) return 'gated';
+      if (npmrcCountsForPnpm && isAge(npmrcValue(npmrc, 'minimum-release-age'))) return 'gated';
       const ws = await readConfig(repoRoot, head, dir, 'pnpm-workspace.yaml');
       const m = /^minimumReleaseAge\s*:\s*(.+?)\s*(?:#.*)?$/m.exec(ws ?? '');
-      if (m && isEnabled(m[1])) return 'gated';
+      if (m && isAge(m[1])) return 'gated';
     } else {
       const pyproject = await readConfig(repoRoot, head, dir, 'pyproject.toml');
       const uvToml = await readConfig(repoRoot, head, dir, 'uv.toml');

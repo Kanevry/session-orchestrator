@@ -68,6 +68,7 @@ import { join, resolve, dirname, basename, relative } from 'node:path';
 
 import { findProjectRoot, resolveInstructionFile, expandTilde } from './lib/common.mjs';
 import { parseSessionConfig } from './lib/config.mjs';
+import { instructionPreference } from './lib/platform.mjs';
 import { subjectToSlug, parseFrontmatter } from './lib/vault-mirror/utils.mjs';
 import { kebab } from './lib/learnings/kebab.mjs';
 import { validateLearning } from './lib/learnings/schema.mjs';
@@ -845,7 +846,7 @@ export async function main(argv = [], deps = {}) {
   // ── Resolve the vault dir (flag > Session Config) ────────────────────────
   let vaultDir = vaultDirArg;
   if (!vaultDir) {
-    const instr = resolveInstructionFile(root);
+    const instr = resolveInstructionFile(root, { prefer: instructionPreference(root) });
     if (!instr) {
       process.stderr.write(`backfill-learnings-from-vault: no CLAUDE.md/AGENTS.md at ${root}.\n`);
       return { code: 1 };

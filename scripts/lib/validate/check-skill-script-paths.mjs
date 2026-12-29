@@ -10,6 +10,7 @@
  * widening the scan root had to wait for the annotation pass, not precede it.
  * #1241 adds blocking repo-rooted `.md` paths quoted as complete inline-code
  * spans, with the same annotations and fence handling. Scan roots stay fixed.
+ * An example that imports from `scripts/lib/` must also name a real export.
  *
  * ## The runtime-artefact carve-out needs BOTH halves
  *
@@ -531,6 +532,31 @@ function pluginRootFindings(pluginRoot, file, lines) {
   return findings;
 }
 
+const IMPORT_RE = /(?:import|const)\s*\{([^}]+)\}\s*(?:from|=\s*await\s+import\()\s*['"`][^'"`]*?(scripts\/lib\/[\w./-]+\.mjs)['"`]/g;
+const EXPORT_RE = /^export\s+(?:async\s+)?(?:function\*?|const|let|class)\s+([\w$]+)|^export\s*\{([^}]*)\}/gm;
+
+/** Imports of an existing module, in fences too, that name something it does not export. */
+function importFindings(pluginRoot, file, body) {
+  const findings = [];
+  for (const { 1: names, 2: script, index } of body.matchAll(IMPORT_RE)) {
+    const absolute = path.join(pluginRoot, script);
+    if (!existsSync(absolute)) continue; // a missing file is the path check's finding
+    const source = readFileSync(absolute, 'utf8');
+    if (/^export\s+\*/m.test(source)) continue;
+    const exported = new Set([...source.matchAll(EXPORT_RE)].flatMap(([, name, list]) => (
+      name ? [name] : list.split(',').map((item) => item.trim().split(/\s+as\s+/).at(-1))
+    )));
+    for (const name of names.split(',').map((item) => item.trim().split(/\s+as\s+|\s*:/)[0]).filter(Boolean)) {
+      if (exported.has(name)) continue;
+      findings.push({
+        kind: 'missing-export', file, line: body.slice(0, index).split('\n').length, path: script, annotation: null, severity: 'fail',
+        message: `\`${name}\` is not exported by this module, so the example fails as written`,
+      });
+    }
+  }
+  return findings;
+}
+
 /**
  * Census the documentation corpus for dead `scripts/**.mjs`/`.sh` and
  * `hooks/**.sh` citations, plus repo-rooted `.md` inline-code paths.
@@ -617,7 +643,7 @@ export function scanSkillScriptPaths({ pluginRoot, dirs = SCAN_DIRS, strictSh = 
     summary.filesScanned += 1;
 
     const lines = body.split('\n');
-    findings.push(...pluginRootFindings(pluginRoot, relative, lines));
+    findings.push(...pluginRootFindings(pluginRoot, relative, lines), ...importFindings(pluginRoot, relative, body));
     const skill = relative.match(/^(skills\/(?!_shared\/)[^/]+\/).*\.md$/)?.[1];
     if (skill) {
       const entry = skill + 'SKILL.md';

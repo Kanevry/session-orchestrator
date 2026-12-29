@@ -14,8 +14,8 @@ args-schema:
     description: "Evaluate + report without appending to the eval journal (.orchestrator/metrics/eval.jsonl)"
   - flag: --verify
     description: "Re-evaluate a stored run-id and diff per-dimension for scoring drift (exit 1 on drift)"
-description: >
-  Use this skill to run an honest session-process evaluation (Standard v1, aiat-llm-eval/1.0) — score the last completed orchestrator session against the pre-registered rubric-v3 dimensions, run /eval, evaluate this session, produce an eval report, or re-verify a stored eval run for reproducibility. Deterministic-first with an optional advisory LLM judge; never produces a global score.
+description: >-
+  Use to score how the last completed session was run, against a fixed rubric with evidence per dimension and no overall score, or to check a stored evaluation again. Triggers: /eval, "evaluate this session", "eval report".
 ---
 
 > **Platform Note:** State files use the platform's native directory: `.claude/` (Claude Code), `.codex/` (Codex CLI), or `.cursor/` (Cursor IDE). Shared metrics + the eval journal live in `.orchestrator/metrics/`. See `skills/_shared/platform-tools.md`.

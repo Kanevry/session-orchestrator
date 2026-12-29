@@ -4,13 +4,8 @@ user-invocable: false
 tags: [docs, orchestration, audiences]
 model: sonnet
 model-preference: sonnet
-description: >
-  Use this skill when orchestrating documentation generation and updates within a
-  session. Maps session scope to audience-specific docs tasks (User / Dev /
-  Vault), dispatches the docs-writer agent with source-grounded prompts, and
-  reports coverage gaps to session-end. Gated on
-  `docs-orchestrator.enabled: true` in Session Config. Zero overhead when
-  disabled.
+description: >-
+  Use to plan and write the docs a session needs, by audience (user, dev, vault), through the docs-writer agent, and to report gaps at session-end. Runs only with docs-orchestrator.enabled: true in Session Config.
 ---
 
 # Docs Orchestrator Skill

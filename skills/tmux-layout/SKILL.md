@@ -1,11 +1,7 @@
 ---
 name: tmux-layout
-description: >
-  Use this skill when the operator wants a prepared tmux visualization layout for the session's
-  side-channels (STATE.md tail, CI-watch, events.jsonl tail). Renders a 4-pane default layout or debug
-  layout. Read-only side-channel observability — the coordinator chat stays in the operator's original
-  terminal. Trigger phrases: "tmux layout", "split panes for ci watch", "visualize session side-channels",
-  "show me state-md tail and ci".
+description: >-
+  Use to open a tmux layout that follows STATE.md, the CI and events.jsonl beside the session, read-only. Triggers: "tmux layout", "split panes for ci watch", "show me state-md tail and ci", /tmux-layout.
 user-invocable: true
 model: inherit
 ---
@@ -67,7 +63,7 @@ Pane 3 command is vcs-aware (`glab` for gitlab, `gh pr checks` for github, infor
 | Pane | Content | Command |
 |---|---|---|
 | 1 | **Shell** (operator scratch) | `bash` (interactive) |
-| 2 | Hypothesis-test runner | `npm test -- --watch <scope>` (or per-skill-config) |
+| 2 | Hypothesis-test runner | `npm test -- --watch 2>&1 \| head -200` |
 | 3 | Debug-artifact tail | `tail -F .orchestrator/debug/*.md` |
 | 4 | Diff-watch | `watch -n 2 'git diff --stat \| head -30'` |
 

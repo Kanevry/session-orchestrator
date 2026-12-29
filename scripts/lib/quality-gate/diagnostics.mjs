@@ -54,23 +54,26 @@ const SECRET_ENV_NAME_RE = /^([A-Z][A-Z0-9_]*(?:_TOKEN|_KEY|_SECRET|_PASSWORD|_C
  *
  * Applies two passes:
  *  1. Strip values of env-var keys that match SECRET_ENV_NAME_RE.
- *  2. Serialize the bundle to JSON, apply REDACTION_PATTERNS against the full
- *     JSON string, then parse back.  This catches token-shaped strings nested
- *     anywhere in the object graph (gate output lines, corrective_context
- *     entries, error messages) without requiring a recursive string-walker.
+ *  2. Apply REDACTION_PATTERNS to every string and key on its own. Over the whole
+ *     JSON text, a pattern that reads to the end of the line took the rest of the
+ *     bundle with it, and the text no longer parsed.
  *
- * Never throws — on any error the original bundle is returned so the write
- * still completes (a partially-unredacted bundle is better than a lost bundle).
+ * Never throws. When redaction fails, the result says so and holds no content.
  *
  * @param {object} bundle
  * @returns {object}
  */
 export function redactDiagnosticsBundle(bundle) {
   try {
+    const redact = (text) => REDACTION_PATTERNS.reduce((t, [re, to]) => t.replace(re, to), text);
     // Deep-clone via JSON round-trip so we never mutate the caller's object.
-    const copy = JSON.parse(JSON.stringify(bundle ?? {}));
+    const copy = JSON.parse(JSON.stringify(bundle ?? {}), (_key, value) => {
+      if (typeof value === 'string') return redact(value);
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [redact(k), v]));
+    });
 
-    // Pass 1 — redact secret-bearing env-var values.
+    // Values of secret-bearing env vars go whole, whatever their shape.
     if (copy.env && typeof copy.env === 'object') {
       for (const key of Object.keys(copy.env)) {
         if (SECRET_ENV_NAME_RE.test(key)) {
@@ -78,15 +81,8 @@ export function redactDiagnosticsBundle(bundle) {
         }
       }
     }
-
-    // Pass 2 — regex-replace token/path patterns over the full JSON string.
-    let serialized = JSON.stringify(copy);
-    for (const [re, replacement] of REDACTION_PATTERNS) {
-      serialized = serialized.replace(re, replacement);
-    }
-    return JSON.parse(serialized);
+    return copy;
   } catch {
-    // Return unredacted rather than losing the bundle entirely.
-    return bundle ?? {};
+    return { redaction_failed: true };
   }
 }

@@ -28,12 +28,10 @@
  * Exit codes: 0 always — fail-open on its own errors with one stderr line.
  */
 
-import { promises as fsp } from 'node:fs';
-import path from 'node:path';
-
 import { shouldRunHook } from './_lib/profile-gate.mjs';
 import { isMainModule } from '../scripts/lib/is-main-module.mjs';
 import { getProjectDir } from '../scripts/lib/platform.mjs';
+import { readConfigFile } from '../scripts/lib/config/io.mjs';
 import { _parseContextThreshold } from '../scripts/lib/config/context-threshold.mjs';
 import {
   decideHints,
@@ -70,18 +68,16 @@ function readStdinJson() {
 }
 
 /**
- * `context-threshold.*` from CLAUDE.md, else AGENTS.md, else parser defaults.
+ * `context-threshold.*` from the instruction file of the active host, else
+ * parser defaults.
  * @returns {Promise<ReturnType<typeof _parseContextThreshold>>}
  */
 async function loadConfig() {
-  for (const name of ['CLAUDE.md', 'AGENTS.md']) {
-    try {
-      return _parseContextThreshold(await fsp.readFile(path.join(getProjectDir(), name), 'utf8'));
-    } catch {
-      // missing or unreadable — try next candidate
-    }
+  try {
+    return _parseContextThreshold(await readConfigFile(getProjectDir()));
+  } catch {
+    return _parseContextThreshold(''); // no usable CLAUDE.md or AGENTS.md
   }
-  return _parseContextThreshold('');
 }
 
 async function main() {

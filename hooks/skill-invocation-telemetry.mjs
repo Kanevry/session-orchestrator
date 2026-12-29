@@ -1,24 +1,30 @@
 #!/usr/bin/env node
 /**
- * skill-invocation-telemetry.mjs — PreToolUse hook for Skill tool selection.
+ * skill-invocation-telemetry.mjs — counts skill selections, by model and by hand.
  *
- * Hook event: PreToolUse with matcher:"Skill" (issue #645, epic #643).
- * Fires when the Skill tool is invoked (a skill is selected). Writes a
- * selection record to `.orchestrator/metrics/skill-invocations.jsonl`.
+ * Hook events (issue #645, epic #643):
+ *   - PreToolUse with matcher:"Skill" — the model calls the Skill tool
+ *     (`trigger: "model"`).
+ *   - UserPromptExpansion — a typed slash command, which never reaches
+ *     PreToolUse (`trigger: "typed"`). Claude Code only.
+ * Both write a selection record to `.orchestrator/metrics/skill-invocations.jsonl`.
  *
  * Decision flow (when run as the hook, not imported):
  *   1. shouldRunHook gate — exit 0 immediately when the hook is disabled.
- *   2. Read JSON payload from stdin: { tool_name, tool_input: { skill }, session_id }.
- *   3. Belt-and-suspenders guard: if tool_name !== "Skill", exit 0 immediately.
+ *   2. Read JSON payload from stdin.
+ *   3. Pick the name: typedCommandName() for UserPromptExpansion, else
+ *      tool_input.skill when tool_name === "Skill"; anything else exits 0.
+ *      The payload's `prompt` and `command_args` are never used.
  *   4. Build a 'selected' record and call appendSkillInvocation().
- *   5. Daily-fallback telemetry flush check (Epic #841, #844; #1138) — non-blocking:
+ *   5. Model calls only: daily-fallback telemetry flush check (Epic #841, #844; #1138) — non-blocking:
  *      when more than 24h have passed since the last successful flush AND either
  *      the offline queue is non-empty or a session has completed since, AND
  *      consent resolves to send, spawn a detached child that runs
  *      `telemetry _flush`. Cheap by construction (env kill-switch pre-check →
  *      state stat → queue/ledger probe → consent) and never loads the roster on
  *      the hot hook path.
- *   6. Output: nothing on stdout. Diagnostic errors to stderr only.
+ *   6. Output: nothing on stdout — on UserPromptExpansion it would become context
+ *      for the model. Diagnostic errors to stderr only.
  *
  * Exit codes: 0 always (informational, never blocking).
  *
@@ -183,6 +189,26 @@ export function maybeSpawnDailyFlush({
   }
 }
 
+/** This plugin's own command names, the only typed names that are recorded. */
+const OWN_COMMAND_RE = /^session-orchestrator:[a-z0-9][a-z0-9-]{0,63}$/;
+
+/**
+ * The name to record for a UserPromptExpansion payload, or null.
+ *
+ * Only this plugin's own commands count: the name of a project's, a user's or
+ * another plugin's command can reveal something private, and no reader needs it.
+ * `command_source` is checked beside the prefix because a project directory
+ * named like the plugin yields the same prefix.
+ *
+ * @param {object} input
+ * @returns {string|null}
+ */
+function typedCommandName(input) {
+  if (input.expansion_type !== 'slash_command' || input.command_source !== 'plugin') return null;
+  const name = input.command_name;
+  return typeof name === 'string' && OWN_COMMAND_RE.test(name) ? name : null;
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -191,13 +217,19 @@ async function main() {
   const input = await readStdinJson();
   if (!input) return;
 
-  // Belt-and-suspenders: the hooks.json matcher:"Skill" should already filter,
-  // but we guard defensively in case of misconfiguration or future matcher changes.
-  if (input.tool_name !== 'Skill') return;
-
-  const skillName = (typeof input.tool_input?.skill === 'string' && input.tool_input.skill.trim())
-    ? input.tool_input.skill.trim()
-    : 'unknown';
+  const typed = input.hook_event_name === 'UserPromptExpansion';
+  let skillName;
+  if (typed) {
+    skillName = typedCommandName(input);
+    if (skillName === null) return;
+  } else {
+    // Belt-and-suspenders: the hooks.json matcher:"Skill" should already filter,
+    // but we guard defensively in case of misconfiguration or future matcher changes.
+    if (input.tool_name !== 'Skill') return;
+    skillName = (typeof input.tool_input?.skill === 'string' && input.tool_input.skill.trim())
+      ? input.tool_input.skill.trim()
+      : 'unknown';
+  }
 
   const sessionId = (typeof input.session_id === 'string' && input.session_id.trim())
     ? input.session_id.trim()
@@ -210,12 +242,14 @@ async function main() {
     skill: skillName,
     session_id: sessionId,
     schema_version: 1,
+    trigger: typed ? 'typed' : 'model',
   };
 
   await appendSkillInvocation(jsonlPath(), record);
 
   // Daily-fallback telemetry flush — non-blocking, best-effort, never throws.
-  maybeSpawnDailyFlush();
+  // Not on a typed command: that must not become a new occasion to send.
+  if (!typed) maybeSpawnDailyFlush();
 }
 
 // ---------------------------------------------------------------------------
@@ -227,7 +261,7 @@ if (isMain) {
   // Exit 0 immediately when disabled via SO_HOOK_PROFILE / SO_DISABLED_HOOKS.
   if (!shouldRunHook('skill-invocation-telemetry')) process.exit(0);
 
-  // Exit 0 always — informational hook must never block the Skill tool.
+  // Exit 0 always — informational hook must never block the Skill tool or a typed command.
   main().catch((err) => {
     process.stderr.write(`[skill-invocation-telemetry] ERROR: ${err?.message ?? err}\n`);
   }).finally(() => process.exit(0));

@@ -422,6 +422,35 @@ export function wiringFromPrd(markdown, { reservedIds = [], includeIssue = false
   return out;
 }
 
+/** @param {unknown} argv — the exact argv `draft` writes for a § Wiring row */
+function isWiringGrep(argv) {
+  return Array.isArray(argv) && argv.length === 6
+    && argv[0] === 'grep' && argv[1] === '-nF' && argv[2] === '-e' && argv[4] === '--';
+}
+
+// Exit codes and output of `grep -nF`: 0 with `<line>:<text>`, 1 without a hit, 2 for an unreadable file.
+// Ceiling (BV-004): an anchor with a line break and a file that is not UTF-8 can answer differently. A table
+// row has no line break. Revisit when a check names a file in another encoding.
+const TEXT_SEARCH = `const [text, file] = process.argv.slice(1);
+let lines;
+try { lines = require('node:fs').readFileSync(file, 'utf8').split('\\n'); }
+catch (error) { console.error(file + ': ' + error.message); process.exit(2); }
+if (lines.at(-1) === '') lines.pop();
+const hits = lines.flatMap((line, i) => (line.includes(text) ? [i + 1 + ':' + line] : []));
+if (hits.length > 0) console.log(hits.join('\\n'));
+process.exitCode = hits.length > 0 ? 0 : 1;`;
+
+/**
+ * The same search through Node, for a host without `grep` (native Windows,
+ * #2468), or null for any other check. The approved argv stays as it is.
+ * @param {unknown} argv
+ * @param {string} [execPath]
+ * @returns {string[] | null}
+ */
+export function wiringSearchWithoutGrep(argv, execPath = process.execPath) {
+  return isWiringGrep(argv) ? [execPath, '-e', TEXT_SEARCH, '--', argv[3], argv[5]] : null;
+}
+
 /**
  * Is this the grep check `draft` wrote for a § Wiring row? Only that shape is
  * exempt from path drift in `verify` (its file is meant to change after
@@ -429,9 +458,7 @@ export function wiringFromPrd(markdown, { reservedIds = [], includeIssue = false
  * `changed-since-approval` mark like any other check.
  */
 export function isDraftedWiringCheck(criterion) {
-  const argv = criterion?.check?.argv;
-  return Boolean(criterion?.wiring) && Array.isArray(argv) && argv.length === 6
-    && argv[0] === 'grep' && argv[1] === '-nF' && argv[2] === '-e' && argv[4] === '--';
+  return Boolean(criterion?.wiring) && isWiringGrep(criterion.check?.argv);
 }
 
 /**

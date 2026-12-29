@@ -24,13 +24,13 @@ files. The user reviews `git status` and commits manually.
 
 ## Step 1: Detection
 
-Run silently before prompting.
+Run the full interactive wizard from the repository root. It detects project settings, prompts for values and can write both files. Add `--dry-run` to keep the prompts and preview writes without changing files.
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/lib/ecosystem-wizard.mjs" --repo-root "$(pwd)" [--dry-run]
+node "${CLAUDE_PLUGIN_ROOT}/scripts/lib/ecosystem-wizard.mjs" --repo-root "$(pwd)"
 ```
 
-The detection phase reads:
+For silent detection, call `detectCiProvider(repoRoot)`, `detectPackageManagerFromRoot(repoRoot)` and `readPackageScripts(repoRoot)` from the same module. They read the following signals.
 
 | Signal | Command |
 |---|---|
@@ -49,7 +49,7 @@ Detected: CI=gitlab, package-manager=pnpm
 
 ## Step 2: Prompt Sequence
 
-Three sequential prompts. Each accepts a blank answer to skip that field.
+Three sequential prompts. Press Enter to keep the current policy value or skip an unset field.
 
 ### Prompt 2a — Health Endpoints
 
@@ -105,11 +105,11 @@ When validation fails, no files are written and the errors are reported.
 
 ## Step 4: Output
 
-Two files are written (or confirmed skipped if already present):
+The wizard checks each output separately. With `--dry-run`, “Written” lists planned writes.
 
 ### 4a — Session Config block in CLAUDE.md (or AGENTS.md)
 
-Appended inside the `## Session Config` section:
+The wizard adds a missing block inside `## Session Config`.
 
 ```yaml
 ecosystem-health:
@@ -124,9 +124,9 @@ ecosystem-health:
   critical-issue-labels: ["priority::critical", "severity:blocker"]
 ```
 
-**Idempotency:** If an `ecosystem-health:` key already exists in Session Config,
-the block is NOT overwritten. The wizard prints "Skipped (already present)" and
-exits 0. Re-run to edit: remove the existing block first, then re-run.
+**Idempotency:** The wizard compares answers with the values in the existing `ecosystem.json`.
+It can replace an existing `ecosystem-health:` block only when that policy is valid and the values change.
+Otherwise it skips the existing block.
 
 This nested `health-endpoints:` block (an indented list under a valueless header) is now parsed
 content-scoped by `scripts/lib/config/health-endpoints.mjs` (#1174) — before that fix the flat
@@ -165,7 +165,6 @@ The wizard prints what it wrote and instructs the user to review before committi
 ```
 Ecosystem-Health Wizard complete.
 Written: .orchestrator/policy/ecosystem.json, CLAUDE.md
-Skipped (already present): (none)
 
 Review changes with: git status && git diff
 ```
@@ -179,11 +178,10 @@ No auto-commit. The user stages and commits manually (or via the session coordin
 The wizard is safe to re-run:
 
 1. If `.orchestrator/policy/ecosystem.json` exists with identical contents → **skipped**.
-2. If `ecosystem-health:` key already exists in Session Config → **skipped**.
-3. If both are present and identical → both skipped, wizard exits 0 with "Nothing to do."
+2. An existing Session Config block is skipped unless the answers change values from a valid policy.
+3. If both outputs match, the wizard lists both as skipped and exits 0.
 
-To update configuration: remove `ecosystem-health:` from Session Config and
-delete `.orchestrator/policy/ecosystem.json`, then re-run.
+To update the configuration, re-run the wizard and enter the new values.
 
 ---
 

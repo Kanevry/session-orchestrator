@@ -47,7 +47,7 @@ The dispatch ledger of `hooks/pre-task-scope-disjoint.mjs` (`.orchestrator/wave-
 
 Reads `docs-tasks` from STATE.md frontmatter (written by wave-executor Pre-Wave 1b), computes `CHANGED_FILES` via `git diff --name-only "$SESSION_RANGE"` (the `plan-verification.md` accessor; an empty range skips with its named reason), and runs a per-task verification loop (outcome: `ok`/`partial`/`gap`). In `warn` mode logs results non-blocking; in `strict` mode blocks on any gap and presents an AskUserQuestion override prompt. Emits a `### Documentation Coverage (docs-orchestrator)` block for inclusion in the Phase 6 Final Report.
 
-**See `phase-3-2-docs-verification.md` for full details.**
+**See `skills/session-end/phase-3-2-docs-verification.md` for full details.**
 
 ### 3.2a Session Handover (for significant sessions)
 If this session made substantial changes, create or update:
@@ -114,6 +114,8 @@ This cleanup is the counterpart to the session-start Phase 1.5 recovery prompt: 
 ### 3.45: Telemetry Flush (advisory, #844)
 
 > Skip silently when `persistence: false` in Session Config. There is **no dedicated config key** for this phase — the send-gate is `resolveConsent()` inside `sync.mjs` itself (fail-closed: a `disabled` / `no-consent` / headless posture makes `flush()` a no-op in <5ms, sending nothing). This phase runs late in the close, after Phase 3.7 has written `sessions.jsonl`, so any session-summary event enqueued at metrics-write time is included in the drain; the ordinal position `3.45` is kept for readability (mirrors the Phase 3.4 Runtime Ordering Note idiom of ordinal ≠ runtime order).
+
+**Mechanical since #1138:** `hooks/on-session-end.mjs` calls `flush()` itself at the end of every teardown and emits an `orchestrator.telemetry.flush` breadcrumb. This phase is the description and the fallback, never the trigger; skipping it changes nothing.
 
 Drain the host-local telemetry send-queue once, fire-and-forget. The flush is **advisory** — the close must never fail, stall, or surface an error because of telemetry:
 
@@ -191,7 +193,7 @@ Read `skills/session-end/session-metrics-write.md` for JSONL append, vault-mirro
 
 Calls `computeV0Recommendation({completionRate, carryoverRatio, carryoverIssues})` from in-memory session metrics and writes 5 fields to STATE.md frontmatter via `updateFrontmatterFields`. Inputs MUST come from in-memory metrics, NOT re-read from `sessions.jsonl`. On any exception writes `recommendation-compute-failed` to `sweep.log` and does NOT block Phase 3.4.
 
-**See `phase-3-7a-recommendations.md` for full details.**
+**See `skills/session-end/phase-3-7a-recommendations.md` for full details.**
 
 ### 3.7b Durable-Commit Session Telemetry (#490 AC2)
 
@@ -201,7 +203,7 @@ Calls `computeV0Recommendation({completionRate, carryoverRatio, carryoverIssues}
 
 Wraps the already-completed Phase 3.7 + 3.7a writes with `withDurableCommit` (from `scripts/lib/autopilot/durable-telemetry.mjs`) for the two session-end-owned files: `.orchestrator/metrics/sessions.jsonl` and `<state-dir>/STATE.md`. `enabled: false` keeps local closes a no-op (`{ok: true, skipped: true}`); the flag flips `true` only in cloud Routines execution so telemetry survives ephemeral-clone reclamation. `autopilot.jsonl` is NOT in scope here — `scripts/lib/autopilot/loop.mjs` owns its commit (#490 Wave-2).
 
-**See `phase-3-7a-recommendations.md` § Phase 3.7b for the full `withDurableCommit` invocation.**
+**See `skills/session-end/phase-3-7a-recommendations.md` § Phase 3.7b for the full `withDurableCommit` invocation.**
 
 ### Phase 3.7c: Vault Board → Closed (#674)
 
@@ -247,5 +249,5 @@ Evaluate the just-closed session deterministically and, when configured, with an
 
 Names the untracked vault files this session may have left behind: `node "${CLAUDE_PLUGIN_ROOT}/scripts/vault-orphans.mjs" --since <STATE.md started_at> --json` lists untracked vault files modified since the session start, minus files carrying a `_generator: session-orchestrator-` marker. The results are candidates — mtime is a hint, not proof of authorship. The coordinator names them in the Final Report and records ONE Open Question via `appendOpenQuestionOnDisk` (up to 10 paths plus the count). It never commits, moves or deletes anything in the vault (PSA-003). Exit 2 / `status: unavailable` is reported as "could not measure", never as "no orphans". Non-blocking.
 
-**See `phase-3-7e-vault-orphans.md` for full details.**
+**See `skills/session-end/references/phase-3-7e-vault-orphans.md` for full details.**
 

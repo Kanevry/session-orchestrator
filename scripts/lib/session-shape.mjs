@@ -91,6 +91,7 @@ const HOUSEKEEPING_LOOP = Object.freeze([
   'memory-cleanup',
   'backlog-refinement',
   'quality-sweep',
+  'adopted-material',
 ]);
 
 // ---------------------------------------------------------------------------

@@ -78,6 +78,7 @@ import {
   writeBudgetState,
   budgetStatePath,
   buildOverflowRecord,
+  withBudgetLock,
 } from '../scripts/lib/issue-budget.mjs';
 
 import { shouldRunHook } from './_lib/profile-gate.mjs';
@@ -464,16 +465,14 @@ async function main() {
   // command unrolled). So the fit is decided BEFORE any charge, and a command
   // that does not fit parks every chargeable statement without counting any.
   const chargeable = statements.filter((s) => !classifyExemption(s.text).exempt && !isConfidentialExempt(s));
-  if (config.mode === 'strict' && chargeable.length > 0) {
+  const parkIfOverCap = () => {
+    if (config.mode !== 'strict' || chargeable.length === 0) return null;
     const state = readBudgetState(projectDir, sessionId);
-    if (state.count + chargeable.length > config['max-per-session']) {
-      // The deny also stops a confidential neighbour, so the message must name it.
-      const stopped = statements.filter((s) => chargeable.includes(s) || isConfidentialExempt(s));
-      return emitDeny(formatBlockReason(parkOverflow({
-        projectDir, sessionId, state, chargeable: stopped, config, cwd: input.cwd,
-      })));
-    }
-  }
+    if (state.count + chargeable.length <= config['max-per-session']) return null;
+    // The deny also stops a confidential neighbour, so the message must name it.
+    const stopped = statements.filter((s) => chargeable.includes(s) || isConfidentialExempt(s));
+    return parkOverflow({ projectDir, sessionId, state, chargeable: stopped, config, cwd: input.cwd });
+  };
 
   // G6 — charge ONE unit per issue-create STATEMENT. The decision itself stays
   // in the shared core (scripts/lib/issue-budget.mjs), so the programmatic path
@@ -487,7 +486,7 @@ async function main() {
   // for this very call will present. Absent an id, the deterministic
   // session+command+index key carries it.
   const toolCallId = resolveToolCallId(input);
-  const verdicts = statements.map((s, i) =>
+  const chargeAll = () => statements.map((s, i) =>
     chargeIssueBudget({
       repoRoot: projectDir,
       sessionId,
@@ -507,6 +506,13 @@ async function main() {
       config,
     }),
   );
+  // One lock over the check and the charges (#2605): two hooks at once would both find
+  // the last free slot. The answer goes out afterwards, because it ends the process.
+  const { over, verdicts } = withBudgetLock(projectDir, sessionId, () => {
+    const parked = parkIfOverCap();
+    return parked ? { over: parked, verdicts: [] } : { over: null, verdicts: chargeAll() };
+  });
+  if (over) return emitDeny(formatBlockReason(over));
   const verdict = verdicts[verdicts.length - 1];
   const exemptions = verdicts.filter((v) => v.decision === 'exempt');
   const blocked = verdicts.find((v) => v.decision === 'block');

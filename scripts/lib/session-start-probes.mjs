@@ -3,7 +3,7 @@
  *
  * ## Why this module exists
  *
- * `skills/session-start/SKILL.md` § Phase 4 names the measurement probes, each
+ * `skills/session-start/references/phase-4-*.md` name the measurement probes, each
  * with a module path and an entry function. The `PROBES` registry below is the
  * source of truth for how many there are.
  * Measured 2026-08-23 at `4f6404e`, NONE of them had a mechanical caller:
@@ -621,7 +621,7 @@ function startLoopBlockedMeter() {
  * § Dynamic Artifact Counts bans exact-count assertions for, and a regex over
  * this prose paragraph would break on every rewording rather than on drift
  * that matters. Re-run the grep above by hand whenever a probe is added or
- * removed, so this comment and `skills/session-start/SKILL.md` § Phase 4
+ * removed, so this comment and `skills/session-start/references/phase-4-*.md`
  * stay in sync with each other.)
  *
  * Each entry:

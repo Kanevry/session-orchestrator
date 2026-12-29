@@ -7,14 +7,23 @@
  * Part of epic #645 (A — L1 telemetry: skill-invocation selection).
  *
  * Canonical schema (schema_version: 1):
- *   timestamp         ISO 8601 string — when the Skill tool was invoked
+ *   timestamp         ISO 8601 string — when the skill was selected
  *   event             'selected' — the selection event
- *   skill             string — the skill name passed to the Skill tool
+ *   skill             string — the skill or command name, never its arguments
  *   session_id        string | null — the session that invoked the skill
  *   schema_version    1 (integer)
  *
  * Optional:
  *   phase             string | null — orchestration phase if derivable from context
+ *   trigger           'typed' (a slash command was typed) | 'model' (the Skill tool
+ *                     was called). Absent = unknown: a row from before the field, or
+ *                     a skill's own self-report (session-start, session-end,
+ *                     wave-executor). One use can leave several rows — a typed
+ *                     command whose skill is then called or reports itself — so
+ *                     never add typed rows to the others. A typed row is no proof
+ *                     of work: readers that take a row as activity skip it
+ *                     ({@link isTypedInvocation}). Ceiling: scripts type commands
+ *                     too, so 'typed' does not prove a person.
  *
  * Default JSONL path: .orchestrator/metrics/skill-invocations.jsonl
  */
@@ -33,6 +42,19 @@ export const CURRENT_SCHEMA_VERSION = 1;
 
 /** Allowed event values. */
 export const VALID_EVENTS = Object.freeze(['selected']);
+
+/** Allowed values of the optional `trigger` field. */
+export const VALID_TRIGGERS = Object.freeze(['typed', 'model']);
+
+/**
+ * True for a row written because a slash command was typed.
+ *
+ * @param {unknown} row
+ * @returns {boolean}
+ */
+export function isTypedInvocation(row) {
+  return row?.trigger === 'typed';
+}
 
 /** Default JSONL path for skill invocation records. */
 export const DEFAULT_SKILL_INVOCATIONS_PATH = '.orchestrator/metrics/skill-invocations.jsonl';
@@ -74,7 +96,7 @@ export class ValidationError extends Error {
  * violation. Does NOT mutate the input.
  *
  * Required fields: timestamp, event, skill, schema_version.
- * Optional: session_id, phase.
+ * Optional: session_id, phase, trigger.
  *
  * @param {object} entry
  * @returns {object} the entry (unchanged) — validation is side-effect-free
@@ -133,6 +155,11 @@ export function validateSkillInvocation(entry) {
     typeof entry.phase !== 'string'
   ) {
     throw new ValidationError('phase must be a string or null', 'phase');
+  }
+
+  // trigger (optional)
+  if (entry.trigger !== undefined && !VALID_TRIGGERS.includes(entry.trigger)) {
+    throw new ValidationError(`trigger must be one of ${VALID_TRIGGERS.join('|')}`, 'trigger');
   }
 
   return entry;
@@ -233,7 +260,8 @@ let warnedAboutCountSkillInvocationsBySession = false;
  * call (`hooks/skill-invocation-telemetry.mjs`, PreToolUse `Skill`), so a
  * session that has a row was doing something even when no turn completed —
  * measured 2026-10-27: a session cleared before its first Stop left only
- * lifecycle events in events.jsonl but two rows here.
+ * lifecycle events in events.jsonl but two rows here. A typed command is no tool
+ * call and is not counted.
  *
  * Reads synchronously and never throws.
  * A missing file is a readable zero (the hook creates it on the first Skill
@@ -265,7 +293,7 @@ export function countSkillInvocationsBySession(filePath, readFileSync = fsReadFi
     } catch {
       continue;
     }
-    if (row === null || typeof row !== 'object' || row.event !== 'selected') continue;
+    if (row === null || typeof row !== 'object' || row.event !== 'selected' || isTypedInvocation(row)) continue;
     if (typeof row.session_id !== 'string' || row.session_id === '') continue;
     counts.set(row.session_id, (counts.get(row.session_id) ?? 0) + 1);
   }

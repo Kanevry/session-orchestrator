@@ -28,7 +28,7 @@ import { parse as parseYaml } from 'yaml';
 
 import { severityRank } from '../security-delta/contract.mjs';
 import { defaultRunGit, isRegularMode, PIP_INDEX_UNVERIFIABLE, readLockfileDelta, treeModes } from '../security-delta/lockfiles.mjs';
-import { filterPublicPackages, readHostNpmrcPolicy, readNpmrcPolicy } from '../security-delta/npmrc.mjs';
+import { filterPublicPackages, npmrcEntries, readHostNpmrcPolicy, readNpmrcPolicy } from '../security-delta/npmrc.mjs';
 import { runLockfileCheck } from '../security-delta/osv.mjs';
 import { EMPTY_TREE } from '../security-pulse/refresh.mjs';
 import { execFileSync } from '../native-command.mjs';
@@ -87,15 +87,13 @@ const codeLines = (text) => text.split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).
 async function readThreshold(git, sha) {
   const npmrc = await showOrNull(git, sha, '.npmrc');
   if (npmrc !== null) {
-    for (const line of npmrc.split(/\r?\n/)) {
-      const m = /^\s*audit-level\s*=\s*([A-Za-z]+)\s*$/.exec(line);
-      if (m && level(m[1])) return { threshold: level(m[1]), source: '.npmrc' };
-    }
+    const set = level(new Map(npmrcEntries(npmrc)).get('audit-level') ?? '');
+    if (set) return { threshold: set, source: '.npmrc' };
   }
   const ciFiles = ['.gitlab-ci.yml'];
   try {
-    const listed = await git(['ls-tree', '--name-only', sha, '--', '.github/workflows/']);
-    for (const p of listed.split('\n')) if (/\.ya?ml$/.test(p)) ciFiles.push(p);
+    const listed = await git(['ls-tree', '-z', '--name-only', sha, '--', '.github/workflows/']);
+    for (const p of listed.split('\0')) if (/\.ya?ml$/.test(p)) ciFiles.push(p);
   } catch {
     // no workflows directory readable: CI threshold from .gitlab-ci.yml only
   }
@@ -112,7 +110,11 @@ async function readThreshold(git, sha) {
   return { threshold: 'high', source: 'default' };
 }
 
-/** package-lock.json → Map<`name\0version`, boolean devOnly> (every instance dev: true). */
+/**
+ * package-lock.json → Map<`name\0version`, boolean devOnly> (every instance dev: true).
+ * `devOptional` does not count as dev-only: npm leaves such a package out only when
+ * both dev and optional are omitted, so `--omit=dev` still installs it.
+ */
 function devFlags(text) {
   const flags = new Map();
   let doc;

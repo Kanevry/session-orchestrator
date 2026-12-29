@@ -365,7 +365,7 @@ export async function readPendingDream({ repoRoot }) {
  * the three flat keys writePendingDream() emits.
  *
  * @param {string} content
- * @returns {{frontmatter: Record<string,string>, body: string}}
+ * @returns {{frontmatter: Record<string,string>, body: string}} an unclosed block has an empty body
  */
 function parsePendingDream(content) {
   const lines = content.split('\n');
@@ -422,9 +422,10 @@ function isGitStyleDiff(block) {
 }
 
 /**
- * Internal: count fenced ```diff / ```markdown (or untagged ```) code blocks
- * in a raw sidecar body. More than one such fence is the multi-file /
- * multi-hunk sidecar signature (issue #717) — `extractDiffBlock()` only ever
+ * Internal: count the code fences in a raw sidecar body, whatever their
+ * language or indent: `extractDiffBlock()` ends at the next fence mark anywhere,
+ * so an indented block inside the proposal would cut it off. More than one block is the multi-file / multi-hunk sidecar
+ * signature (issue #717) — `extractDiffBlock()` only ever
  * consumes the FIRST fence, so a multi-fence body silently drops every
  * subsequent hunk/section if applied naively.
  *
@@ -432,8 +433,7 @@ function isGitStyleDiff(block) {
  * @returns {number}
  */
 function countFencedBlocks(body) {
-  const matches = body.match(/```(?:diff|markdown)?\n[\s\S]*?```/g);
-  return matches ? matches.length : 0;
+  return (body.match(/```/g) ?? []).length / 2;
 }
 
 /**
@@ -481,7 +481,8 @@ function hasUnrecognizedFence(body, extractedBlock) {
  *     sidecar body contains more than one fenced block (`countFencedBlocks()`
  *     > 1), or the body contains a fence tagged with an unrecognized language
  *     (`hasUnrecognizedFence()`, issue #720 — e.g. ```js, ```python; only
- *     `diff` / `markdown` / untagged fences are recognized). MEMORY.md is left
+ *     `diff` / `markdown` / untagged fences are recognized), or nothing to
+ *     write, or a `generated_at` that is no date. MEMORY.md is left
  *     untouched and the sidecar is PRESERVED (not unlinked) so the proposal
  *     can be regenerated in the correct format.
  *   - On success: deletes the sidecar, returns line-count deltas.
@@ -513,31 +514,31 @@ export async function applyPendingDream({ repoRoot, memoryDir, maxAgeDays = 14 }
   const generatedAt = frontmatter.generated_at;
   if (typeof generatedAt === 'string' && generatedAt.length > 0) {
     const generatedMs = Date.parse(generatedAt);
-    if (!Number.isNaN(generatedMs)) {
-      const ageDays = (Date.now() - generatedMs) / (1000 * 60 * 60 * 24);
-      if (ageDays > maxAgeDays) {
-        return { applied: false, reason: 'stale', ageDays: Math.round(ageDays) };
-      }
+    // Neither check below can run on a broken date.
+    if (Number.isNaN(generatedMs)) return { applied: false, reason: 'unsupported-format' };
+    const ageDays = (Date.now() - generatedMs) / (1000 * 60 * 60 * 24);
+    if (ageDays > maxAgeDays) {
+      return { applied: false, reason: 'stale', ageDays: Math.round(ageDays) };
+    }
 
-      // Drift check (#788) — refuse if MEMORY.md changed AFTER the producing
-      // --dry-run. applyPendingDream is a complete-replacement write frozen on
-      // the dry-run snapshot; an interim MEMORY.md edit would be silently
-      // clobbered. A missing MEMORY.md has nothing to clobber.
-      //
-      // Resolution note: `generated_at` is `new Date().toISOString()`, truncated
-      // to whole milliseconds, whereas statSync().mtimeMs carries sub-ms
-      // (nanosecond) precision on APFS/ext4. Comparing them raw makes a
-      // MEMORY.md written in the SAME millisecond as the sidecar (mtimeMs
-      // fractionally > the floored generatedMs) look like drift. Floor mtimeMs
-      // to the resolution `generated_at` actually has. The system clock and
-      // the filesystem clock can also disagree by a millisecond (Windows), so
-      // drift is signalled only beyond CLOCK_SKEW_TOLERANCE_MS: up to the
-      // tolerance = clock noise, tolerance + 1 ms or later = a real write.
-      if (existsSync(memoryPath)) {
-        const memoryMtimeMs = statSync(memoryPath).mtimeMs;
-        if (Math.floor(memoryMtimeMs) > generatedMs + CLOCK_SKEW_TOLERANCE_MS) {
-          return { applied: false, reason: 'stale-index', driftMs: Math.round(memoryMtimeMs - generatedMs) };
-        }
+    // Drift check (#788) — refuse if MEMORY.md changed AFTER the producing
+    // --dry-run. applyPendingDream is a complete-replacement write frozen on
+    // the dry-run snapshot; an interim MEMORY.md edit would be silently
+    // clobbered. A missing MEMORY.md has nothing to clobber.
+    //
+    // Resolution note: `generated_at` is `new Date().toISOString()`, truncated
+    // to whole milliseconds, whereas statSync().mtimeMs carries sub-ms
+    // (nanosecond) precision on APFS/ext4. Comparing them raw makes a
+    // MEMORY.md written in the SAME millisecond as the sidecar (mtimeMs
+    // fractionally > the floored generatedMs) look like drift. Floor mtimeMs
+    // to the resolution `generated_at` actually has. The system clock and
+    // the filesystem clock can also disagree by a millisecond (Windows), so
+    // drift is signalled only beyond CLOCK_SKEW_TOLERANCE_MS: up to the
+    // tolerance = clock noise, tolerance + 1 ms or later = a real write.
+    if (existsSync(memoryPath)) {
+      const memoryMtimeMs = statSync(memoryPath).mtimeMs;
+      if (Math.floor(memoryMtimeMs) > generatedMs + CLOCK_SKEW_TOLERANCE_MS) {
+        return { applied: false, reason: 'stale-index', driftMs: Math.round(memoryMtimeMs - generatedMs) };
       }
     }
   }
@@ -557,7 +558,8 @@ export async function applyPendingDream({ repoRoot, memoryDir, maxAgeDays = 14 }
   // index / silently drop subsequent sections / pollute MEMORY.md with a
   // literal fence marker. Preserve the sidecar — do NOT write, do NOT unlink
   // — so the operator can regenerate a complete-body proposal via --dry-run.
-  if (isGitStyleDiff(extractedBlock) || countFencedBlocks(body) > 1 || hasUnrecognizedFence(body, extractedBlock)) {
+  // An empty block would empty MEMORY.md.
+  if (extractedBlock.trim() === '' || isGitStyleDiff(extractedBlock) || countFencedBlocks(body) > 1 || hasUnrecognizedFence(body, extractedBlock)) {
     return { applied: false, reason: 'unsupported-format' };
   }
 

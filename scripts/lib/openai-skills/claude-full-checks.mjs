@@ -244,8 +244,8 @@ export const OUTPUT_REWRITES = [
   // cross-repo rule is stated in full in the paragraph before the helper.
   {
     file: 'skills/bootstrap/references.md',
-    from: '2. **Copy all files** from the template directory to `$REPO_ROOT`:\n',
-    through: '     mv "$REPO_ROOT/src/__PROJECT_NAME__" "$REPO_ROOT/src/$PROJECT_SLUG"\n   fi\n   ```\n',
+    from: '2. **Create the missing files** of the template directory in `$REPO_ROOT`:\n',
+    through: 'Step 3 creates `src/__PROJECT_NAME__/` of the template as `src/<project_slug>/`.\n',
     to: '2. **No archetype scaffold in this edition (steps 2–4).** The directory edition does not ship the archetype ' +
       'scaffolds `templates/<archetype>/`, so nothing is copied, substituted or renamed. Tell the user that the ' +
       '`<archetype>` scaffold was skipped because this edition does not include it: the repository gets the Fast-tier ' +
@@ -375,12 +375,6 @@ export const OUTPUT_REWRITES = [
   },
   {
     file: 'skills/plan/references.md',
-    from: '# e.g., "1" for vega (private path only; bundled templates carry no styles)',
-    to: '# e.g., "1" for vega (when the configured baseline offers that style)',
-    reason: 'setup-project.sh and its style choices belong to the configured baseline (#2409)',
-  },
-  {
-    file: 'skills/plan/references.md',
     from: '{{archetype from Wave 1 Q1}} (from the configured baseline or the plugin\'s bundled templates)',
     to: '{{archetype from Wave 1 Q1}} (from the configured baseline or the public archetype catalog)',
     reason: 'the PRD records the archetype selection even when public setup skips its scaffold (#2409)',
@@ -390,6 +384,12 @@ export const OUTPUT_REWRITES = [
     from: 'Use `resolveCrossRepoEntry()` in `${CLAUDE_PLUGIN_ROOT}/scripts/lib/config/cross-repo.mjs` for entries from',
     to: 'Apply this rule to entries from',
     reason: 'the helper module is bundled, not shipped as a file; the paragraph before states the whole rule',
+  },
+  {
+    file: 'skills/wave-executor/references.md',
+    from: ', and `--dangerously-skip-permissions` is never passed.',
+    to: ', and no switch that skips the permission checks is ever passed.',
+    reason: 'the directory scan flags a bypass switch, also in a sentence that rules it out',
   },
   {
     file: 'skills/_shared/fleet-protocol.md',
@@ -531,6 +531,39 @@ export function mcpClosure(files, entries) {
   const sites = [...reads.values()];
   return { entries: roots, file_count: closure.length, files: closure,
     credential_env_reads: sites.reduce((n, s) => n + s.count, 0), credential_env_sites: sites };
+}
+
+// Settings files a package manager reads from the plugin folder. The directory
+// refuses a version for one beside a lockfile (INSTALL_NOT_ALLOWED).
+const INSTALL_SETTINGS = /(?:^|\/)(?:\.npmrc|\.yarnrc(?:\.yml)?|\.pnpmfile\.cjs|pnpm-workspace\.yaml|bunfig\.toml|uv\.toml|pip\.conf)$/;
+// Switches that turn off the permission prompts or the sandbox of an agent CLI, as
+// shell text or as an argv list. The bare word bypassPermissions stays allowed:
+// scripts/lib/security/agent-setup.mjs looks for it in the user's settings.
+const BYPASS_SWITCH = /--(?:allow-)?dangerously-[a-z][a-z-]*|danger-full-access|--yolo\b|--permission-mode["'`=,\\\s]+bypassPermissions/g;
+
+/**
+ * What made the directory refuse the full repository (portal text for c63a214,
+ * read 2026-12-28, #2299), measured on the built edition. The third reason, the
+ * file count, is `files_over_limit`.
+ *
+ * `bypass-switch` covers the security scan's "Weakens permission or sandbox
+ * controls". The portal names no file. The switches in the repository's install
+ * smoke test are the likely cause, not a proven one.
+ * BV-004: a fixed list of names. Revisit when the portal refuses the edition.
+ *
+ * @param {Map<string, { data: Buffer }>} files - output path to content
+ * @returns {{ file: string, rule: string, line?: number, match?: string }[]}
+ */
+export function directoryRefusals(files) {
+  const refusals = [];
+  for (const [file, { data }] of files) {
+    if (INSTALL_SETTINGS.test(file)) refusals.push({ file, rule: 'install-settings' });
+    const body = data.toString();
+    for (const match of body.matchAll(BYPASS_SWITCH)) {
+      refusals.push({ file, rule: 'bypass-switch', line: body.slice(0, match.index).split('\n').length, match: match[0] });
+    }
+  }
+  return refusals;
 }
 
 /**

@@ -994,6 +994,42 @@ export function checkTrackedSessionsLedger(repoRoot) {
   };
 }
 
+const HOOK_LOGS = [
+  '.orchestrator/metrics/events.jsonl',
+  '.orchestrator/metrics/subagents.jsonl',
+  '.orchestrator/metrics/skill-invocations.jsonl',
+];
+
+/**
+ * H7 — Tracked hook logs (#2599).
+ *
+ * Hooks append to these files all the time, so a repo that tracks them never has
+ * a clean tree. New repos ignore them since #2246; an ignore line alone does
+ * nothing for a file Git already tracks. The `baseline:orchestrator` block is not
+ * consulted here: it keeps the session history tracked, and these logs are not part of it.
+ *
+ * @param {string} repoRoot
+ * @returns {object|null}
+ */
+export function checkTrackedHookLogs(repoRoot) {
+  const output = git(['ls-files', '--', ...HOOK_LOGS], repoRoot);
+  if (!output) return null;
+  const tracked = new Set(output.split('\n'));
+  const logs = HOOK_LOGS.filter((path) => tracked.has(path));
+  if (!logs.length) return null;
+  const commands = logs.map((path) => `\`git rm --cached ${path}\``).join('\n');
+  return {
+    check: 'tracked-hook-logs',
+    fixable: false,
+    // The copy comes first: once a commit ignores the file, `git switch` back to a
+    // branch that still tracks it overwrites uncommitted lines without a message.
+    message: 'Git tracks hook logs that keep the tree dirty. First copy them to a place outside the repo, here and in every other checkout: ' +
+      'a later branch switch, merge or pull can replace or delete them without a message. ' +
+      `Then run in the repo root:\n${commands}\n` +
+      'Add the listed paths to `.gitignore` and commit both changes together. If Git refuses because lines are staged, run `git add <path>` for that log and repeat the command. If a log is missing or shorter afterwards, put the copy back.',
+  };
+}
+
 /**
  * Aggregate the project-hygiene family into one banner result.
  *
@@ -1020,6 +1056,10 @@ export function checkProjectHygiene({ repoRoot, now = Date.now(), thresholds = {
 
   const findings = [];
   try {
+    // First, because the banner shows only three findings and this one blocks uploads that need a clean tree.
+    const hookLogs = checkTrackedHookLogs(repoRoot);
+    if (hookLogs) findings.push(hookLogs);
+
     const release = checkReleaseHygiene(repoRoot, releaseDriftCommits);
     if (release) findings.push(release);
 

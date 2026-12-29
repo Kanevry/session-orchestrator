@@ -6,7 +6,8 @@ model: haiku
 model-preference: sonnet
 model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-sonnet-4-6
-description: Use when local resource pressure would shrink or coordinator-direct a wave, a wave plan carries heavy build/test/audit roles (test, ui, perf), or the operator says offload, remote host, or auslagern — reference for routing that wave role to a declared SSH-reachable host instead of reducing agent count
+description: >-
+  Use when this machine is short of memory or CPU, or a wave has heavy build, test, audit or UI roles: routes them to a declared SSH host instead of starting fewer agents. Triggers: "offload", "remote host", "auslagern".
 ---
 
 # Remote Offload — routing a wave role to a declared host instead of shrinking it

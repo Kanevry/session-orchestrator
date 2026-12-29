@@ -28,7 +28,7 @@ Playwright and Peekaboo stay on their mainlines. The test-runner's value is orch
 
 ## Decision-Making
 
-When a driver exits non-zero, continue — test failures are findings, not orchestrator failures.
+On driver exit 1, treat failures as findings and continue. On Playwright exit 2, report the driver error and halt the run. Follow the macOS dispatch instructions for Peekaboo exit 2.
 
 When `findings.jsonl` is missing after evaluator dispatch, warn and skip reconciliation — do not fail the run.
 

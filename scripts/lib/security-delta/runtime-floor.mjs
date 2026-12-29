@@ -84,7 +84,7 @@ export function classifyDeclaration(raw) {
 /**
  * Collect Node version declarations from the tree of `ref`. A file git cannot
  * read is counted in `unreadable`, never taken as absent (#1774).
- * @returns {Promise<{decls: {file:string, raw:string, lineText:string}[], unreadable: number}>}
+ * @returns {Promise<{decls: {file:string, raw:string}[], unreadable: number}>}
  */
 async function collectDeclarations(repoRoot, ref) {
   const out = [];
@@ -101,13 +101,13 @@ async function collectDeclarations(repoRoot, ref) {
   for (const file of ['.nvmrc', '.node-version']) {
     const text = await read(file);
     const line = text?.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
-    if (line) out.push({ file, raw: line, lineText: line });
+    if (line) out.push({ file, raw: line });
   }
   const pkgText = await read('package.json');
   if (pkgText) {
     try {
       const node = JSON.parse(pkgText)?.engines?.node;
-      if (typeof node === 'string' && node.trim()) out.push({ file: 'package.json', raw: node.trim(), lineText: `engines.node=${node.trim()}` });
+      if (typeof node === 'string' && node.trim()) out.push({ file: 'package.json', raw: node.trim() });
     } catch {
       // An unparsable package.json declares nothing measurable.
     }
@@ -120,25 +120,10 @@ async function collectDeclarations(repoRoot, ref) {
     const text = await read(file);
     for (const r of parseImageRefs(text ?? '', file)) {
       if (!r.measurable || !/^(?:docker\.io\/)?(?:library\/)?node$/.test(r.image)) continue;
-      out.push({ file, raw: r.tag ?? 'latest', lineText: r.ref });
+      out.push({ file, raw: r.tag ?? 'latest' });
     }
   }
   return { decls: out, unreadable };
-}
-
-/** Whether the declaring line is new relative to the same file at `base`. */
-async function isIntroduced(repoRoot, base, decl) {
-  const text = await showFile(repoRoot, base, decl.file);
-  if (text === null) return true;
-  if (decl.file === 'package.json') {
-    try {
-      const node = JSON.parse(text)?.engines?.node;
-      return typeof node !== 'string' || `engines.node=${node.trim()}` !== decl.lineText;
-    } catch {
-      return true;
-    }
-  }
-  return !text.includes(decl.lineText);
 }
 
 /**
@@ -218,18 +203,24 @@ export async function runRuntimeFloorCheck({ repoRoot, base, head, deadlineMono,
 
     const floors = securityFloors(index);
     const findings = [];
+    let atBase = null;
     for (const d of needIndex) {
       const declared = resolveDeclared(d.c.parts, index);
       const floor = floors.get(d.c.parts[0]);
       if (!declared || !floor || compareVersions(declared, floor) >= 0) continue;
-      // An unreadable base leaves open whether the line is new: report it as introduced.
-      let introduced = true;
-      try {
-        introduced = await isIntroduced(repoRoot, base, d);
-      } catch (err) {
-        if (!isGitExecError(err)) throw err;
-        unreadable += 1;
+      // New means: this file did not declare this very version at base. A text
+      // search found `22.2` inside `22.23.3`. An unreadable base file leaves it
+      // open: reported as introduced.
+      if (!atBase) {
+        try {
+          atBase = await collectDeclarations(repoRoot, base);
+        } catch (err) {
+          if (!isGitExecError(err)) throw err;
+          atBase = { decls: [], unreadable: 1 };
+        }
+        unreadable += atBase.unreadable;
       }
+      const introduced = !atBase.decls.some((b) => b.file === d.file && classifyDeclaration(b.raw).parts?.join('.') === d.c.parts.join('.'));
       findings.push(
         makeFinding({
           class: 'runtime-floor',

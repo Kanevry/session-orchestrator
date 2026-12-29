@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path';
 import { detectVcsFamily } from './vcs-repo-spec.mjs';
 import { detectPackageManager, defaultQualityGateCommands } from './package-manager.mjs';
 import { resolveInstructionFile } from './common.mjs';
-import { detectPlatform, resolveConfigFile } from './platform.mjs';
+import { instructionPreference } from './platform.mjs';
 import { _extractConfigSection } from './config/section-extractor.mjs';
 
 /** @typedef {{ key: string, status: 'detected'|'skipped'|'unknown', value: string|null, reason: string }} PrecheckItem */
@@ -198,7 +198,7 @@ export function resolveStage0Skips({ repoRoot, commands }) {
   const skipped = SCRIPT_KEYS.filter((key) => commands[key] === 'skip');
   if (skipped.length === 0) return commands;
   try {
-    const prefer = resolveConfigFile(detectPlatform(repoRoot)) === 'AGENTS.md' ? 'agents' : 'claude';
+    const prefer = instructionPreference(repoRoot);
     const file = resolveInstructionFile(repoRoot, { prefer })?.path;
     if (!file) return commands;
     const lines = _extractConfigSection(readFileSync(file, 'utf8'));

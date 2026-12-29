@@ -1,5 +1,6 @@
 ---
-description: Use /repo-audit to check repository baseline compliance across configuration, code quality, Git hygiene, CI/CD, testing, security, documentation, Clank and MCP. Return a Markdown checklist and a JSON report in .orchestrator/metrics/.
+description: Use /repo-audit to check repository baseline compliance (config, code quality, Git, CI/CD, testing, security, docs, Clank, MCP) as Markdown and JSON.
+disable-model-invocation: true
 ---
 
 # /repo-audit

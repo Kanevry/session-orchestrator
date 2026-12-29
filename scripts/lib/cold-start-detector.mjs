@@ -36,7 +36,7 @@ import path from 'node:path';
 
 import { parseBootstrapLock } from './bootstrap-lock-freshness.mjs';
 import { countSessionsInJsonl } from './sessions-canonical.mjs';
-import { resolveEventsLedgerRoot } from './platform.mjs';
+import { resolveEventsLedgerRoot, typedCommand } from './platform.mjs';
 
 /** Milliseconds in one hour — exported for testability. */
 export const MS_PER_HOUR = 60 * 60 * 1000;
@@ -74,7 +74,7 @@ function buildBannerLines({ bootstrappedAt = null } = {}) {
     '  • Distributes work across parallel subagents with file-lane isolation',
     '  • Captures learnings and decisions to vault automatically',
     '',
-    'Try: `/session housekeeping`  ← 3-5 minutes, low-risk warm-up',
+    `Try: \`${typedCommand('session housekeeping')}\`  ← 3-5 minutes, low-risk warm-up`,
     ...tail,
   ];
 }

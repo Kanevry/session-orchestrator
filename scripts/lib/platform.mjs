@@ -1029,6 +1029,18 @@ export function resolveConfigFile(platform) {
   return (plt === 'codex' || plt === 'pi') ? 'AGENTS.md' : 'CLAUDE.md';
 }
 
+/**
+ * The `prefer` value for `resolveInstructionFile()` (common.mjs) on the active
+ * host: which instruction file wins when a repo has both.
+ *
+ * @param {string} [projectRoot]
+ * @param {{ env?: NodeJS.ProcessEnv }} [opts]
+ * @returns {'claude' | 'agents'}
+ */
+export function instructionPreference(projectRoot, opts) {
+  return resolveConfigFile(detectPlatform(projectRoot, opts)) === 'AGENTS.md' ? 'agents' : 'claude';
+}
+
 // ---------------------------------------------------------------------------
 // Lazy, memoized accessors (#1153 P5)
 // ---------------------------------------------------------------------------
@@ -1056,6 +1068,22 @@ const _cache = {
   stateDir: undefined,
   configFile: undefined,
 };
+
+/**
+ * How the operator types one of this plugin's commands on the current host.
+ * Claude Code has its own `/session`, `/plan` and `/debug` (measured with
+ * 2.1.358, 2026-12-29), so a printed hint needs the plugin prefix there.
+ * Ceiling: a script the agent starts without CLAUDE_PLUGIN_ROOT in a project
+ * that also has `.cursor/rules` gets the Cursor form (see detectPlatform).
+ * @param {string} command  e.g. `session housekeeping`
+ * @param {"claude"|"codex"|"cursor"|"pi"} [platform]
+ * @returns {string}
+ */
+export function typedCommand(command, platform = getPlatform()) {
+  if (platform === 'claude') return `/session-orchestrator:${command}`;
+  if (platform === 'codex') return `$session-orchestrator:${command}`;
+  return `/${command}`;
+}
 
 /**
  * Host platform, detected once per process.

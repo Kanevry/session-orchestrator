@@ -49,7 +49,7 @@ function clampNumber(value, { min, max, fallback }) {
 }
 
 function parseNumeric(raw) {
-  if (raw === undefined || raw === null) return null;
+  if (raw === undefined || raw === null || raw.trim() === '') return null; // Number('') is 0
   const n = Number(raw);
   return Number.isFinite(n) ? n : null;
 }

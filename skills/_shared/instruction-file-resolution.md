@@ -25,7 +25,7 @@ Apply these steps in order against the repo root. Stop at the first hit. Never m
 
 - **Both files present:** on Claude Code / Cursor the resolver reads `CLAUDE.md` (Claude Code loads only `CLAUDE.md` then; default setting `claude-md-or-agents-md`); on Codex CLI / Pi it reads `AGENTS.md`. Never merge, never read both.
 - **A second file harms:** with both present Claude Code ignores `AGENTS.md`, so the migration hint recommends consolidating into `AGENTS.md` (`git mv CLAUDE.md AGENTS.md`), not keeping two.
-- Active platform config readers prefer the native platform file when `SO_PLATFORM` is set (`AGENTS.md` for Codex CLI / Pi). Generic artifact resolution via `resolveInstructionFile()` keeps the `CLAUDE.md`-first order above.
+- Active platform config readers prefer the native platform file when `SO_PLATFORM` is set (`AGENTS.md` for Codex CLI / Pi). Generic artifact resolution via `resolveInstructionFile()` keeps the `CLAUDE.md`-first order above. A reader that follows the active host calls `resolveInstructionFile(root, { prefer: instructionPreference(root) })`, with `instructionPreference()` from `scripts/lib/platform.mjs`.
 - Byte-identical generated copies (this repo generates `AGENTS.md` from `CLAUDE.md`, see below) are harmless; flipping this repo to `AGENTS.md`-canonical is a separate follow-up (#2387 point 5).
 - Empty files are treated as absent. A zero-byte placeholder must not block detection of the alias.
 - Never read both files as sources. Never concatenate or cross-validate them — the SSOT is whichever the rule selects. The only comparison is the `instruction-file` probe's byte check, which reports a differing pair (Claude Code would ignore `AGENTS.md`) and never merges anything.

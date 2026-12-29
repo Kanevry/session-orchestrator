@@ -16,6 +16,7 @@ import { parseArgs, promisify } from 'node:util';
 import { resolveInstructionFile } from './lib/common.mjs';
 import { parseSessionConfig } from './lib/config.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { instructionPreference } from './lib/platform.mjs';
 import { EXIT_BLOCK, MODES } from './lib/security-delta/contract.mjs';
 import { runSecurityDelta } from './lib/security-delta/runner.mjs';
 import { emitDeltaEvent } from './lib/security-delta/telemetry.mjs';
@@ -173,7 +174,7 @@ function modeFromConfig(repoRoot, explicit) {
   } else if (process.env.SO_CONFIG_FILE && existsSync(join(repoRoot, process.env.SO_CONFIG_FILE))) {
     file = join(repoRoot, process.env.SO_CONFIG_FILE);
   } else {
-    file = resolveInstructionFile(repoRoot)?.path ?? null;
+    file = resolveInstructionFile(repoRoot, { prefer: instructionPreference(repoRoot) })?.path ?? null;
   }
   if (file === null) return 'off';
 

@@ -37,7 +37,10 @@ const HOOKS_DIR = join(PLUGIN_ROOT, 'hooks');
 // Anything NOT in this list that's asymmetric → FAIL (drift).
 const DOCUMENTED_ASYMMETRIES = {
   // Events from hooks.json/hooks-codex.json that are intentionally absent in hooks-cursor.json
-  cursorMissingFromMain: ['SessionStart', 'SessionEnd', 'PostToolUse', 'PostToolUseFailure', 'PostToolBatch', 'Stop', 'SubagentStart', 'SubagentStop', 'CwdChanged', 'PreToolUse'],
+  // UserPromptExpansion (typed slash commands → skill-invocation-telemetry): only Claude
+  // Code has this event, so it is listed for Cursor, Pi and Codex alike. Revisit when one
+  // of them reports a typed command by name.
+  cursorMissingFromMain: ['SessionStart', 'SessionEnd', 'PostToolUse', 'PostToolUseFailure', 'PostToolBatch', 'Stop', 'SubagentStart', 'SubagentStop', 'CwdChanged', 'PreToolUse', 'UserPromptExpansion'],
   // Events unique to hooks-cursor.json (Cursor IDE-specific)
   cursorOnly: [
     'afterFileEdit',
@@ -53,7 +56,7 @@ const DOCUMENTED_ASYMMETRIES = {
     'subagentStop',
   ],
   // Claude/Codex events with no Pi-native v1 mapping yet.
-  piMissingFromMain: ['PostToolUseFailure', 'PostToolBatch', 'SubagentStart', 'SubagentStop', 'CwdChanged'],
+  piMissingFromMain: ['PostToolUseFailure', 'PostToolBatch', 'SubagentStart', 'SubagentStop', 'CwdChanged', 'UserPromptExpansion'],
   // Pi-native extension events that map onto Claude/Codex hook events.
   // Bound to the runtime constant (see the import comment): the projection this
   // validator checks hooks-pi.json against is the SAME object pi-hook-bridge.mjs
@@ -309,6 +312,7 @@ const FORBIDDEN_CODEX_EVENTS = [
   'PostToolUseFailure',
   'PostToolBatch',
   'CwdChanged',
+  'UserPromptExpansion',
 ];
 
 const REQUIRED_PI_TOOL_HANDLERS = {
@@ -382,6 +386,14 @@ if (cursorJson) {
     pass(`hooks-cursor.json cursor-only events are all documented (${cursorExtra.length} events: ${cursorExtra.join(', ')})`);
   } else {
     fail(`hooks-cursor.json has UNDOCUMENTED extra events: ${undocumentedExtra.join(', ')}`);
+  }
+
+  // Nothing else notices a lost event: Check 6 compares declared events only,
+  // so an empty manifest, without any guard on Cursor, passed.
+  if (packageJson?.name === 'session-orchestrator') {
+    const lost = DOCUMENTED_ASYMMETRIES.cursorOnly.filter((e) => !cursorEvents.has(e));
+    if (lost.length === 0) pass('hooks-cursor.json declares every required Cursor event');
+    else fail(`hooks-cursor.json missing required events: ${lost.join(', ')}`);
   }
 } else {
   pass(`hooks-cursor.json absent (optional config)`);

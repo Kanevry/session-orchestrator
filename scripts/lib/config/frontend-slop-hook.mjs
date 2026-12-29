@@ -19,12 +19,10 @@
  * deprecation notice when the block is enabled.
  */
 
-import { promises as fs } from 'node:fs';
-import path from 'node:path';
-
 import { getProjectDir } from '../platform.mjs';
 import { matchBlockHeader } from './block-header.mjs';
 import { preprocessBlockLines } from './block-preprocess.mjs';
+import { readConfigFile } from './io.mjs';
 
 /**
  * Parse the top-level `frontend-slop-hook:` YAML block from markdown content.
@@ -82,11 +80,10 @@ export function _parseFrontendSlopHook(content) {
 }
 
 /**
- * Load `frontend-slop-hook.*` from CLAUDE.md (or AGENTS.md) at the project root.
- * Cheap inline read — avoids importing the full config orchestrator from a hot
- * hook path. Default OFF: a read failure (no instruction file) resolves to the
- * parser defaults (`enabled: false`). Mirrors `loadConfig()` in
- * hooks/loop-guard.mjs.
+ * Load `frontend-slop-hook.*` from the active host's instruction file (CLAUDE.md
+ * or AGENTS.md) at the project root. Avoids importing the full config
+ * orchestrator from a hot hook path. Default OFF: a read failure (no
+ * instruction file) resolves to the parser defaults (`enabled: false`).
  *
  * @param {{ repoRoot?: string }} [opts]
  * @returns {Promise<{ enabled: boolean }>}
@@ -97,18 +94,10 @@ export async function loadFrontendSlopHookConfig(opts = {}) {
   // named export is a live binding that stays `undefined` until some getter has
   // run in the process, so a bare call resolved the root to undefined (#1153 P5).
   const root = opts.repoRoot || getProjectDir();
-  const candidates = [
-    path.join(root, 'CLAUDE.md'),
-    path.join(root, 'AGENTS.md'),
-  ];
-  for (const file of candidates) {
-    try {
-      const content = await fs.readFile(file, 'utf8');
-      return _parseFrontendSlopHook(content);
-    } catch {
-      // missing or unreadable — try next candidate
-    }
+  try {
+    return _parseFrontendSlopHook(await readConfigFile(root));
+  } catch {
+    // No usable CLAUDE.md/AGENTS.md → parser defaults (enabled:false).
+    return _parseFrontendSlopHook('');
   }
-  // No CLAUDE.md/AGENTS.md → parser defaults (enabled:false).
-  return _parseFrontendSlopHook('');
 }

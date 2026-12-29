@@ -1,15 +1,7 @@
 ---
 name: dispatcher
-description: >
-  Use when you want the orchestrator to pick the next repo to work on across your whole portfolio — it
-  enumerates candidate repos below the confinement root, resolves free/busy from each repo's session.lock
-  lease, ranks the FREE ones by backlog priority × staleness × readiness, recommends the single most
-  worthwhile one via AskUserQuestion, atomically claims it, and routes you to the chosen entry command.
-  Triggers: "what should I work on next", "dispatch me to a repo", "pick the next project", "run
-  /dispatcher". <example>Context: operator finished a session and wants the next-best repo across the
-  portfolio. user: "/dispatcher" assistant: "Ranked 18 free repos — top recommendation: acme-designs
-  (score 4.50, 90d stale). Confirm via the picker, I'll claim its lease atomically, then route you to
-  /session deep."</example>
+description: >-
+  Use to find the next repository worth working on: ranks the free ones by backlog, staleness and readiness, claims the chosen one and routes to its session. Triggers: "what should I work on next", "pick the next project", /dispatcher.
 user-invocable: true
 argument-hint: "[--dry-run] [--repo <name>]"
 model: sonnet
@@ -52,7 +44,7 @@ The dispatcher answers one question: *"of all my repos, which is the most worthw
 
 ## When NOT to use
 
-- Single-repo work where you already know the target — just run `/session`, `/plan`, or `/discovery` directly in that repo.
+- Single-repo work where you already know the target — just run `/session-orchestrator:session`, `/session-orchestrator:plan`, or `/discovery` directly in that repo.
 - A cross-repo *read-only health dashboard* (open issues/MRs/CI per repo) — that is `/portfolio` (gitlab-portfolio), not the dispatcher.
 - Writing issues/MRs back to GitLab/GitHub — use `gitlab-ops`.
 - Inside a subagent — the dispatcher is coordinator-only because Phase 2 uses `AskUserQuestion` (unavailable in dispatched agents; see `.claude/rules/ask-via-tool.md` AUQ-004).
@@ -121,7 +113,7 @@ Present the decision to the operator via the **`AskUserQuestion` tool** — neve
 - **Option 1 is always the recommendation**, labelled `(Recommended)`: the top-ranked free repo paired with a recommended session-type. Options 2–4 are overrides (other high-ranked free repos, or other session-types for the same repo). 2–4 options total, each with a one-line `description` explaining the trade-off.
 - This skill runs at coordinator level. **Never** call `AskUserQuestion` from inside a subagent — if a sub-step needs the decision, bubble it back to the coordinator (AUQ-004).
 
-Recommended session-type heuristic for option 1: high critical/high backlog ⇒ `/session deep`; stale-but-clean (no backlog signal, high staleness) ⇒ `/discovery` or `/session housekeeping`; unscoped/new work ⇒ `/plan`. Offer the alternatives as the other options.
+Recommended session-type heuristic for option 1: high critical/high backlog ⇒ `/session-orchestrator:session deep`; stale-but-clean (no backlog signal, high staleness) ⇒ `/discovery` or `/session-orchestrator:session housekeeping`; unscoped/new work ⇒ `/session-orchestrator:plan`. Offer the alternatives as the other options.
 
 ## Phase 3: Atomic claim
 

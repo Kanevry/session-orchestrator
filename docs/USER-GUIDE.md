@@ -116,13 +116,13 @@ In the Claude Code prompt, start a feature and describe the task.
 
 Review the proposed plan. When you agree, run `/session-orchestrator:go` to begin the work. Once it finishes, run `/session-orchestrator:close` to verify, commit and clean up.
 
-For maintenance, start with `/session-orchestrator:session housekeeping`. This guide uses short labels such as `/session`, `/go` and `/close` below. Keep the `/session-orchestrator:` prefix in Claude Code. For Codex, follow the [Codex usage guide](codex-setup.md#usage).
+For maintenance, start with `/session-orchestrator:session housekeeping`. This guide uses short labels such as `/session`, `/go` and `/close` below. Claude Code has its own `/session`, `/plan` and `/debug`, so these three need the `/session-orchestrator:` prefix there. The others work with and without it. For Codex, follow the [Codex usage guide](codex-setup.md#usage).
 
 ### What you get
 
 | What | How |
 |---|---|
-| Errors stop at the next check | Each wave runs your tests and typecheck; lint and the full suite run before the commit. `/debug` looks for the root cause before a fix. |
+| Errors stop at the next check | Each wave runs your tests and typecheck; lint and the full suite run before the commit. `/session-orchestrator:debug` looks for the root cause before a fix. |
 | Agents keep to their files | Overlapping file lists are rejected before dispatch. A guard has 16 blocking and 5 warning rules for destructive commands (hard reset, `rm -rf`, force-push, `DROP TABLE`, …), see [`.orchestrator/policy/blocked-commands.json`](../.orchestrator/policy/blocked-commands.json). |
 | Pick up where you stopped | A crash or a second session in the same folder does not cost you the work: `STATE.md` and a heartbeat lock keep the thread. |
 | Audit and test on demand | `/test` drives web and macOS flows, `/ux-grill` audits a running web app, `/repo-audit` and `/harness-audit` score a repository, `/test-audit` removes tests that catch nothing, `/public-audit` measures a site's public technical discoverability from a manifest you provide (redirects, metadata, sitemaps, robots; no login, no ranking claims). |
@@ -263,13 +263,13 @@ These examples use short names. For the Claude Code plugin, follow the [first se
 
 | Entry point | What it does |
 |---|---|
-| `/session` | Start a session with `housekeeping`, `feature` or `deep`. Use `ultradeep` for the extended deep profile. |
+| `/session-orchestrator:session` | Start a session with `housekeeping`, `feature` or `deep`. Use `ultradeep` for the extended deep profile. |
 | `/go` | Approve the plan and run it in waves. |
 | `/close` | Verify the work, commit it and record what remains. |
-| `/plan` | Plan a project (`new`) or a `feature`, or run a retrospective (`retro`). |
+| `/session-orchestrator:plan` | Plan a project (`new`) or a `feature`, or run a retrospective (`retro`). |
 | `/audit` | Choose a check with `code`, `repo`, `harness`, `tests` or `public`. Omit the mode to see the choices. |
 | `/test` | Run end-to-end tests (`e2e`, the default) or review a running web app (`ux`). |
-| `/learn` | Find lessons (`analyze`, the default), propose `rules` or, with `retro`, point to `/plan retro`. |
+| `/learn` | Find lessons (`analyze`, the default), propose `rules` or, with `retro`, point to `/session-orchestrator:plan retro`. |
 
 The aliases pass the remaining arguments through to the original command. For example, `/audit code ui --full` runs `/discovery ui --full`. Use `repo` for `/repo-audit`, `harness` for `/harness-audit`, `tests` for `/test-audit` and `public` for `/public-audit`.
 
@@ -282,9 +282,9 @@ A project profile named `ux` or `e2e` takes precedence over that shortcut. `--pr
 Starts a new development session. Accepts one argument: `housekeeping`, `feature`, or `deep`. With no argument, `/session` defaults to `deep`. In a repo with no measured session history, an interactive `/session` asks for the task and mode first and recommends `feature`.
 
 ```
-/session feature
-/session housekeeping
-/session deep
+/session-orchestrator:session feature
+/session-orchestrator:session housekeeping
+/session-orchestrator:session deep
 ```
 
 This triggers autonomous research: git state, open issues, SSOT freshness, CI status, cross-repo health, and more. You then review findings and pick a direction before any code changes happen.
@@ -313,9 +313,9 @@ Ends the session. This runs a full verification against the agreed plan, creates
 Structured requirement gathering, PRD generation, and issue creation. Accepts one argument: `new`, `feature`, or `retro`.
 
 ```
-/plan new
-/plan feature
-/plan retro
+/session-orchestrator:plan new
+/session-orchestrator:plan feature
+/session-orchestrator:plan retro
 ```
 
 **`/plan new`** — Full project kickoff. Gathers requirements across 3 waves of questions (core decisions, technical details, business scope), generates an 8-section PRD, optionally scaffolds the repository, and creates a prioritized Epic with sub-issues. Typically 30-45 minutes.
@@ -388,13 +388,13 @@ It prints one JSON line (`totalWaves`, `waves[]` with each wave's `role`/`agentC
 
 Best for: git cleanup, SSOT refresh, CI fixes, branch merges, documentation updates.
 
-- **Execution model:** **1 coordinator-direct wave.** Housekeeping *is* the maintenance loop: drift-check → expired-learnings sweep → `/evolve analyze` → `/reconcile` → `/evolve dialectic` → `/memory-cleanup` → `/backlog`, then any operator-selected housekeeping issues appended in the order picked. No wave-executor dispatch for the loop itself — most of those steps are `AskUserQuestion`-gated, and AUQ does not exist inside a dispatched subagent.
+- **Execution model:** **1 coordinator-direct wave.** Housekeeping *is* the maintenance loop: drift-check → expired-learnings sweep → `/evolve analyze` → `/reconcile` → `/evolve dialectic` → `/memory-cleanup` → `/backlog` → quality sweep (when due) → adopted material (report only), then any operator-selected housekeeping issues appended in the order picked. No wave-executor dispatch for the loop itself — most of those steps are `AskUserQuestion`-gated, and AUQ does not exist inside a dispatched subagent.
 - **Agents:** 0 dispatched for the loop (the coordinator runs it directly); the dialectic step dispatches the read-only `dialectic-deriver` subagent.
 - **Typical duration:** Short
 - **Use when:** Your repo needs maintenance, not new features — or when the session-start `maintenance-due` banner tells you it's overdue.
 
 ```
-/session housekeeping
+/session-orchestrator:session housekeeping
 ```
 
 ### Feature — 3 waves
@@ -407,7 +407,7 @@ Best for: frontend/backend feature work, implementing issues, standard developme
 - **Use when:** You have feature issues to implement
 
 ```
-/session feature
+/session-orchestrator:session feature
 ```
 
 ### Deep — 5 waves (4 when scope is already known)
@@ -420,7 +420,7 @@ Best for: complex backend work, security audits, database refactoring, architect
 - **Use when:** The work requires extensive discovery, testing, or touches critical systems
 
 ```
-/session deep
+/session-orchestrator:session deep
 ```
 
 ### Ultradeep — 7 fixed waves (a profile over `deep`)
@@ -433,7 +433,7 @@ Best for: sessions that outgrow 5 waves — large audits, work needing web resea
 - **Use when:** `/session deep` would work but the scope needs research first, or you want a dedicated review panel before Quality.
 
 ```
-/session deep --profile ultradeep    # or the /session ultradeep alias, per commands/session.md
+/session-orchestrator:session deep --profile ultradeep    # or the /session-orchestrator:session ultradeep alias, per commands/session.md
 ```
 
 ---
@@ -619,7 +619,7 @@ Here is what happens step by step when you run a full feature session.
 ### Step 1: Start the session
 
 ```
-/session feature
+/session-orchestrator:session feature
 ```
 
 The orchestrator autonomously researches your project:
@@ -1325,31 +1325,35 @@ The tier score relaxes agent count **downward only** — a simple-tier session m
 
 ### Commands
 
-In Claude Code, expand these short names as shown in [Run your first session](#run-your-first-session).
+Names for Claude Code. On Cursor and Pi leave out `/session-orchestrator:`, on Codex start with `$session-orchestrator:`.
 
 ```
-/session feature       Start a feature session
-/session housekeeping  Start a cleanup/maintenance session
-/session deep          Start a deep work session (complex, many agents)
-/go                    Approve plan, begin wave execution
-/go <instructions>     Approve plan with additional guidance
-/close                 Verify all work, commit, push, clean up issues
-/audit                 Choose code, repo, harness, tests or public
-/test smoke            Run the smoke profile
-/ux-grill              Review a running web app (also /test ux unless ux is a profile)
-/learn                 Find lessons with /evolve analyze
-/learn rules           Propose rules with /reconcile
-/learn retro           Point to /plan retro (type it yourself)
-/discovery             Run quality probes across all categories
-/discovery code        Scan code quality only
-/discovery code,arch   Scan multiple categories
-/plan new              Plan a new project (PRD + repo setup + issues)
-/plan feature          Plan a feature (compact PRD + issues)
-/plan retro            Run a data-driven retrospective
-/evolve                Analyze sessions, extract learnings (default: analyze)
-/evolve analyze        Extract patterns from session history
-/evolve review         Interactively manage existing learnings
-/evolve list           Display active learnings
+/session-orchestrator:session feature     Start a feature session
+/session-orchestrator:session housekeeping  Start a cleanup/maintenance session
+/session-orchestrator:session deep        Start a deep work session (complex, many agents)
+/go                                       Approve plan, begin wave execution
+/go <instructions>                        Approve plan with additional guidance
+/close                                    Verify all work, commit, push, clean up issues
+/audit                                    Choose code, repo, harness, tests or public
+/test smoke                               Run the smoke profile
+/ux-grill                                 Review a running web app (also /test ux unless ux is a profile)
+/learn                                    Find lessons with /evolve analyze
+/learn rules                              Propose rules with /reconcile
+/learn retro                              Point to /session-orchestrator:plan retro (type it yourself)
+/discovery                                Run quality probes across all categories
+/discovery code                           Scan code quality only
+/discovery code,arch                      Scan multiple categories
+/session-orchestrator:plan new            Plan a new project (PRD + repo setup + issues)
+/session-orchestrator:plan feature        Plan a feature (compact PRD + issues)
+/session-orchestrator:plan retro          Run a data-driven retrospective
+/using-orchestrator                       Name the one command that fits next
+/grill                                    Attack a plan before you build it
+/prototype                                Answer one question with throwaway code
+/wizard                                   Script for steps only you can do (domain, account, keys)
+/evolve                                   Analyze sessions, extract learnings (default: analyze)
+/evolve analyze                           Extract patterns from session history
+/evolve review                            Interactively manage existing learnings
+/evolve list                              Display active learnings
 ```
 
 ### Session Config (add to `AGENTS.md` or an existing `CLAUDE.md`)
@@ -1380,14 +1384,14 @@ In Claude Code, expand these short names as shown in [Run your first session](#r
 ### Typical Session Flow
 
 ```
-/plan feature             # (Optional) Define requirements → PRD + issues
-/session feature          # Research + recommendations → pick issues
-  (pick a direction)      # User chooses focus
-  (review wave plan)      # Orchestrator proposes role-based wave plan
-/go                       # Execute waves with parallel agents
-  (role-based waves execute) # Automatic, with inter-wave reviews
-/close                    # Verify, commit, push, summarize
-/plan retro               # (Optional) Retrospective → improvement issues
+/session-orchestrator:plan feature        # (Optional) Define requirements → PRD + issues
+/session-orchestrator:session feature     # Research + recommendations → pick issues
+  (pick a direction)                      # User chooses focus
+  (review wave plan)                      # Orchestrator proposes role-based wave plan
+/go                                       # Execute waves with parallel agents
+  (role-based waves execute)              # Automatic, with inter-wave reviews
+/close                                    # Verify, commit, push, summarize
+/session-orchestrator:plan retro          # (Optional) Retrospective → improvement issues
 ```
 
 ### Wave Quick Reference
@@ -1539,7 +1543,7 @@ Three limits apply:
   in `hooks/hooks-codex.json`. They call `node` directly and never reach
   `run-node.sh`, so this block does not apply there.
 - Cursor starts the bridge through the `.cursor/hooks.json` written by
-  `cursor-install`. Its guard events pass `--fail-closed` and block on a
+  `cursor-install`, or through `.cursor-plugin/hooks.json` when it loads the plugin. Its guard events pass `--fail-closed` and block on a
   timeout. The installer leaves an existing file as it is: delete it and run the
   installer again to get entries from an older version up to date.
 - Whether Codex treats the launcher's exit 2 as a block has not been measured

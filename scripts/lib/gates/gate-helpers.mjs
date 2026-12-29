@@ -539,7 +539,7 @@ export async function runCheck(cmd, opts = {}) {
   // Reported in every returned shape below, so a consumer never has to ask a
   // second question to learn whether the group is actually gone.
   // `durationMs` is spawnInGroup's monotonic run time (#2392, #2266): a wall
-  // clock step on win-wsl once made a gate's run time negative.
+  // clock step in WSL once made a gate's run time negative.
   const groupFields = { durationMs: run.durationMs, killSignals: run.killSignals, survivors: run.survivors,
     ...(run.survivors === null ? { error: run.error, ok: false } : {}),
     ...(run.leftoverGroup ? { leftoverGroup: run.leftoverGroup } : {}) };

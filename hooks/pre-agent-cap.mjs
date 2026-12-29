@@ -182,8 +182,9 @@ async function fleetInputs(keys, native, projectDir, lease) {
 
 /**
  * Cap and brake settings: env > owner.yaml > Session Config (CLAUDE.md, else
- * AGENTS.md) > default. Same CLAUDE.md-first read as
- * `hooks/post-tool-context-threshold.mjs`.
+ * AGENTS.md) > default. An empty file counts as absent. CLAUDE.md first on
+ * purpose (#2416): only Claude Code registers this hook, and `SO_PLATFORM` could
+ * come from settings an agent can write.
  *
  * A broken settings module must not take the brake with it: the outer handler
  * fails open, so this call falls back to the defaults on its own.
@@ -203,7 +204,9 @@ async function loadSettings(projectDir, lib) {
   let committed = {};
   for (const name of ['CLAUDE.md', 'AGENTS.md']) {
     try {
-      committed = _parseAgentCaps(readFileSync(path.join(projectDir, name), 'utf8'));
+      const text = readFileSync(path.join(projectDir, name), 'utf8');
+      if (text === '') continue;
+      committed = _parseAgentCaps(text);
       break;
     } catch { /* missing or unreadable — try the next candidate */ }
   }

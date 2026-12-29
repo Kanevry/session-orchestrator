@@ -461,13 +461,13 @@ const LOCAL_IMPORT = new RegExp(
 function trackedTestFiles() {
   let out;
   try {
-    out = execFileSync('git', ['ls-files'], { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+    out = execFileSync('git', ['ls-files', '-z'], { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   } catch {
     console.error('Error: unable to enumerate tracked test files with git ls-files');
     process.exit(2);
   }
   return out
-    .split('\n')
+    .split('\0')
     .filter(Boolean)
     .map((rel) => rel.replace(/\\/g, '/'))
     .filter((rel) => /^tests\/.*\.test\.mjs$/.test(rel));

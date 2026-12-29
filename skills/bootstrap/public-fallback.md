@@ -174,7 +174,7 @@ elif echo "$REMOTE_URL" | grep -q "github"; then VCS="github"
 else VCS="none"; fi
 ```
 
-Also substitute README and gitignore from `_minimal` templates:
+Also substitute README and gitignore from `_minimal` templates. Leave a `README.md` or `.gitignore` that already exists as it is:
 
 - Copy `templates/_minimal/README.md.tmpl` → `README.md`, substituting:
   - `{{PROJECT_TITLE}}` → `$REPO_NAME`
@@ -201,22 +201,15 @@ Also substitute README and gitignore from `_minimal` templates:
 
    This table is the shared public archetype catalog: `/plan new` reads its IDs on the public path (`skills/plan/mode-new.md` Phase 0) — add or remove an archetype here, not there.
 
-2. **Copy all files** from the template directory to `$REPO_ROOT`:
+2. **Create the missing files** of the template directory in `$REPO_ROOT`:
 
-   Use `cp -rP` (no-dereference) so that symlinks inside the template directory are copied **as
-   symlinks** rather than followed. This prevents a maliciously crafted or accidentally
-   misconfigured template from writing files outside `$REPO_ROOT` via absolute-target symlinks
-   (issue #108 — CWE-22 symlink traversal):
+   Never copy the directory over the repository and never walk the repository. Only a file that does not
+   exist yet is created. Every existing file keeps its bytes, committed or not. The block at the end of
+   step 3 does both steps: it reads the template, fills it in memory and then creates the missing files.
+   It follows no link: a template link stops it, and nothing is written through a linked folder of the
+   repository (issue #108 — CWE-22 symlink traversal). If it fails midway, it removes what it created.
 
-   ```bash
-   TMPL_DIR="${CLAUDE_PLUGIN_ROOT}/templates/$CONFIRMED_ARCHETYPE"
-   # -P: copy symlinks as symlinks (no-dereference) — prevents symlink-traversal outside $REPO_ROOT
-   cp -rP "$TMPL_DIR/." "$REPO_ROOT/"
-   ```
-
-   Preserve directory structure. Do not overwrite files that already exist (from Fast tier steps) unless explicitly noted.
-
-3. **Substitute placeholders** in all copied files. For each file under `$REPO_ROOT` that was just copied, apply substitutions for every placeholder used across archetype templates:
+3. **Substitute placeholders** in the template text, never in a file of the repository. These placeholders are used across archetype templates:
 
    | Placeholder | Source / Default |
    |-------------|-----------------|
@@ -242,11 +235,13 @@ Also substitute README and gitignore from `_minimal` templates:
    | `{{LINT_COMMAND}}` | Same value as `{{CMD_LINT}}` |
    | `{{PLAN_BASELINE_PATH}}` | Remove the line entirely (Public path — no baseline) |
 
+   Run the next three blocks in ONE Bash call and set `REPO_ROOT`, `REPO_NAME`, `CONFIRMED_ARCHETYPE`, `PROJECT_DESCRIPTION` and `VCS` at its start: shell variables do not survive between calls.
+
    Derive `PROJECT_TITLE` from `REPO_NAME` by title-casing (replace hyphens/underscores with spaces, capitalise each word):
 
    ```bash
    PROJECT_SLUG=$(echo "$REPO_NAME" | tr '[:upper:]' '[:lower:]' | tr ' ' '-')
-   PROJECT_TITLE=$(echo "$REPO_NAME" | tr '-_' ' ' | awk '{for(i=1;i<=NF;i++) $i=toupper(substr($i,1,1)) tolower(substr($i,2)); print}')
+   PROJECT_TITLE=$(echo "$REPO_NAME" | tr '_-' '  ' | awk '{for(i=1;i<=NF;i++) $i=toupper(substr($i,1,1)) tolower(substr($i,2)); print}')
    ```
 
    Set archetype-specific values before substitution:
@@ -281,71 +276,104 @@ Also substitute README and gitignore from `_minimal` templates:
    CONVENTIONS=$(git -C "$REPO_ROOT" log -n 5 --oneline 2>/dev/null | head -5 || echo "Follow existing project conventions.")
    ```
 
-   Apply all substitutions:
+   Create the files:
 
    ```bash
-   find "$REPO_ROOT" -type f \
-     ! -path "*/.git/*" \
-     ! -path "*/.orchestrator/*" \
-     ! -name "*.lock" | while IFS= read -r file; do
-     python3 - "$file" \
-       "$PROJECT_SLUG" "$PROJECT_TITLE" "$PROJECT_DESCRIPTION" "$VCS" \
-       "$STACK_LANGUAGE" "$STACK_PKG" "$STACK_TEST" "$STACK_LINT" \
-       "$CMD_DEV" "$CMD_TEST" "$CMD_BUILD" "$CMD_LINT" \
-       "$CONVENTIONS" "$TYPECHECK_CMD" <<'PYEOF'
+   TMPL_DIR="${CLAUDE_PLUGIN_ROOT}/templates/$CONFIRMED_ARCHETYPE"
+   CREATED_LIST=$(mktemp)
+   python3 -I - "$TMPL_DIR" "$REPO_ROOT" "$CREATED_LIST" \
+     "$PROJECT_SLUG" "$PROJECT_TITLE" "$PROJECT_DESCRIPTION" "$VCS" \
+     "$STACK_LANGUAGE" "$STACK_PKG" "$STACK_TEST" "$STACK_LINT" \
+     "$CMD_DEV" "$CMD_TEST" "$CMD_BUILD" "$CMD_LINT" \
+     "$CONVENTIONS" "$TYPECHECK_CMD" <<'PYEOF' || exit 1
+import os
+import re
 import sys
 
-(path, project_slug, project_title, description, vcs,
+(tmpl_dir, repo_root, created_list,
+ slug, title, description, vcs,
  stack_lang, stack_pkg, stack_test, stack_lint,
  cmd_dev, cmd_test, cmd_build, cmd_lint,
- conventions, typecheck_cmd) = sys.argv[1:16]
+ conventions, typecheck_cmd) = sys.argv[1:]
 
-with open(path, 'r', encoding='utf-8', errors='replace') as fh:
-    content = fh.read()
+values = {
+    'PROJECT_NAME': slug, 'PROJECT_TITLE': title,
+    'PROJECT_DESCRIPTION': description, 'DESCRIPTION': description,
+    'VCS': vcs, 'LICENSE': 'MIT',
+    'USAGE_INSTRUCTIONS': 'TBD — add usage instructions here.',
+    'DEVELOPMENT_INSTRUCTIONS': 'TBD — add development instructions here.',
+    'STACK_LANGUAGE': stack_lang, 'STACK_PACKAGE_MANAGER': stack_pkg,
+    'STACK_TEST_RUNNER': stack_test, 'STACK_LINTER': stack_lint,
+    'CMD_DEV': cmd_dev, 'CMD_TEST': cmd_test,
+    'CMD_BUILD': cmd_build, 'CMD_LINT': cmd_lint,
+    'CONVENTIONS': conventions, 'TEST_COMMAND': cmd_test,
+    'TYPECHECK_COMMAND': typecheck_cmd, 'LINT_COMMAND': cmd_lint,
+}
 
-content = content.replace('{{PROJECT_NAME}}', project_slug)
-content = content.replace('{{PROJECT_TITLE}}', project_title)
-content = content.replace('{{PROJECT_DESCRIPTION}}', description)
-content = content.replace('{{DESCRIPTION}}', description)
-content = content.replace('{{VCS}}', vcs)
-content = content.replace('{{LICENSE}}', 'MIT')
-content = content.replace('{{USAGE_INSTRUCTIONS}}', 'TBD — add usage instructions here.')
-content = content.replace('{{DEVELOPMENT_INSTRUCTIONS}}', 'TBD — add development instructions here.')
-content = content.replace('{{STACK_LANGUAGE}}', stack_lang)
-content = content.replace('{{STACK_PACKAGE_MANAGER}}', stack_pkg)
-content = content.replace('{{STACK_TEST_RUNNER}}', stack_test)
-content = content.replace('{{STACK_LINTER}}', stack_lint)
-content = content.replace('{{CMD_DEV}}', cmd_dev)
-content = content.replace('{{CMD_TEST}}', cmd_test)
-content = content.replace('{{CMD_BUILD}}', cmd_build)
-content = content.replace('{{CMD_LINT}}', cmd_lint)
-content = content.replace('{{CONVENTIONS}}', conventions)
-content = content.replace('{{TEST_COMMAND}}', cmd_test)
-content = content.replace('{{TYPECHECK_COMMAND}}', typecheck_cmd)
-content = content.replace('{{LINT_COMMAND}}', cmd_lint)
-# Remove lines containing the plan-baseline-path placeholder
-content = '\n'.join(
-    line for line in content.splitlines()
-    if '{{PLAN_BASELINE_PATH}}' not in line
-)
-# Preserve trailing newline if original had one
-if not content.endswith('\n'):
-    content += '\n'
-with open(path, 'w', encoding='utf-8') as fh:
-    fh.write(content)
+
+def fill(text):
+    # A line with the baseline path goes away: the public path has none.
+    lines = [line for line in text.splitlines(keepends=True) if '{{PLAN_BASELINE_PATH}}' not in line]
+    return re.sub(r'\{\{([A-Z_]+)\}\}', lambda m: values.get(m.group(1), m.group(0)), ''.join(lines))
+
+
+def is_free(relative):
+    # A linked folder can point outside the repository: treat everything below it as taken.
+    *folders, name = relative.split(os.sep)
+    path = repo_root
+    for folder in folders:
+        path = os.path.join(path, folder)
+        if os.path.islink(path) or (os.path.exists(path) and not os.path.isdir(path)):
+            return False
+    return not os.path.lexists(os.path.join(path, name))
+
+
+# Read and fill the whole template before the first write.
+template = []
+for folder, folders, names in os.walk(tmpl_dir):
+    folders.sort()
+    for name in sorted(names + folders):
+        source = os.path.join(folder, name)
+        if os.path.islink(source):
+            sys.exit('template holds a link, nothing written: ' + source)
+        if name in folders:
+            continue
+        with open(source, encoding='utf-8', newline='') as fh:
+            text = fill(fh.read())
+        template.append((os.path.relpath(source, tmpl_dir).replace('__PROJECT_NAME__', slug), text))
+if not template:
+    sys.exit('no template files, nothing written: ' + tmpl_dir)
+
+missing = [(relative, text) for relative, text in template if is_free(relative)]
+created = []
+try:
+    for relative, text in missing:
+        target = os.path.join(repo_root, relative)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        # 'x' refuses a file that appeared in the meantime.
+        with open(target, 'x', encoding='utf-8', newline='') as fh:
+            created.append(target)
+            fh.write(text)
+    with open(created_list, 'wb') as fh:
+        fh.write(b''.join(os.fsencode(relative) + b'\0' for relative, _ in missing))
+except BaseException:
+    for target in created:
+        os.remove(target)
+    raise
+
+done = {relative for relative, _ in missing}
+for relative, _ in template:
+    print(('created ' if relative in done else 'kept    ') + relative)
 PYEOF
-   done
+   while IFS= read -r -d '' file; do BOOTSTRAP_FILES+=("$file"); done < "$CREATED_LIST"
    ```
 
-4. **python-uv only: rename source directory**
+   Carry every `created` line over to `BOOTSTRAP_FILES` of the later calls, or the file is missing in the commit.
 
-   If `CONFIRMED_ARCHETYPE = python-uv`, the template contains `src/__PROJECT_NAME__/`. Rename it to `src/<project_slug>/`:
+   Tell the user which files were kept. A kept `package.json` or `pyproject.toml` may lack the scripts the
+   Session Config names: name the missing ones, do not add them.
 
-   ```bash
-   if [[ "$CONFIRMED_ARCHETYPE" == "python-uv" ]] && [[ -d "$REPO_ROOT/src/__PROJECT_NAME__" ]]; then
-     mv "$REPO_ROOT/src/__PROJECT_NAME__" "$REPO_ROOT/src/$PROJECT_SLUG"
-   fi
-   ```
+4. **python-uv only: source directory.** Nothing to rename. Step 3 creates `src/__PROJECT_NAME__/` of the template as `src/<project_slug>/`.
 
 5. **Tier-specific extensions:** After copying and substituting, continue with `standard-template.md` Standard-specific steps (S1–S6 for the matched archetype). Those steps write additional tooling files (`.editorconfig`, expanded README, etc.) and tier-gate correctly — they already know the archetype from `CONFIRMED_ARCHETYPE`.
 

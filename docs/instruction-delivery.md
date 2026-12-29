@@ -481,7 +481,7 @@ $ wc -c CLAUDE.md
 9666
 $ wc -c ~/.claude/CLAUDE.md
 1220
-$ sed -n '266,286p' skills/wave-executor/SKILL.md | wc -c   # the fenced memory.propose block
+$ sed -n '266,286p' skills/wave-executor/SKILL.md | wc -c   # the fenced memory.propose block (historical; now in references/wave-loop-preflight.md)
 2113
 ```
 
@@ -849,7 +849,7 @@ git grep -l "\.claude/rules/" | wc -l
 # §7 — baseline re-measure, reproducible from the object store at any SHA
 git ls-tree -r --name-only <sha> -- .claude/rules | grep '\.md$' \
   | while read f; do git cat-file blob "<sha>:$f"; done | wc -c
-sed -n '266,286p' skills/wave-executor/SKILL.md | wc -c   # memory.propose boilerplate
+sed -n '266,286p' skills/wave-executor/SKILL.md | wc -c   # memory.propose boilerplate (historical; now in references/wave-loop-preflight.md)
 
 # §7 — the learnings index for one agent scope (never writes; --no-event suppresses telemetry)
 echo '["hooks/on-session-start.mjs"]' > /tmp/scope.json

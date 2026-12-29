@@ -1,6 +1,7 @@
 ---
 name: mcp-builder
-description: Use when creating a new MCP (Model Context Protocol) server, extending an existing one, or debugging tool discoverability/performance. Guides through research → implementation → test → eval phases with TypeScript-first guidance matching our stack. Trigger on phrases like "build an MCP server", "expose X as an MCP tool", "write MCP tools for Y", "integrate Z via MCP".
+description: >-
+  Use to build or extend an MCP server, or to debug why its tools are not found or slow. Research, implementation, test and eval, TypeScript first. Triggers: "build an MCP server", "expose X as an MCP tool", "integrate Z via MCP".
 user-invocable: false
 model: sonnet
 ---
@@ -126,7 +127,7 @@ server.registerTool(
 ```
 
 - **`readOnlyHint: true`** — signals the tool only reads state; Claude can call it freely without a permission prompt.
-- **`destructiveHint: true`** — signals irreversible side effects; our `pre-bash-destructive-guard` hook and `agents/security-reviewer.md` both elevate review priority for tools carrying this flag. Any tool that deletes, overwrites, or mutates shared state must set this.
+- **`destructiveHint: true`** — signals irreversible side effects to the client. No hook of this plugin reads it: `pre-bash-destructive-guard` judges shell commands only. Any tool that deletes, overwrites, or mutates shared state must set this.
 - Missing `destructiveHint: true` on a destructive tool is a known pitfall — see the "Common pitfalls" table below.
 
 ### Pattern comparison
@@ -249,7 +250,7 @@ Run the eval via: Claude-with-MCP-server on each question, compare output to exp
 | Tool returns 10k rows, agent context blows up | Add pagination + default page size |
 | Agent can't figure out auth failure | Error message: "Set ENV_VAR_NAME — current value is empty" |
 | Tool name collision across MCP servers | Always prefix with service name |
-| Destructive tools without `destructiveHint: true` | Breaks our destructive-guard hook |
+| Destructive tools without `destructiveHint: true` | The client cannot warn the user before the call |
 | Async errors swallowed | Wrap every handler in try/catch that returns structured error |
 
 ## References

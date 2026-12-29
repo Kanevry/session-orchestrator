@@ -7,6 +7,10 @@ Deep tier is a strict superset of Standard tier. Execute all Standard-tier steps
 
 Keep the inherited `BOOTSTRAP_FILES` array. Append each new governance file by
 its relative filename when created; do not append existing files or directories.
+Every "Write" step below applies only to a file that is absent or in that array. An
+existing CI file, `CODEOWNERS`, `CHANGELOG.md` or template stays as it is; name it in
+the report. The exceptions in `standard-template.md` hold here too, first of all
+`.orchestrator/bootstrap.lock` in Step D7.
 
 ## Step 1–8: Execute Standard Tier
 

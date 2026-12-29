@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo '🎯 Session Orchestrator v5.33.0 — Set up once with /bootstrap · /session-orchestrator:session [housekeeping|feature|deep] · /go · /close'",
+            "command": "echo '🎯 Session Orchestrator v5.34.1 — Set up once with /bootstrap · /session-orchestrator:session [housekeeping|feature|deep] · /go · /close'",
             "async": false
           }
         ]
@@ -31,6 +31,17 @@
             "type": "command",
             "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" \"$CLAUDE_PLUGIN_ROOT/hooks/on-session-end.mjs\"",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec /bin/sh \"$CLAUDE_PLUGIN_ROOT/hooks/run-node.sh\" \"$CLAUDE_PLUGIN_ROOT/hooks/skill-invocation-telemetry.mjs\"",
+            "timeout": 5
           }
         ]
       }

@@ -1,5 +1,5 @@
 ---
-description: Run the harness audit and report the rubric score for this repository
+description: "Run harness audit and report this repository's rubric score."
 ---
 
 # /harness-audit

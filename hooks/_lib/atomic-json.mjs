@@ -75,7 +75,8 @@ async function renameWithRetry(renameFn, from, to, platform) {
  * Reads the existing file and parses it as JSON. When the file does not
  * exist (`ENOENT`), starts from `defaultValue` — the only case in which
  * "file absent" is legitimate. Any OTHER read or parse failure (directory
- * at `filePath`, permission denied, truncated/corrupt JSON, …) aborts
+ * at `filePath`, permission denied, truncated/corrupt JSON, …), and valid
+ * JSON that is no object, aborts
  * WITHOUT calling `mutate` and WITHOUT writing anything — the original file
  * (if any) is left exactly as it was.
  *
@@ -112,6 +113,8 @@ export async function atomicMutateJson(filePath, defaultValue, mutate, tmpTag = 
   try {
     const raw = await readFile(filePath, 'utf8');
     current = JSON.parse(raw);
+    // Every caller spreads an object. `null` made two of them throw, a string or array was spread into index keys.
+    if (current === null || typeof current !== 'object' || Array.isArray(current)) return { ok: false, reason: 'not-an-object' };
   } catch (err) {
     if (err && err.code === 'ENOENT') {
       // File genuinely does not exist yet — the only legitimate "fresh

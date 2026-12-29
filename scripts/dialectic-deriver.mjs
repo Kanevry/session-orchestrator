@@ -42,9 +42,10 @@
 
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
+import { resolveInstructionFile } from './lib/common.mjs';
+import { instructionPreference } from './lib/platform.mjs';
 import { readPeerCards } from './lib/peer-cards/reader.mjs';
 import { readCanonicalSessions, isMeasuredSession } from './lib/sessions-canonical.mjs';
 import { recordDialecticRun } from './lib/learnings/evolve-telemetry.mjs';
@@ -487,24 +488,20 @@ function readLastSessions(repoRoot, lastK) {
 }
 
 /**
- * Best-effort read of project steering: prefers CLAUDE.md, falls back to
- * AGENTS.md. Returns null when neither exists.
+ * Read the active host's steering file, or return null if unavailable.
  *
  * @param {string} repoRoot
  * @returns {Promise<{path: string, content: string} | null>}
  */
 async function readSteering(repoRoot) {
-  for (const name of ['CLAUDE.md', 'AGENTS.md']) {
-    const path = join(repoRoot, name);
-    if (!existsSync(path)) continue;
-    try {
-      const content = await readFile(path, 'utf8');
-      return { path, content };
-    } catch {
-      continue;
-    }
+  const prefer = instructionPreference(repoRoot);
+  const file = resolveInstructionFile(repoRoot, { prefer });
+  if (!file) return null;
+  try {
+    return { path: file.path, content: await readFile(file.path, 'utf8') };
+  } catch {
+    return null;
   }
-  return null;
 }
 
 // ---------------------------------------------------------------------------

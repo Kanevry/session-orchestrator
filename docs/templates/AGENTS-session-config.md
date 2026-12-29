@@ -37,13 +37,13 @@ discovery-confidence-threshold: 60
 
 Start with these seven entry points when the Session Orchestrator plugin is installed.
 
-- `/session [housekeeping|feature|deep]` — Start a development session with project analysis
+- `/session-orchestrator:session [housekeeping|feature|deep]` — Start a development session with project analysis
 - `/go` — Execute the agreed session plan in waves with parallel agents
 - `/close` — End session with verification, quality gates, and commits
-- `/plan [new|feature|retro]` — Plan a project, feature, or retrospective
+- `/session-orchestrator:plan [new|feature|retro]` — Plan a project, feature, or retrospective
 - `/audit [code|repo|harness|tests|public]` — Choose a quality check
 - `/test [e2e|ux]` — Run end-to-end tests or review a web app's UX
-- `/learn [analyze|rules|retro]` — Find lessons, propose rules or point to `/plan retro`
+- `/learn [analyze|rules|retro]` — Find lessons, propose rules or point to `/session-orchestrator:plan retro`
 
 All existing commands still work, including these two.
 

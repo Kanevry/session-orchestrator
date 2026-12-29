@@ -15,8 +15,9 @@
  *   sh hooks/run-node.sh scripts/lib/cursor-hook-bridge.mjs --event beforeShellExecution
  */
 
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { matcherMatches, readHookDecision, spawnHookShell } from './pi-hook-bridge.mjs';
 import { resolvePluginRoot } from './plugin-root.mjs';
@@ -576,6 +577,53 @@ function fallbackCwd() {
   return (process.env.CURSOR_PROJECT_DIR || '').trim() || process.cwd();
 }
 
+// Events whose hooks only keep records, count repeats or give quality hints. The
+// plugin leaves them to a per-project install, or each would be recorded twice.
+// A repository writes its own hooks.json, so nothing that protects may be here:
+// afterShellExecution warns about secrets and writes outside the wave scope, and
+// postToolUseFailure belongs to the issue budget, which beforeShellExecution charges on both paths.
+const PROJECT_OBSERVERS = new Set([
+  'sessionStart', 'sessionEnd', 'postToolUse', 'afterFileEdit', 'stop', 'subagentStart', 'subagentStop',
+]);
+
+/** The package this module belongs to. The plugin path never takes it from the environment, which a project hook can set. */
+const OWN_PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+/**
+ * Does the per-project install record this event? Only when the files it starts
+ * exist: a checked-in hooks.json from another machine points nowhere.
+ *
+ * @param {string} projectDir
+ * @param {string} eventName
+ */
+async function projectHandlesObserver(projectDir, eventName) {
+  if (!PROJECT_OBSERVERS.has(eventName)) return false;
+  try {
+    const file = path.join(projectDir, '.cursor', 'hooks.json');
+    if (!statSync(file).isFile()) return false;
+    const config = JSON.parse(readFileSync(file, 'utf8'));
+    const entries = config?.hooks?.[eventName];
+    if (config?.version !== 1 || !Array.isArray(entries)) return false;
+    // Load the shell lexer only when there are two hook configurations.
+    const { tokenizeCommand } = await import('./command-blocker.mjs');
+    const isFile = (name) => statSync(path.resolve(projectDir, name), { throwIfNoEntry: false })?.isFile() === true;
+    return entries.some((entry) => {
+      if (typeof entry?.command !== 'string') return false;
+      // cursor-install quotes absolute paths, the source tree uses relative ones.
+      // Check the invocation so a comment or another event cannot suppress this one.
+      const words = tokenizeCommand(entry.command).map(({ text }) => text);
+      const shim = words[0] === 'sh' && /(?:^|[/\\])run-node\.sh$/.test(words[1]);
+      if (!shim && words[0] !== 'node') return false;
+      const args = words.slice(shim ? 2 : 1);
+      return args.length === 3 && /(?:^|[/\\])cursor-hook-bridge\.mjs$/.test(args[0])
+        && args[1] === '--event' && args[2] === eventName
+        && isFile(args[0]) && (!shim || isFile(words[1]));
+    });
+  } catch {
+    return false;
+  }
+}
+
 /**
  * @param {string} eventName
  */
@@ -603,7 +651,14 @@ async function main(eventName) {
     return;
   }
 
-  const result = await runCursorHookEvent(eventName, objectOrEmpty(event), { cwd: fallbackCwd() });
+  const cwd = fallbackCwd();
+  const asPlugin = process.argv.includes('--plugin');
+  // The same project the event is booked under; the process cwd can be the plugin folder.
+  if (asPlugin && await projectHandlesObserver(resolveCursorLaunchDir(event, { cwd }) || cwd, eventName)) {
+    process.stdout.write('{}\n');
+    return;
+  }
+  const result = await runCursorHookEvent(eventName, objectOrEmpty(event), { cwd }, asPlugin ? { pluginRoot: OWN_PLUGIN_ROOT } : {});
   process.stdout.write(`${JSON.stringify(toCursorHookOutput(eventName, result))}\n`);
 }
 

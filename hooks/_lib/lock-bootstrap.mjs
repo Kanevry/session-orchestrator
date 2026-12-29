@@ -172,7 +172,7 @@ async function writeOwnReleaseMarker(repoRoot, sessionId) {
  * #1717: Claude runs each hook as `/bin/sh -c "<command>"`. On Linux/WSL
  * /bin/sh is dash, and the WSL dash 0.5.12 FORKS a single `-c` command
  * instead of exec'ing it, so node's parent was that intermediate sh and this
- * read null on every hook (measured 2026-10-21 on win-wsl, 3/3 runs; with an
+ * read null on every hook (measured 2026-10-21 on WSL, 3/3 runs; with an
  * `exec ` prefix the ppid matched). Every run-node.sh command in
  * `hooks/hooks.json` therefore starts with `exec /bin/sh …` (absolute, so no
  * `sh` from PATH runs); run-node.sh itself

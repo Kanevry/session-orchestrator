@@ -53,7 +53,9 @@ export function appendJsonlAtomic(record, jsonlPath) {
   let existing;
   try {
     existing = readFileSync(jsonlPath, 'utf8');
-  } catch {
+  } catch (error) {
+    // Any other read error would replace the whole file with this one record.
+    if (error.code !== 'ENOENT') throw error;
     existing = '';
   }
   if (existing.length > 0 && !existing.endsWith('\n')) existing += '\n';

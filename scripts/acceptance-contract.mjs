@@ -38,6 +38,7 @@ import {
   verifyRecord,
   versionFileName,
   versionLabel,
+  wiringSearchWithoutGrep,
 } from './lib/acceptance-contract.mjs';
 import { probeOracle } from './lib/acceptance-oracle.mjs';
 import { writeJsonAtomicSync } from './lib/io.mjs';
@@ -243,7 +244,9 @@ function checkArgv(check, repoRoot) {
     const { cmd, args } = resolveNativeCommand(check.argv[0], check.argv.slice(1), { cwd: repoRoot });
     return { argv: [cmd, ...args] };
   } catch (error) {
-    return { error: error.message };
+    // Only Windows looks the program up here; native Windows has no grep (#2468).
+    const argv = error.code === 'ENOENT' ? wiringSearchWithoutGrep(check.argv) : null;
+    return argv ? { argv } : { error: error.message };
   }
 }
 

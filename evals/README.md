@@ -4,6 +4,8 @@ Native Claude Code eval suite for this plugin (`experimental.evals: ./evals` in
 `.claude-plugin/plugin.json`). One directory per case (`case.yaml` + `prompt.md` +
 `graders/*.md`). Results land in `evals/results/` (gitignored). The hand-rolled
 `instruction-ablation/` runner beside this is a DIFFERENT instrument — see below.
+`idea-to-mvp/` is not an eval case either: it holds tasks, answer sheets and scoring
+rules for comparing two versions of the planning skills by hand.
 
 ## Run
 

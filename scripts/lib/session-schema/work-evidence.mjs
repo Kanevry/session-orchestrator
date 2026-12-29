@@ -39,7 +39,8 @@
  * event of the session that is neither a work event nor start/end bookkeeping
  * (`LIFECYCLE_EVENTS`) counts in `activity_events` — an unknown or future event
  * name included — and so does every Skill call the session made
- * (`skill-invocations.jsonl`, added by the caller via {@link addSkillCalls}).
+ * (`skill-invocations.jsonl`, added by the caller via {@link addSkillCalls};
+ * typed commands, `trigger: "typed"`, are no Skill call and stay out).
  *
  * What `empty` therefore measures: no completed turn, no subagent stop, no wave
  * completion, no recorded tool event and no Skill call. Ceiling (BV-004): a
@@ -225,7 +226,8 @@ export const NO_RUN_SINCE = '2026-11-08';
 /**
  * Skills whose `selected` row in `skill-invocations.jsonl` marks an SO run
  * (#1975): `/session` and session-start. The PreToolUse Skill hook
- * (`hooks/skill-invocation-telemetry.mjs`) stamps the raw session id on them.
+ * (`hooks/skill-invocation-telemetry.mjs`) stamps the raw session id on them, also when
+ * the command was typed.
  * Measured 2026-11-08 over the last 3000 rows of this repo's ledger:
  * session-start 298 rows (39 with `session_id: null` — the skill's own
  * Phase 1.05 self-report, which joins nothing), `session` 106 rows, all with a

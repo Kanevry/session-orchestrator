@@ -702,6 +702,22 @@ same commit (a branch and its tag, lightweight or annotated) are gated once; a
 push whose refs point at more than one commit is blocked, and each commit has
 to be pushed on its own. Failure to materialise the commit blocks the push.
 
+### Leave working branches to the merge request pipeline
+
+The merge request pipeline runs lint, typecheck and the whole suite. A host can
+leave working branches to it with one file: `ci` in
+`~/.config/navigator/pre-push-weg` (`NAVIGATOR_CONFIG_DIR` moves the folder).
+The hook then runs no gate and says so. The pipeline runs on Linux only, and a
+push with `ci.skip` is checked nowhere.
+
+A gate still runs when a pushed ref is a tag, a deletion next to a branch, the
+default branch, `main`, `master`, `develop`, `staging`, `production`, `release`
+or `release/*`; when the target is not `origin` or its address is on GitHub;
+when `.gitlab-ci.yml` of the pushed commit does not name `merge_request_event`;
+when the default branch of `origin` is unknown; when the file says anything
+else; and when `SO_GATE_HOSTS` names a host. Turn on "Pipelines must succeed" in
+the GitLab project first. Without the file nothing changes.
+
 ### Remote routing (#1532)
 
 Remote execution requires `offload` on the local PATH and a reachable host listed

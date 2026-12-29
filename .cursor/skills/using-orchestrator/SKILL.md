@@ -1,7 +1,6 @@
 ---
 name: using-orchestrator
-description: "Use this skill when dispatching implicit slash-command intent from the user's first message. Inspects the user's first message for implicit slash-command intent and dispatches to the highest-confidence matching entry-point skill via the Skill tool. Only active when `auto-skill-dispatch: true` in Session Config. Silent no-op otherwise."
-disable-model-invocation: true
+description: "Signpost for \"what do I do next?\": inspects repo state and recommends one command. Also handles opt-in implicit slash-command intent dispatch when auto-skill-dispatch: true in Session Config (no-op when false)."
 ---
 
 # using-orchestrator

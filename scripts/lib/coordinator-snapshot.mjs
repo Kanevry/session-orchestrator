@@ -66,7 +66,8 @@ function _refName(sanitizedSessionId, waveN, label) {
  *   3. If both are present, we splice the untracked commit in as a third parent
  *      of the stash — matching the format `git stash push -u` writes, so
  *      `git stash apply` can restore both tracked and untracked content.
- *   4. If only one is present, return that SHA; if neither, return empty string.
+ *   4. Only untracked files: the same shape over an unchanged HEAD, because
+ *      `git stash apply` accepts nothing else. Neither: empty string.
  *
  * @param {ReturnType<typeof $>} git
  * @param {string} cwd
@@ -80,12 +81,18 @@ async function _buildSnapshotCommit(git, cwd, stashMessage) {
 
   if (!trackedSha && !untrackedSha) return '';
   if (!untrackedSha) return trackedSha;
-  if (!trackedSha) return untrackedSha;
 
   // Splice untracked commit as a 3rd parent of the tracked stash commit.
-  const trackedTree = (await git`git rev-parse ${trackedSha + '^{tree}'}`).stdout.trim();
-  const parentsRaw = (await git`git rev-list --parents -n 1 ${trackedSha}`).stdout.trim().split(' ');
-  const [, ...stashParents] = parentsRaw;
+  const trackedTree = (await git`git rev-parse ${(trackedSha || 'HEAD') + '^{tree}'}`).stdout.trim();
+  let stashParents;
+  if (trackedSha) {
+    const parentsRaw = (await git`git rev-list --parents -n 1 ${trackedSha}`).stdout.trim().split(' ');
+    [, ...stashParents] = parentsRaw;
+  } else {
+    const head = (await git`git rev-parse HEAD`).stdout.trim();
+    const index = (await git`git commit-tree ${trackedTree} -p ${head} -m ${stashMessage}`).stdout.trim();
+    stashParents = [head, index];
+  }
   const parentArgs = [];
   for (const p of stashParents) parentArgs.push('-p', p);
   parentArgs.push('-p', untrackedSha);

@@ -1322,9 +1322,10 @@ function summarizeSkips(skipped) {
 function noMeasurementsMessage(skipped, redirectedRoutes) {
   const counts = new Map();
   for (const { reason } of skipped) counts.set(reason, (counts.get(reason) ?? 0) + 1);
-  if (redirectedRoutes.size) counts.set('redirected', redirectedRoutes.size);
+  const redirected = [...redirectedRoutes.values()].flat();
+  if (redirected.length) counts.set('redirected', redirected.length);
   const reasons = [...counts].map(([reason, count]) => `${count} × ${reason}`).join(', ');
-  const targets = [...new Set([...redirectedRoutes.values()].flat().map(({ to }) => to))];
+  const targets = [...new Set(redirected.map(({ to }) => to))];
   const more = targets.length > 3 ? ` and ${targets.length - 3} more` : '';
   const redirects = targets.length ? ` Redirected to: ${targets.slice(0, 3).join(', ')}${more}.` : '';
   return `No routes or journeys were measured (${reasons || 'no route or journey viewport pairs'}).${redirects}`;

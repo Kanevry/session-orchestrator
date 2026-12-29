@@ -24,6 +24,7 @@ import { join } from 'node:path';
 
 import { safeRead, safeJson, pass, fail } from './helpers.mjs';
 import { resolveInstructionFile } from '../../common.mjs';
+import { instructionPreference } from '../../platform.mjs';
 
 const NESTED_SCAN_MAX_DEPTH = 4;
 const EXCLUDED_DIRS = new Set(['node_modules', '.git', 'tests', 'fixtures']);
@@ -282,7 +283,7 @@ export function runCategory8(root) {
   // the other computes. lean-root is a STRUCTURE check, not a SIZE check.
   {
     const checkId = 'lean-root';
-    const instr = resolveInstructionFile(root);
+    const instr = resolveInstructionFile(root, { prefer: instructionPreference(root) });
     const instrRel = instr ? (instr.kind === 'agents' ? 'AGENTS.md' : 'CLAUDE.md') : 'CLAUDE.md';
     const text = instr ? safeRead(instr.path) : null;
     if (!text) {

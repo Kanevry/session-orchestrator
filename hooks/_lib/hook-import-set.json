@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-26T18:26:24.879Z",
-  "head": "ea42786cd20a1a076185bbae3bd08cfb03e67381",
+  "generated_at": "2026-12-29T03:31:56.603Z",
+  "head": "aab1628eb77476d0eb2ff91dde8f2d6d9a9607d0",
   "entries": [
     {
       "file": "hooks/_lib/atomic-json.mjs",
@@ -884,7 +884,11 @@
         "dispatch.mjs",
         "on-session-end.mjs",
         "on-session-start.mjs",
+        "on-stop.mjs",
         "post-edit-validate.mjs",
+        "post-tool-batch-wave-signal.mjs",
+        "post-tool-context-threshold.mjs",
+        "post-tooluse-frontend-slop.mjs",
         "pre-bash-sessions-ledger-guard.mjs"
       ]
     },
@@ -1610,6 +1614,14 @@
         "dispatch.mjs",
         "post-bash-issue-budget-refund.mjs",
         "pre-bash-issue-budget.mjs"
+      ]
+    },
+    {
+      "file": "scripts/lib/js-mask.mjs",
+      "reachable_from": [
+        "config-protection.mjs",
+        "dispatch.mjs",
+        "stop-gate.mjs"
       ]
     },
     {

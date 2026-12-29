@@ -112,6 +112,8 @@ When `worker-pool.enabled: true` in Session Config, dispatch via `runWavePool()`
 
 **Worker-pool and background dispatch compose — neither replaces the other.** The pool is the opt-in for bounded-concurrency *pull* (how many agents may be in flight at once); background dispatch is the default *transport* (whether the coordinator's turn returns before an agent finishes). Pool workers may themselves background-dispatch. Adopting either removes no mechanism from the other, and neither adds a second mechanism to maintain.
 
+**Worker-pool settings (#415).** `worker-pool.max-parallel` caps the concurrent workers and falls back to `agents-per-wave` when unset; set it lower on a memory-constrained host. `worker-pool.drain-timeout-ms` (default `10000`): when an abort signal fires mid-run (for example a MAX_HOURS kill-switch), each worker gets SIGTERM through its own AbortController, and the pool waits at most this many milliseconds before it returns partial results. Enable the pool when `agents-per-wave` is high (≥ 8) and the host is memory-constrained, or when you want to see agents complete one by one instead of waiting for all of them before the inter-wave checks. A config without the `worker-pool` block needs no migration: it uses the small-batch dispatch.
+
 **Worker-pool timing note:** when `worker-pool.enabled: true`, per-agent start and end times are recorded individually in subagents.jsonl as workers pull from the cursor at different moments. Wave-level timings (for progress updates and metrics) are computed as first-worker-start to last-worker-finish, not as a uniform fan-out timestamp.
 
 Use the **Agent tool** to dispatch this wave's agents. **`run_in_background: true` is the PLATFORM DEFAULT for wave dispatch, not a deviation of ours** — since Claude Code **2.1.232**, non-teammate agent spawns default to background in interactive sessions. Our own measurement 2026-08-22 (v2.1.239) is why that default is the right one for a wave: under blocking dispatch the coordinator was 143 s incapable of acting between an agent's mid-run escalation and its own next turn — escalation latency equals the batch's remaining runtime. Background dispatch returns turns to the coordinator between agent completions; a running agent received a queued message mid-run and answered ~9 min before its final report.
@@ -294,5 +296,37 @@ Call it for the coordinator's own repo even when every cited fact is about that 
 | Any count about a foreign repo whose peer probe reports `live: true` | Rule 3 → annotate regardless of age; age may still be printed but is not the reason |
 
 **Never blocks dispatch** — same silent-no-op convention as the injectors above. When facts cannot be annotated for any reason, dispatch proceeds; annotating more is always the safe direction.
+
+#### Pre-Dispatch: Memory-Proposal Block (#501)
+
+When `memory.proposals.enabled: true` (default), add the block below to the prompt of every Impl-Core, Impl-Polish and Quality agent. **Skip it** when `memory.proposals.enabled: false`, and in Discovery (read-only) and Finalization (coordinator-direct) waves.
+
+Before you paste it, replace `${CLAUDE_PLUGIN_ROOT}` with the absolute plugin directory: the agent's shell has no plugin variable.
+
+```
+## Memory Proposal Capability (optional)
+
+During this wave, you may propose a learning to the session's memory via the CLI:
+
+  SO_WAVE_AGENT=1 node "${CLAUDE_PLUGIN_ROOT}/scripts/memory-propose.mjs" \
+      --type <one of: workflow-pattern|anti-pattern|recurring-issue|fragile-file|effective-sizing|proven-pattern|mode-selector-accuracy|hardware-pattern|autopilot-effectiveness|domain-regression|convention|architecture-pattern|design-pattern> \
+      --subject "one-line title (max 100 chars, no newlines)" \
+      --insight "your discovery paragraph (max 2000 chars)" \
+      --evidence "concrete proof: code citation / log excerpt / commit ref (max 5000 chars)" \
+      --confidence <0.5 to 1.0> \
+      --file-paths "scripts/lib/a.mjs,scripts/lib/b.mjs"
+
+MUST prefix with `SO_WAVE_AGENT=1` — without it the CLI returns exit 3 `rejected-wrong-context`. The env-var is the per-process guard that distinguishes wave-executor agents from coordinator-context invocations.
+
+`--file-paths` is optional but strongly encouraged: repo-relative path(s) this learning applies to (repeatable and/or comma-separated, deduped; rejects absolute paths, `..` segments, embedded newlines, entries over 256 chars, and more than 20 entries). Without `--file-paths` this learning can never become `/reconcile`-eligible — the reconciliation engine can only convert a learning into a conditional `.claude/rules/*.md` rule when it carries a non-empty scope (issue #900).
+
+Exit code 0 = queued (the coordinator will present at session-end via AskUserQuestion); 1 = quota-exceeded (with "Cannot find module": wrong plugin path, report it); 2 = rejected-low-confidence (below floor 0.5); 3 = rejected-wrong-context (STATE.md not active OR SO_WAVE_AGENT != "1"); 4 = error (arg validation or internal).
+
+Use ONLY when you find a recurring pattern, anti-pattern, or constraint worth carrying into future sessions. The coordinator confirms each proposal before it lands in learnings.jsonl. Do NOT over-propose — the quota is shared by every agent of the wave: once the wave holds `quota-per-wave` proposals (default 5), the next one exits 1 whichever agent sends it.
+
+Analyzer-only learning types, including `autonomy-verdict`, are intentionally not valid here; those are emitted by `/evolve` after their analyzer-specific evidence gates pass.
+```
+
+The hook `hooks/pre-bash-memory-propose-audit.mjs` logs every CLI call to `.orchestrator/metrics/events.jsonl` with the values of `--insight` / `--subject` / `--evidence` redacted. Modules: `scripts/lib/memory-proposals/{schema,store,collector,sink}.mjs`. The coordinator-side question at session-end: `docs/memory-proposal-flow.md`.
 
 Continue with [Agent-Type Resolution](wave-loop-dispatch.md#agent-type-resolution). Reuse the quota decisions made before § 3.1.

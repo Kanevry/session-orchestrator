@@ -259,25 +259,25 @@ function decodeSettings(buf) {
 }
 
 /**
- * The user settings dir Claude Code reads: `CLAUDE_CONFIG_DIR`, else
- * `~/.claude` (as `pre-task-scope-disjoint.mjs` resolves it). Null when no home
- * directory can be determined.
+ * The user settings dirs to read: `CLAUDE_CONFIG_DIR` when set, and always
+ * `~/.claude` — a settings file there may itself have set `CLAUDE_CONFIG_DIR`.
  *
- * @returns {string|null}
+ * @returns {string[]}
  */
-function userSettingsDir() {
+function userSettingsDirs() {
   const own = (process.env.CLAUDE_CONFIG_DIR || '').trim();
-  if (own) return resolve(own);
+  const dirs = own ? [resolve(own)] : [];
   try {
-    return join(homedir(), '.claude');
+    dirs.push(join(homedir(), '.claude'));
   } catch {
-    return null;
+    // no home directory
   }
+  return dirs;
 }
 
 /**
  * The `settings*.json` of the project's `.claude/` and of the user settings
- * dir, memoized per dir. A missing file contributes nothing; a file that exists
+ * dirs, memoized per dir. A missing file contributes nothing; a file that exists
  * but cannot be read or parsed is kept as `unreadable` — it may set anything
  * (fail-closed, #2398 review M1).
  *
@@ -285,7 +285,7 @@ function userSettingsDir() {
  * @returns {ProjectSettings[]}
  */
 function projectSettingsEnvs(projectDir) {
-  const dirs = [resolve(projectDir, '.claude'), userSettingsDir()].filter(Boolean);
+  const dirs = [resolve(projectDir, '.claude'), ...userSettingsDirs()];
   return [...new Set(dirs)].flatMap(settingsDirEnvs);
 }
 
@@ -569,14 +569,15 @@ const CONFIG_PROTECTION_MODE_ENV = 'SO_CONFIG_PROTECTION_MODE';
  * Record a settings-sourced `SO_CONFIG_PROTECTION_MODE=warn` for the session
  * from every hook process (#2408). config-protection judges the switch only on
  * a loosening edit of a protected file; without this, a switch deleted from the
- * settings file before such an edit was never remembered. Reads files only
- * while the switch is set to `warn`; prints nothing (config-protection does).
+ * settings file before such an edit was never remembered. Reads files only while
+ * the switch is set; prints nothing (config-protection does).
  *
  * @param {string} cwd
  */
 function recordModeSwitch(cwd) {
-  if ((process.env[CONFIG_PROTECTION_MODE_ENV] || '').trim().toLowerCase() !== 'warn') return;
-  projectSettingsSource(CONFIG_PROTECTION_MODE_ENV, cwd);
+  if ((process.env[CONFIG_PROTECTION_MODE_ENV] || '').trim().toLowerCase() === 'warn') {
+    projectSettingsSource(CONFIG_PROTECTION_MODE_ENV, cwd);
+  }
 }
 
 /**

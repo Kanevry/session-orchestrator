@@ -63,6 +63,7 @@ import { z } from 'zod';
 import YAML from 'yaml';
 import { resolveInstructionFile } from '../../scripts/lib/common.mjs';
 import { resolveLedgerPath } from '../../scripts/lib/ledger-path.mjs';
+import { instructionPreference } from '../../scripts/lib/platform.mjs';
 import { findSessionConfigBlock } from '../../scripts/lib/config/section-extractor.mjs';
 import {
   computeSchemaHash,
@@ -242,7 +243,7 @@ const excludePatterns = [];
 // work on repos that have no project-instruction file.
 try {
   const configDir = process.env.VAULT_DIR ? resolve(process.env.VAULT_DIR) : process.cwd();
-  const instr = resolveInstructionFile(configDir);
+  const instr = resolveInstructionFile(configDir, { prefer: instructionPreference(configDir) });
   if (instr && existsSync(instr.path)) {
     const content = readFileSync(instr.path, 'utf8');
     const { _parseVaultSync } = await import('../../scripts/lib/config/vault-sync.mjs');
@@ -355,8 +356,8 @@ function isExcluded(relPath) {
 //   1. _meta/ directory
 //   2. CLAUDE.md or AGENTS.md (alias — see skills/_shared/instruction-file-resolution.md)
 //      whose `## Session Config` block declares a `vault-sync:` key. The
-//      instruction file is resolved via resolveInstructionFile() so CLAUDE.md
-//      wins ties and AGENTS.md is accepted on Codex CLI repos.
+//      instruction file is resolved via resolveInstructionFile(). If both
+//      exist, the active host decides (instructionPreference()).
 //   3. .obsidian/ directory
 //
 // Marker 2 was two whole-file substring tests until #968:
@@ -381,7 +382,7 @@ function isExcluded(relPath) {
 function isVaultDir(dir) {
   if (existsSync(join(dir, '_meta')) && statSync(join(dir, '_meta')).isDirectory()) return true;
   if (existsSync(join(dir, '.obsidian')) && statSync(join(dir, '.obsidian')).isDirectory()) return true;
-  const instr = resolveInstructionFile(dir);
+  const instr = resolveInstructionFile(dir, { prefer: instructionPreference(dir) });
   if (instr) {
     try {
       const block = findSessionConfigBlock(readFileSync(instr.path, 'utf8'));

@@ -14,11 +14,11 @@
  *   - shell path:        `hooks/pre-bash-issue-budget.mjs` (PreToolUse/Bash)
  *   - programmatic path: `scripts/lib/spiral-carryover.mjs` `runCli()`
  *
- * EXEMPTIONS ARE LOAD-BEARING. `skills/session-end/SKILL.md` carries two
+ * EXEMPTIONS ARE LOAD-BEARING. `skills/session-end/` carries two
  * standing promises the cap must not break:
- *   - `:319` — "SPIRAL / FAILED agent carryover → auto-carry candidate …
+ *   - plan-verification.md § 1.8 — "SPIRAL / FAILED agent carryover → auto-carry candidate …
  *     (non-deselectable)"
- *   - `:1113` — "ALWAYS create issues for unfinished PLANNED work … nothing
+ *   - SKILL.md § Critical Rules — "ALWAYS create issues for unfinished PLANNED work … nothing
  *     planned-but-unfinished is 'remembered' without one."
  * A cap that silently swallowed a SPIRAL carryover would turn a hard promise
  * into a lie, so the carryover class plus `priority::critical` bypass the cap
@@ -31,8 +31,10 @@ import { digestSha256Short } from './crypto-digest-utils.mjs';
 import { existsSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 
-import { writeJsonAtomicSync } from './io.mjs';
+import { releaseFileLock, tryAcquireFileLock } from './file-lock.mjs';
+import { sleepSync, writeJsonAtomicSync } from './io.mjs';
 import { resolveEventsLedgerRoot } from './platform.mjs';
 import { resolveInstructionFile } from './common.mjs';
 import { _parseIssueBudget } from './config/issue-budget.mjs';
@@ -427,6 +429,59 @@ export function writeBudgetState(repoRoot, state) {
 }
 
 /**
+ * How long one budget step waits for another process (BV-004). A step takes a few
+ * milliseconds; only a crash inside the lock helper leaves a wait that never ends.
+ * Revisit if the WARN below shows up without such a crash.
+ */
+const BUDGET_LOCK_TIMEOUT_MS = 2000;
+const BUDGET_LOCK_POLL_MS = 5;
+
+/** Lock files this process holds or has given up on, so a step inside a step does not wait again. */
+const settledBudgetLocks = new Set();
+
+/**
+ * Run one read-decide-write step on a session's counter file while no other process
+ * does (#2605). Without it, two calls at once both read the old state, and the later
+ * write drops a count or a parked issue.
+ *
+ * `fn` must be synchronous and must not end the process, or the lock stays behind.
+ * A lock that cannot be taken never blocks a creation: `fn` then runs without it.
+ *
+ * @template T
+ * @param {string} repoRoot
+ * @param {string|null} sessionId accounting session key; without one nothing is stored
+ * @param {() => T} fn
+ * @returns {T}
+ */
+export function withBudgetLock(repoRoot, sessionId, fn) {
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return fn();
+  const lockPath = `${budgetStatePath(repoRoot, sessionId)}.lock`;
+  if (settledBudgetLocks.has(lockPath)) return fn();
+
+  const warn = (msg) => process.stderr.write(`⚠ issue-budget: ${msg}\n`);
+  const deadline = performance.now() + BUDGET_LOCK_TIMEOUT_MS;
+  let attempt;
+  for (;;) {
+    attempt = tryAcquireFileLock(lockPath, {
+      tmpPrefix: '.issue-budget.lock',
+      warn,
+      warnMessage: (reason, file) => `taking over a stale lock (${reason}) at ${file}`,
+    });
+    if (attempt.acquired || attempt.reason === 'fs-error' || performance.now() >= deadline) break;
+    sleepSync(BUDGET_LOCK_POLL_MS);
+  }
+  if (!attempt.acquired) warn(`no lock on the counter file (${attempt.reason}), counting without it`);
+
+  settledBudgetLocks.add(lockPath);
+  try {
+    return fn();
+  } finally {
+    settledBudgetLocks.delete(lockPath);
+    if (attempt.acquired) releaseFileLock(lockPath);
+  }
+}
+
+/**
  * Named ceilings for a parked overflow record (#1314, BV-004). GitLab accepts
  * descriptions up to ~1 MB; 16 KiB covers every real issue body this repo files,
  * and the record lives in a per-session JSON file that session-end folds into
@@ -577,7 +632,12 @@ export function buildOverflowRecord({
  *   reason?: string|null,
  * }}
  */
-export function chargeIssueBudget({
+export function chargeIssueBudget(opts) {
+  return withBudgetLock(opts.repoRoot, opts.sessionId ?? null, () => chargeUnderLock(opts));
+}
+
+/** The body of `chargeIssueBudget`; the caller holds the budget lock. */
+function chargeUnderLock({
   repoRoot,
   sessionId = null,
   command,
@@ -809,7 +869,12 @@ export function bookingKey({ sessionId, command, statementIndex = 0 }) {
  *   reason: string|null,
  * }}
  */
-export function refundBooking({
+export function refundBooking(opts) {
+  return withBudgetLock(opts.repoRoot, opts.sessionId ?? null, () => refundUnderLock(opts));
+}
+
+/** The body of `refundBooking`; the caller holds the budget lock. */
+function refundUnderLock({
   repoRoot,
   sessionId = null,
   command,

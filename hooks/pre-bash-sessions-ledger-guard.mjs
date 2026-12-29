@@ -113,8 +113,8 @@
  * `$'…'` / `$"…"`, backslash escapes, fd duplication (`2>&1` contributes no
  * target) and multi-run words — it returns the RESOLVED redirect targets, so
  * all four MED-2 forms reduce to the same basename. The same pass emits a
- * sanitized command (comments and here-doc bodies removed, `$'…'` folded to a
- * plain literal, redirect operators AND their targets elided) for the
+ * sanitized command (comments and here-doc bodies removed, output redirect
+ * operators, their fd number AND their targets elided) for the
  * `tee`/`dd`/`cp`/`mv` matcher.
  *
  * ## Why this scanner is NOT redundant with `tokenizeCommand` (#965 follow-up)
@@ -197,8 +197,8 @@
  * STATEMENT — `node -e '<read>' ; echo ok` allows, `cmd && node -e '<append>'`
  * denies on the second statement alone. It takes the eval-flag operand
  * (`-e`/`--eval`/`-p`/`--print`, `python -c`, `perl -e`, `ruby -e`,
- * `deno eval`, in separated / attached / `=`-joined spelling) and denies iff a
- * write call from a CLOSED list (`appendFile(Sync)`, `writeFile(Sync)`,
+ * `deno eval`, in separated / attached / bundled (`node -pe`) / `=`-joined
+ * spelling) and denies iff a write call from a CLOSED list (`appendFile(Sync)`, `writeFile(Sync)`,
  * `createWriteStream`; Python `open(…, 'a'|'w'|'x'|…)`; Ruby `File.write` /
  * `IO.write` / `File.open`; Perl's two `open` forms) has the literal basename
  * `sessions.jsonl` in its FIRST ARGUMENT TEXT.
@@ -247,6 +247,9 @@
  *     and a double-quoted body this lexer cannot parse is allowed with an
  *     `unparsed-substitution` notice instead of failing closed (a real
  *     `printf '… "x" …'` description denied before that rule).
+ *   - A directory destination reached by `cd`: `cp /tmp/sessions.jsonl .` inside
+ *     the metrics directory. Only a destination that spells
+ *     `.orchestrator/metrics` is judged.
  *   - In-place editors: `sed -i`, `perl -i`, `ed`, an interactive editor.
  *   - A write performed by a SCRIPT FILE the command invokes
  *     (`node tools/append.mjs`) — the ledger name never appears in the command
@@ -752,6 +755,9 @@ const WORD_END = new Set([';', '|', '&', '<', '>', '(', ')', '\n']);
 /** `>&1`, `>&2`, `>&-`, `>&3-` duplicate a descriptor — no file target. */
 const FD_DUP_RE = /^(?:\d+-?|-)$/;
 
+/** An fd number written directly before its redirect operator (`2>`, `0<`). */
+const FD_PREFIX_RE = /\d+(?=[<>])/y;
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -773,6 +779,35 @@ function refersToLedger(target) {
   // backslash-spelled path is not read as one long filename.
   const normalized = target.replace(/\\/g, '/');
   return path.posix.basename(normalized) === LEDGER_BASENAME;
+}
+
+/**
+ * Is this path the ledger's own directory (`.orchestrator/metrics`, any prefix)?
+ *
+ * @param {string} dir
+ * @returns {boolean}
+ */
+function isLedgerDirectory(dir) {
+  const normalized = path.posix.normalize(`${dir.replace(/\\/g, '/')}/.`);
+  return normalized === LEDGER_DIR || normalized.endsWith(`/${LEDGER_DIR}`);
+}
+
+/**
+ * The directory a `cp`/`mv` call names with `-t DIR` / `--target-directory`
+ * (separated, attached or bundled as in `-vt DIR`), or null. `S` ends a bundle:
+ * the rest of that word is the backup suffix, not more flags; with nothing after
+ * it, the next word is.
+ *
+ * @param {Array<{ text: string }>} args - tokens after the verb
+ * @returns {string|null}
+ */
+function targetDirectoryOperand(args) {
+  for (let i = 0; i < args.length && args[i].text !== '--'; i++) {
+    const m = /^(?:-(?:(?![St])[A-Za-z])*t|--target-directory(?:=|$))(.*)$/s.exec(args[i].text);
+    if (m) return m[1] || (args[i + 1]?.text ?? null);
+    if (/^(?:-(?:(?![St])[A-Za-z])*S|--suffix)$/.test(args[i].text)) i += 1;
+  }
+  return null;
 }
 
 /**
@@ -802,8 +837,7 @@ function refersToLedger(target) {
 function mayNameLedgerDynamically(target) {
   if (typeof target !== 'string' || !target.includes(SUBST_PLACEHOLDER)) return false;
   const normalized = target.replace(/\\/g, '/');
-  const dir = path.posix.normalize(path.posix.dirname(normalized));
-  if (dir !== LEDGER_DIR && !dir.endsWith(`/${LEDGER_DIR}`)) return false;
+  if (!isLedgerDirectory(path.posix.dirname(normalized))) return false;
   const skeleton = path.posix.basename(normalized)
     .split(SUBST_PLACEHOLDER)
     .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
@@ -1105,7 +1139,8 @@ function readWord(command, i, onSubstitution) {
     if (state === 'double' || state === 'ansi') {
       if (ch === (state === 'double' ? '"' : "'")) { state = 'normal'; i++; continue; }
       if (ch === '\\' && i + 1 < command.length) {
-        if (state === 'double' && !'$`"\\\n'.includes(command[i + 1])) native += ch;
+        if (state === 'double' && command[i + 1] === '\n') { i += 2; continue; }
+        if (state === 'double' && !'$`"\\'.includes(command[i + 1])) native += ch;
         add(command[i + 1]); i += 2; continue;
       }
       // Bash expands `$(…)` and backticks inside "…" (never inside '…' or $'…'),
@@ -1127,6 +1162,7 @@ function readWord(command, i, onSubstitution) {
       continue;
     }
     if (/\s/.test(ch) || WORD_END.has(ch)) break;
+    if (ch === '\\' && command[i + 1] === '\n') { i += 2; continue; } // line continuation
     if (ch === '\\' && i + 1 < command.length) { add(command[i + 1]); i += 2; continue; }
     if (ch === "'") { state = 'single'; i++; continue; }
     if (ch === '"') { state = 'double'; i++; continue; }
@@ -1164,8 +1200,9 @@ function skipHeredocBody(command, from, delim, stripTabs) {
  * One quote-aware pass over the command.
  *
  * Returns every RESOLVED redirect target, plus a sanitized command for the
- * write-verb matcher: comments and here-doc bodies removed, `$'…'` folded to a
- * plain single-quoted literal, redirect operators and their targets elided.
+ * write-verb matcher: comments and here-doc bodies removed, output redirect
+ * operators elided with their fd number and target. `$'…'` and `<` / `<<<`
+ * stay as written: the shared lexer decodes the one and reads the others.
  * `balanced` is false when the scan ended inside an unterminated quote or
  * substitution — a command bash would reject, and the fail-closed trigger
  * (see docblock).
@@ -1214,6 +1251,15 @@ function scanCommand(command) {
   // would otherwise downgrade the overflow to a mere `unparsed-substitution` mark.
   let nesting = 0;
   let tooDeep = false;
+
+  /** Skip blanks and line continuations between a redirect operator and its word. */
+  const skipBlanks = (j) => {
+    for (;;) {
+      if (command[j] === ' ' || command[j] === '\t') j++;
+      else if (command[j] === '\\' && command[j + 1] === '\n') j += 2;
+      else return j;
+    }
+  };
 
   const atWordStart = (idx) => idx === 0 || /[\s;|&()<>]/.test(command[idx - 1]);
 
@@ -1318,12 +1364,12 @@ function scanCommand(command) {
       if (ch === '\\' && i + 1 < command.length) { out += ch + command[i + 1]; i += 2; continue; }
 
       // ANSI-C `$'…'`: a backslash escapes the closing quote, which the old mask
-      // did not know (MED-1). Folded to a plain literal for the write-verb lexer.
+      // did not know (MED-1). Copied as written: the shared lexer decodes it, so
+      // `\n` and `\'` inside a payload keep their meaning.
       if (ch === '$' && command[i + 1] === "'") {
         const end = skipQuotedRun(command, i + 1, true);
         if (end === -1) return null;
-        const literal = command.slice(i + 2, end - 1).replace(/\\(.)/g, '$1').replace(/'/g, '');
-        out += `'${literal}'`;
+        out += command.slice(i, end);
         i = end;
         continue;
       }
@@ -1344,12 +1390,14 @@ function scanCommand(command) {
       }
 
       // Here-doc: remember the delimiter now, skip the body at the next newline.
-      // `<<<` is a here-STRING, not a here-doc, and needs no body skipping.
-      if (ch === '<' && command[i + 1] === '<' && command[i + 2] !== '<') {
+      // `<<<` is a here-STRING, not a here-doc: consumed whole, or its last two
+      // `<` would read as `<<` and the following lines as a body.
+      if (command.startsWith('<<<', i)) { out += '<<<'; i += 3; continue; }
+      if (ch === '<' && command[i + 1] === '<') {
         let j = i + 2;
         let stripTabs = false;
         if (command[j] === '-') { stripTabs = true; j++; }
-        while (command[j] === ' ' || command[j] === '\t') j++;
+        j = skipBlanks(j);
         const w = readWord(command, j);
         if (!w.balanced) return null;
         if (w.value) heredocs.push({ delim: w.value, stripTabs });
@@ -1361,8 +1409,13 @@ function scanCommand(command) {
       // Redirection: `>` `>>` `>|` `N>` `&>` `&>>`, plus zsh's noclobber
       // overrides (#1795) `>!` `>>|` `>>!` `&>|` `&>!` and `>&|` `>&!` `>>&|`
       // `>>&!` — the `|`/`!` suffix is syntax, the target is the NEXT word (it
-      // used to land on `!`, or on nothing). The optional leading fd digits
-      // are ordinary characters we already copied; only the operator matters.
+      // used to land on `!`, or on nothing). The leading fd digits belong to
+      // the operator: left behind, the `2` of `cp a <ledger> 2>/dev/null` read
+      // as cp's destination, and in front of a command as its verb.
+      if (ch >= '0' && ch <= '9' && atWordStart(i)) {
+        FD_PREFIX_RE.lastIndex = i;
+        if (FD_PREFIX_RE.test(command)) { i = FD_PREFIX_RE.lastIndex; continue; }
+      }
       if (ch === '>' || (ch === '&' && command[i + 1] === '>')) {
         let j = ch === '&' ? i + 2 : i + 1;
         if (command[j] === '>') j++;
@@ -1374,7 +1427,7 @@ function scanCommand(command) {
           if (FD_DUP_RE.test(dup.value)) { out += ' '; i = Math.max(dup.end, j + 1); continue; }
           j += 1;
         }
-        while (command[j] === ' ' || command[j] === '\t') j++;
+        j = skipBlanks(j);
         // #1670 — a substitution inside the target belongs to the word; its body
         // is still recorded and judged as its own command line.
         const w = readWord(command, j, (bodyStart, stop) => substitution(bodyStart, stop, subs));
@@ -1520,6 +1573,11 @@ function collectCodeOperands(verb, family, args) {
     if (flags.has(text)) {
       if (i + 1 < args.length) { operands.push(args[i + 1].text); i++; }
       continue;
+    }
+    // Bundled short flags (`node -pe`, `python3 -uc`, `perl -lane`): the last
+    // letter is the eval flag, its code the next word.
+    if (/^-[A-Za-z0-9]{2,}$/.test(text) && flags.has(`-${text.at(-1)}`) && i + 1 < args.length) {
+      operands.push(args[i + 1].text);
     }
     for (const flag of flags) {
       if (flag.length === 2 && !text.startsWith('--') && text.length > 2 && text.startsWith(flag)) {
@@ -1857,7 +1915,9 @@ function findWriteVerbTarget(command, depth = 0, marks = []) {
       if (!verb) continue;
       // `index` is the verb position OF THIS READING — never mix it with the
       // other's (the lib docblock's positional-walk caveat).
-      const args = segment.slice(index + 1);
+      // Input redirects (`< file`, `<<< word`) are still in the segment; their
+      // operand is no argument (`cp a <ledger> </dev/null` writes the ledger).
+      const args = blocker.argvWordsWithoutRedirects(segment, index + 1);
 
       // #1408 — the write happens INSIDE an interpreter payload (`node -e`,
       // `python3 -c`, …), where there is no shell write intent to resolve. One
@@ -1948,8 +2008,16 @@ function findWriteVerbTarget(command, depth = 0, marks = []) {
         const operands = args.filter((a) => a.quoted || !a.text.startsWith('-'));
         // `cp a b` writes b; `cp ledger backup` READS the ledger and must pass.
         const dest = operands.length >= 2 ? operands[operands.length - 1] : null;
-        const hit = dest ? ledgerWriteHit(dest.text) : null;
+        const targetDir = targetDirectoryOperand(args);
+        // `cp -t DIR ledger` only reads the ledger. `mv -t DIR ledger` takes it
+        // away from its writer and stays denied.
+        const hit = dest && !(verb === 'cp' && targetDir !== null) ? ledgerWriteHit(dest.text) : null;
         if (hit) return hit;
+        // A file named like the ledger, put INTO the ledger directory, replaces it.
+        const dir = targetDir ?? dest?.text;
+        if (dir && isLedgerDirectory(dir) && operands.some((o) => refersToLedger(o.text))) {
+          return path.posix.join(dir, LEDGER_BASENAME);
+        }
       }
     }
   }
@@ -2019,8 +2087,10 @@ function findLedgerWrite(command, depth = 0, marks = []) {
   // stripped (`"sessions".jsonl`, `sessions\.jsonl` name the ledger to bash),
   // and a substitution in the ledger directory passes too — it may spell the name.
   // `slashed` reads the backslashes as Windows separators for that directory.
-  const unquoted = command.replace(/["'\\]/g, '');
-  const slashed = command.replace(/["']/g, '').replace(/\\+/g, '/');
+  // Line continuations are dropped first: bash joins the two halves of a name.
+  const joined = command.replace(/\\\n/g, '');
+  const unquoted = joined.replace(/["'\\]/g, '');
+  const slashed = joined.replace(/["']/g, '').replace(/\\+/g, '/');
   if (
     !unquoted.includes(LEDGER_BASENAME) &&
     !unquoted.includes(REPAIR_SCRIPT_BASENAME) &&
@@ -2136,13 +2206,13 @@ async function main() {
   // plugin's own absolute copy). Judged on the RAW command: trailing
   // newlines/CR and every other addition fall outside it.
   if (await allowsRepairApply(command)) return flushNotices(notices);
-  // Absolute repair candidates get an explicit DENY even when shell wrapping
-  // would hide `node` from the general matcher. Never trim the candidate here:
-  // newlines/CR and all trailing syntax are outside this closed exception.
+  // Absolute repair candidates get their own DENY text. Whether the command
+  // applies at all is the matcher's answer, as for the relative path: a raw
+  // `--apply` search also hit comments, paths and `--apply --dry-run`.
   const unwrapped = unwrapSubshellLayers(trimmedCommand);
   const absoluteOperand = /^(?:node|nodejs)\s+("\/[^"]+"|'\/[^']+'|\/[^\s]+)/.exec(unwrapped)?.[1];
   const absoluteScript = absoluteOperand?.replace(/^["']|["']$/g, '');
-  if (refersToRepairScript(absoluteScript) && /--apply(?:[\s;|&<>)]|$)/.test(unwrapped)) {
+  if (refersToRepairScript(absoluteScript) && findLedgerWrite(unwrapped)?.startsWith(REPAIR_APPLY_MARKER)) {
     emitDeny(
       `Direct write to the sessions ledger blocked: '${REPAIR_APPLY_MARKER}'\n` +
       `Absolute repair requires this plugin's own script (${REPAIR_ABSOLUTE_SCRIPT}), --apply and ` +

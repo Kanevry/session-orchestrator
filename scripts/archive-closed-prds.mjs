@@ -45,6 +45,7 @@ import { join } from 'node:path';
 
 import { findProjectRoot, redactHomeDir, resolveInstructionFile, warn } from './lib/common.mjs';
 import { parseSessionConfig } from './lib/config.mjs';
+import { instructionPreference } from './lib/platform.mjs';
 import { glabRun as defaultGlabRun } from './lib/vault-backfill/glab.mjs';
 import { archiveFileToVault, titleFromMarkdown } from './lib/vault-archive.mjs';
 import { defaultGlabRepo } from './lib/vcs-repo-spec.mjs';
@@ -507,7 +508,7 @@ export function main({
 
   // ── Resolve repo root + vault dir ────────────────────────────────────────
   const root = repoRoot ?? findProjectRoot();
-  const instr = resolveInstructionFile(root);
+  const instr = resolveInstructionFile(root, { prefer: instructionPreference(root) });
   if (!instr) {
     process.stderr.write(`archive-closed-prds: no CLAUDE.md/AGENTS.md at ${redactHomeDir(root)}.\n`);
     return { code: 1, archived: [], skipped: [] };

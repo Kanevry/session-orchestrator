@@ -158,6 +158,8 @@ function deriveHints(toolName, errorSummary) {
 
 async function main() {
   const input = await readStdinJson();
+  // Unreadable input names no failed tool: no note, no advice.
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) return;
 
   // Extract fields from the hook payload. All optional — missing fields are
   // represented as null in the stored note.

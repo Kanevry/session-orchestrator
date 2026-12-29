@@ -65,6 +65,7 @@ import { hasSufficientSessionEvidence, sessionMask } from './lib/learnings/schem
 import { assertStoreRoleUsable, isCanonicalStore, resolveStoreRole } from './lib/learnings/store-role.mjs';
 import { findProjectRoot, resolveInstructionFile, expandTilde, redactHomeDir } from './lib/common.mjs';
 import { parseSessionConfig } from './lib/config.mjs';
+import { instructionPreference } from './lib/platform.mjs';
 import { createSecretValueMasker } from './lib/secret-masker.mjs';
 import { stableHostname, readHostAliases } from './lib/host-identity.mjs';
 import { emitEvent, sessionAttribution } from './lib/events.mjs';
@@ -95,7 +96,7 @@ const DEFAULT_VAULT_SUBPATH = path.join('01-projects', 'session-orchestrator', '
  */
 export function resolveDefaultOutput({ repoRoot, hostPaths } = {}) {
   const root = repoRoot ?? findProjectRoot();
-  const instr = resolveInstructionFile(root);
+  const instr = resolveInstructionFile(root, { prefer: instructionPreference(root) });
   if (!instr) return null;
 
   let vi;

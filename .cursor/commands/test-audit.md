@@ -1,6 +1,7 @@
 ---
-description: "Use when writing, reviewing, or pruning tests. Three modes, one value bar: a four-question gate before any new test is written, a focused audit of one scope, and a campaign over a whole repo or subsystem that removes the least useful tests under a coverage guard. Every delete, merge, or repair carries written evidence and a caught mutation. Triggered by \"audit the tests\", \"prune the test suite\", \"remove low-value tests\", \"test diet\", \"is this test worth adding\", /test-audit."
+description: "Gate, audit, or prune tests under a coverage guard with written evidence and caught mutations. Triggers: /test-audit, \"audit the tests\", \"prune the test suite\", \"remove low-value tests\", \"test diet\", \"is this test worth adding\"."
 argument-hint: "[gate|audit|campaign] [scope] [--goal \\\"<goal>\\\"]"
+disable-model-invocation: true
 ---
 
 # /test-audit

@@ -24,23 +24,22 @@ Entered when `$ARGUMENTS` contains `--ecosystem-health`. This is a **standalone 
    - Prompt for CI pipeline identifiers (format: `id` or `id:label`, comma-separated)
    - Prompt for critical issue labels (comma-separated strings)
 
-2. **Wizard writes two files** (or skips each if already present):
-   - `AGENTS.md` (legacy: `CLAUDE.md`) — appends `ecosystem-health:` block inside `## Session Config`
+2. **The wizard checks each output separately.**
+   - `AGENTS.md` (legacy: `CLAUDE.md`) — adds a missing `ecosystem-health:` block inside `## Session Config`. It can replace an existing block only if the answers change values from a valid `ecosystem.json`.
    - `.orchestrator/policy/ecosystem.json` — full policy file (schema: `.orchestrator/policy/ecosystem.schema.json`)
 
 3. **No auto-commit.** The wizard prints what it wrote. The user reviews with `git status && git diff` and commits manually.
 
-**Report:** The wizard prints a one-line summary per file:
+**Report:** The wizard groups files by outcome.
 
 ```
 Ecosystem-Health Wizard complete.
 Written: .orchestrator/policy/ecosystem.json, AGENTS.md
-Skipped (already present): (none)
 
 Review changes with: git status && git diff
 ```
 
-**Idempotency:** Safe to re-run. If both output files are already present with matching content, the wizard exits 0 with "Nothing to do." To update, remove the existing `ecosystem-health:` key from Session Config and delete `.orchestrator/policy/ecosystem.json`, then re-run.
+**Idempotency:** If both outputs match, the wizard lists both as skipped and exits 0. Re-run to change values. Press Enter to keep a current policy value.
 
 See `skills/ecosystem-health/wizard.md` for the full prompt spec and schema details.
 

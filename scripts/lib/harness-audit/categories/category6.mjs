@@ -12,6 +12,7 @@ import { join } from 'node:path';
 
 import { safeRead, lineCount, pass, fail } from './helpers.mjs';
 import { resolveInstructionFile } from '../../common.mjs';
+import { instructionPreference } from '../../platform.mjs';
 import { listRemotes } from '../../vcs-repo-spec.mjs';
 import { _extractConfigSection, _parseKV } from '../../config/section-extractor.mjs';
 import { parseSourceCommitTrailer } from '../../github-export.mjs';
@@ -23,7 +24,7 @@ export function runCategory6(root) {
   // CLAUDE.md (Claude Code / Cursor) and AGENTS.md (Codex CLI) are transparent
   // aliases — see skills/_shared/instruction-file-resolution.md. Resolve once
   // and reuse. relPath stays repo-relative for scorecard output.
-  const instr = resolveInstructionFile(root);
+  const instr = resolveInstructionFile(root, { prefer: instructionPreference(root) });
   const instrPath = instr?.path ?? join(root, 'CLAUDE.md');
   const instrRel = instr ? (instr.kind === 'agents' ? 'AGENTS.md' : 'CLAUDE.md') : 'CLAUDE.md';
 

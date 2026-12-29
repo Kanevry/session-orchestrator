@@ -13,6 +13,7 @@ This product includes material derived from `mattpocock/skills`
 Upstream: https://github.com/mattpocock/skills
 Commit:   90ea8eec03d4ae8f43427aaf6fe4722653561a42  (pinned, 2026-04-26)
 License:  MIT — Copyright (c) 2026 Matt Pocock
+compared: 2026-12-29 with 558baad362af1352fb24c7998d758ba15ed8d581
 
 The following files in this repository are vendored from `mattpocock/skills`
 at the commit above:
@@ -21,15 +22,15 @@ at the commit above:
     skills/architecture/LANGUAGE.md
     skills/architecture/DEEPENING.md
     skills/architecture/INTERFACE-DESIGN.md
-    skills/architecture/references/CONTEXT-FORMAT.md
-    skills/architecture/references/ADR-FORMAT.md
 
   Adapted SKILL.md files (description and frontmatter re-tuned for our
   trigger conventions; process body and structural content preserved):
     skills/architecture/SKILL.md
       (from improve-codebase-architecture/SKILL.md)
     skills/architecture/references/domain-model.md
-      (from domain-model/SKILL.md; merged into skills/architecture/ as a
+      (from domain-model/SKILL.md; updated from
+      skills/engineering/domain-modeling at commit
+      558baad362af1352fb24c7998d758ba15ed8d581; merged into skills/architecture/ as a
       reference doc in 4.0.0 — the former skills/domain-model/ directory
       is gone)
     skills/ubiquitous-language/SKILL.md
@@ -44,6 +45,23 @@ at the commit above:
       skills/engineering/grill-with-docs/SKILL.md at commit
       e3d8b735ef92ec9554b07f11f408089d81289eed; adopted 2026-06-09, named in
       the file itself)
+    skills/architecture/references/CONTEXT-FORMAT.md
+    skills/architecture/references/ADR-FORMAT.md
+      (vendored at the commit above until 2026-12-29, since then rewritten
+      after skills/engineering/domain-modeling at commit
+      558baad362af1352fb24c7998d758ba15ed8d581)
+    skills/session-plan/SKILL.md
+      (the three steps for wide refactors, from
+      skills/engineering/to-tickets/SKILL.md at commit
+      558baad362af1352fb24c7998d758ba15ed8d581; adopted 2026-12-29)
+    skills/writing-for-agents/SKILL.md, skills/prototype/SKILL.md,
+    skills/wizard/SKILL.md and skills/wizard/template.sh
+      (after the skills of the same names), skills/debug/SKILL.md (after
+      diagnosing-bugs), skills/backlog/SKILL.md (after triage/OUT-OF-SCOPE.md),
+      skills/reconcile/SKILL.md (after retro), skills/gitlab-ops/SKILL.md
+      (after pr), agents/session-reviewer.md (after code-review) and
+      skills/using-orchestrator/SKILL.md (after ask-matt), all at commit
+      558baad362af1352fb24c7998d758ba15ed8d581; adopted 2026-12-29
 
 Each adapted SKILL.md still present in this repository carries
 `derived-from: mattpocock/skills@90ea8ee` and `license: MIT` in its YAML

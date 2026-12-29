@@ -139,7 +139,7 @@
 <a class="skip" href="#main">Zum Inhalt</a>
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/de"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.33.0</span></span></a>
+    <a class="brand" href="/de"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.34.1</span></span></a>
     <nav class="nav" aria-label="Hauptnavigation"><a href="/guide#how-it-works" hreflang="en">Ablauf</a><a href="/de/commands">Befehle</a><a href="/guide" hreflang="en">Anleitung (Englisch)</a><a href="/lead" hreflang="en">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a></nav>
     <p class="lang"><a href="/" lang="en">EN</a><a href="/de" aria-current="page" lang="de">DE</a></p>
     <details class="nav-menu"><summary>Menü</summary><nav class="nav" aria-label="Mobile Navigation"><a href="/guide#how-it-works" hreflang="en">Ablauf</a><a href="/de/commands">Befehle</a><a href="/guide" hreflang="en">Anleitung (Englisch)</a><a href="/lead" hreflang="en">Lead</a><a href="https://github.com/Kanevry/session-orchestrator">GitHub</a><a class="menu-de" href="/" lang="en" hreflang="en">English</a></nav></details>
@@ -161,11 +161,11 @@
       </div>
     </div>
 
-    <p class="sr">Du tippst drei Befehle entlang einer Linie. /session: Du sagst, was du willst, und der Plan ist erst eine gestrichelte Linie. /go: Es setzt erst nach deinem Ja um; ab dann ist die Linie durchgezogen. Es arbeitet in Runden, drei für ein Feature, geprüft mit deinen Tests. /close: Es hält fest, was für das nächste Mal erledigt ist.</p>
+    <p class="sr">Du tippst drei Befehle entlang einer Linie. /session-orchestrator:session: Du sagst, was du willst, und der Plan ist erst eine gestrichelte Linie. /go: Es setzt erst nach deinem Ja um; ab dann ist die Linie durchgezogen. Es arbeitet in Runden, drei für ein Feature, geprüft mit deinen Tests. /close: Es hält fest, was für das nächste Mal erledigt ist.</p>
     <div class="zone" id="zone">
-      <div class="st st-ask"><span class="dot run" data-t="0.08"></span><p class="lab lab-ask run" data-t="0.1"><code class="h-cmd">/session</code>Sag, was<br> du willst.</p></div>
+      <div class="st st-ask"><span class="dot run" data-t="0.08"></span><p class="lab lab-ask run" data-t="0.1"><code class="h-cmd">/session-<wbr>orchestrator:<wbr>session</code>Sag, was<br> du willst.</p></div>
       <div class="st st-yes" id="st-yes">
-        <button class="dot dot-yes run" id="yes" type="button" data-t="0.7" aria-expanded="true" aria-controls="yes-card" aria-label="Echte Zeile aus einem Lauf: das Ende von /session"></button>
+        <button class="dot dot-yes run" id="yes" type="button" data-t="0.7" aria-expanded="true" aria-controls="yes-card" aria-label="Echte Zeile aus einem Lauf: das Ende von /session-orchestrator:session"></button>
         <p class="lab lab-yes run" data-t="0.74"><code class="h-cmd">/go</code>Es setzt erst nach<br> deinem Ja um.</p>
         <span class="yes-card" id="yes-card" role="note"><span class="ck">Echter Lauf, gekürzt</span><code>Ready to execute? Use /go to begin&nbsp;…</code></span>
       </div>
@@ -183,11 +183,11 @@
     </div>
     <div class="jobs">
       <div class="job">
-        <div><p class="job-k">Aufräumen<code>/session housekeeping</code></p><p class="job-n">Eine Runde, direkt erledigt.</p></div>
+        <div><p class="job-k">Aufräumen<code>/session-orchestrator:<wbr>session housekeeping</code></p><p class="job-n">Eine Runde, direkt erledigt.</p></div>
         <div class="job-line" data-n="1"></div>
       </div>
       <div class="job">
-        <div><span class="tag">Hier anfangen</span><p class="job-k">Etwas bauen<code>/session feature</code></p><p class="job-n">Drei Runden.</p></div>
+        <div><span class="tag">Hier anfangen</span><p class="job-k">Etwas bauen<code>/session-orchestrator:<wbr>session feature</code></p><p class="job-n">Drei Runden.</p></div>
         <div class="job-line" data-n="3" data-real="1" data-fix="1">
           <div class="callout" id="callout">
             <span class="ck">Zweite Runde des echten Laufs und der Rückweg</span>
@@ -198,7 +198,7 @@
         </div>
       </div>
       <div class="job">
-        <div><p class="job-k">Etwas Großes<code>/session deep</code></p><p class="job-n">Vier Runden, oder fünf, wenn es sich erst umsieht, ohne etwas zu ändern.</p></div>
+        <div><p class="job-k">Etwas Großes<code>/session-orchestrator:<wbr>session deep</code></p><p class="job-n">Vier Runden, oder fünf, wenn es sich erst umsieht, ohne etwas zu ändern.</p></div>
         <div class="job-line" data-n="5" data-ghost="1"></div>
       </div>
     </div>
@@ -208,7 +208,7 @@
   <section class="h-sec wrap" id="next" aria-labelledby="next-h" data-group="s2">
     <div class="sec-head">
       <h2 class="h2" id="next-h">Beim nächsten Mal geht es weiter.</h2>
-      <p class="h-lede">Sein Gedächtnis sind Notizen in deinem Repo, als reiner Text: was erledigt ist, was als Nächstes ansteht und die Regeln, denen du zugestimmt hast. <code>/close</code> schreibt sie, deine nächste <code>/session</code> liest sie.</p>
+      <p class="h-lede">Sein Gedächtnis sind Notizen in deinem Repo, als reiner Text: was erledigt ist, was als Nächstes ansteht und die Regeln, denen du zugestimmt hast. <code>/close</code> schreibt sie, deine nächste <code>/session-orchestrator:<wbr>session</code> liest sie.</p>
     </div>
     <div class="h-proof" id="proof">
       <div class="said">

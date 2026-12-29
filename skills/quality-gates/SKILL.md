@@ -6,11 +6,8 @@ model: haiku
 model-preference: sonnet
 model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-sonnet-4-6
-description: >
-  Use this skill when referencing canonical quality check commands for typecheck, test, and lint.
-  Defines 4 variants (Baseline, Incremental, Full Gate, Per-File) used by
-  session-start, wave-executor, session-end, and session-reviewer.
-  Reference skill — not invoked directly.
+description: >-
+  Reference for the typecheck, test and lint commands of a repo and when each runs: Baseline, Incremental, Full Gate, Per-File. Read by session-start, wave-executor, session-end and session-reviewer; not started directly.
 ---
 
 # Quality Gates — Reference Skill
@@ -76,7 +73,7 @@ as the session baseline for later comparison.
 {"variant": "baseline", "typecheck": {"status": "pass|fail|skip"}, "test": {"status": "pass|fail|skip"}, "typecheck_output": "string", "test_output": "string"}
 ```
 
-In every variant, each command object that was actually spawned also carries its per-command kill ladder: `timed_out` (boolean), `kill_signals` (string[]) and `survivors` (pid[]). A skipped or stubbed command has none of the three keys (absent, never `false`/`[]`). `scripts/run-quality-gate.mjs` joins them into `orchestrator.quality_gate.{passed,failed}` (#1457). A run whose joined `timed_out` is `true` is recorded as `.failed` in every variant, although Baseline, Incremental and Per-File still exit 0 (#1459, decided 2026-10-01).
+In every variant, each command object that was actually spawned also carries its per-command kill ladder: `timed_out` (boolean), `kill_signals` (string[]) and `survivors` (pid[]). A skipped or stubbed command has none of the three keys (absent, never `false`/`[]`). `scripts/run-quality-gate.mjs` joins them into `orchestrator.quality_gate.{passed,failed}` (#1457). A run whose joined `timed_out` is `true` is recorded as `.failed` in every variant, but Baseline, Incremental and Per-File still exit 0 if only an individual check times out (#1459, decided 2026-10-01).
 
 ## Variant 2: Incremental
 
@@ -84,7 +81,7 @@ In every variant, each command object that was actually spawned also carries its
 **Purpose:** Verify implementation waves did not break anything.
 
 Commands:
-1. Run `{test-command}` on changed files only (e.g., `pnpm test -- <changed-test-files>`).
+1. Run `{test-command}` on changed test files only (e.g., `pnpm test -- auth.test.ts`).
 2. Run `{typecheck-command}`.
 
 Behavior: The Incremental runner reports check failures in its JSON and exits 0 (`scripts/run-quality-gate.mjs`, reporting variants). The wave-executor turns failures into fix tasks for the next wave and does not block wave progression (`skills/wave-executor/references/wave-loop-review.md` § 3 Adapt Plan). A wave that touched shared code is auto-promoted to the Full Gate (exit 2 when red; its failures follow the same Adapt Plan step), and the Full Gate after the Quality wave must pass (Variant 3). With `verification-auto-fix.enabled: true`, a failed inter-wave gate dispatches a fixer and reruns within `max-retries` (default 2), and the wave aborts if it is still red (#2189).
@@ -177,8 +174,8 @@ Prefer `scripts/run-quality-gate.mjs` for deterministic execution with structure
 # Baseline (session-start)
 node "${CLAUDE_PLUGIN_ROOT}/scripts/run-quality-gate.mjs" --variant baseline --config "$CONFIG"
 
-# Incremental (wave-executor)
-node "${CLAUDE_PLUGIN_ROOT}/scripts/run-quality-gate.mjs" --variant incremental --config "$CONFIG" --files changed-file1.ts,changed-file2.ts
+# Incremental (wave-executor) filters --files to test paths and skips tests if none match.
+node "${CLAUDE_PLUGIN_ROOT}/scripts/run-quality-gate.mjs" --variant incremental --config "$CONFIG" --files changed-file1.test.ts,changed-file2.test.ts
 
 # Full Gate (Quality wave, session-end) — --receipt reuses a green run on the same content tree (#1897)
 node "${CLAUDE_PLUGIN_ROOT}/scripts/run-quality-gate.mjs" --variant full-gate --config "$CONFIG" --session-start-ref "$SESSION_START_REF" --receipt
@@ -187,7 +184,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/run-quality-gate.mjs" --variant full-gate --
 node "${CLAUDE_PLUGIN_ROOT}/scripts/run-quality-gate.mjs" --variant per-file --config "$CONFIG" --files specific-file.ts
 ```
 
-The script handles graceful degradation (missing tools → skip), structured JSON output matching the schemas above, and proper exit codes (0=pass, 1=error, 2=gate-failed). Only Full Gate exits 2: the three reporting variants exit 0 after a failing or killed check, so their verdict is in the JSON envelope (a kill also turns the event into `.failed`; a plain failing check does not). stdout stays one JSON document; Full Gate's stderr carries the failure disclosure, the re-run summary and, when the test command exited 0 while its output counts failures, the one `failed_despite_pass` line (see What decides the verdict).
+A missing configured tool fails its check. Empty commands and `skip` are skipped. Exit 1 means a script error. Full Gate exits 0 on success and 2 on failure. The three reporting variants exit 0 even if a check fails or times out. Read the verdict in the JSON output. A check timeout also marks the event `.failed`. A plain check failure in a reporting variant does not. **If the whole gate times out, every variant exits 124.** stdout stays one JSON document matching the schemas above. Full Gate's stderr carries the failure disclosure, the re-run summary and, when the test command exited 0 while its output counts failures, the one `failed_despite_pass` line (see What decides the verdict).
 
 ## Baseline Cache (#258)
 
@@ -214,7 +211,7 @@ Invalid reason codes: `no-record` | `session-ref-mismatch` | `dependency-changed
 
 **Receipt, not a skip (#1897):** both consumers call the Full Gate with `--receipt`. When a green Full Gate already ran on the identical content tree (tracked plus untracked, non-ignored files, keyed by git tree hash) with the identical gate definition (the three commands, Node and plugin version) within 12 hours, its receipt stands in for the run: the envelope and the `orchestrator.quality_gate.passed` event carry `reused_from: {tree, at}`, so the reuse is visible, never silent. The cache above can never cause this; only a receipt for the same content can. A receipt is written only after a green run during which the content tree did not change. On a clean tree (content tree = `HEAD^{tree}`) the Full Gate also reads and writes the navigator gate-run ledger as gate `so:full-gate`: a navigator receipt is read only when the SO-local store has none, and its reuse carries `reused_from.source: 'navigator'` plus `entry_sha256` (no counts). Without navigator nothing changes. A later red run does not cancel a green receipt within its 12 hours (measured 0 of 20 re-runs, ceiling C13 in `scripts/lib/gate-receipt.mjs`, #1909). Store and ceilings: `scripts/lib/gate-receipt.mjs`. A receipt is a measurement, not an approval, and never replaces a CI pipeline.
 
-**The pre-push hook reads only receipts of the pushed tree (#1897).** Before every route, `.husky/pre-push` runs `run-quality-gate.mjs --receipt-check --pushed-sha <sha>` in its temp clone: a read-only probe that passes the push on a receipt for exactly this clean commit tree and otherwise exits 10 without running, emitting or writing anything, so the remote, partial and full routes run as before. It accepts only records with `context: 'pushed-tree'` — minted by the hook's local fallback (`--receipt-record`: write-only, always runs the suite, never reads the store or navigator) or by the remote router after a verified green run — and compares the gate definition with Node neutralised, because the gate hosts run different Node versions. A receipt from the Quality wave or session-end does NOT answer pre-push: those run in the working copy, whose gitignored files and environment the hook exists to exclude. A hit carries `reused_from: {tree, at, host, key: 'any-node'}` and `pushed_sha`.
+**The pre-push hook reads only receipts of the pushed tree (#1897).** Before every route, `.husky/pre-push` runs `run-quality-gate.mjs --variant full-gate --receipt-check --pushed-sha <sha>` in its temp clone: a read-only probe that passes the push on a receipt for exactly this clean commit tree and otherwise exits 10 without running, emitting or writing anything, so the remote, partial and full routes run as before. It accepts only records with `context: 'pushed-tree'` — minted by the hook's local fallback (`--receipt-record`: write-only, always runs the suite, never reads the store or navigator) or by the remote router after a verified green run — and compares the gate definition with Node neutralised, because the gate hosts run different Node versions. A receipt from the Quality wave or session-end does NOT answer pre-push: those run in the working copy, whose gitignored files and environment the hook exists to exclude. A hit carries `reused_from: {tree, at, host, key: 'any-node'}` and `pushed_sha`.
 
 **Implementation:** `scripts/lib/quality-gates-cache.mjs` exports `computeDependencyHash`, `saveBaselineResult`, `loadLatestBaselineResult`, `isCacheValid`, `shouldSkipIncremental`. Stdlib-only (`node:fs`, `node:path`, `node:crypto`, `node:child_process`).
 

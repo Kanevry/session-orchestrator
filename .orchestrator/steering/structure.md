@@ -10,10 +10,10 @@
 
 | Path | Purpose |
 |------|---------|
-| `skills/` | 57 skills (+ `_shared/` internal); measured 2026-12-17 in the working tree on HEAD `811c0464` (census below) |
-| `commands/` | Two command files (`/session`, `/templates-ack`). The other 34 slash commands are skills with explicit `user-invocable: true` — one definition per name (a command + same-named skill lists twice in the `/` picker); measured 2026-12-17 in the working tree on HEAD `811c0464` (census below) |
+| `skills/` | 60 skills (+ `_shared/` internal); measured 2026-12-29 (census below) |
+| `commands/` | Two command files (`/session`, `/templates-ack`). The other 38 slash commands are skills with explicit `user-invocable: true` — one definition per name (a command + same-named skill lists twice in the `/` picker); measured 2026-12-29 (census below) |
 | `agents/` | 14 sub-agent definitions (YAML frontmatter + Markdown body, + `schemas/` subdirectory). The authoring spec is NOT here — it lives in `docs/agent-authoring.md`, because Claude Code registers every `agents/*.md` as a dispatchable agent by directory convention |
-| `hooks/` | The Claude manifest has 20 matcher entries across 10 distinct events and uses 32 of the 34 handler files on disk; measured 2026-12-24 on top of `96d248ab`. See Inventory below. |
+| `hooks/` | The Claude manifest has 17 entries across 11 events and names 15 script files, among them `dispatch.mjs`, which starts further handlers; 35 `.mjs` files are in the folder; measured 2026-12-29. See Inventory below. |
 | `.orchestrator/policy/` | Runtime policy: `blocked-commands.json` (21 rules — 16 `severity: block`, 5 `severity: warn`); measured 2026-12-22, #2414 (census below) |
 | `.orchestrator/steering/` | This directory — persistent stable context docs |
 | `.orchestrator/metrics/` | Runtime JSONL telemetry: sessions, learnings, autopilot, events, subagents |
@@ -30,17 +30,17 @@
 | `.codex-plugin/` | Codex CLI plugin manifest |
 | `.cursor-plugin/plugin.json` | Portable plugin manifest; kept outside root so Codex resolves its native manifest |
 | `AGENTS.md` (root) | Byte-identical GENERATED copy of `CLAUDE.md` for the 7 of 8 harnesses that read `AGENTS.md` |
-| `.agents/skills/` | Portable GENERATED mirror of all 57 skills and both command files (59 entries after generation, `ls .agents/skills | wc -l`, measured 2026-12-17 in the working tree on HEAD `811c0464`) — spec-legal frontmatter + pointer body, never duplicated instructions |
+| `.agents/skills/` | Portable GENERATED mirror of all 60 skills and both command files (62 entries after generation, `ls .agents/skills | wc -l`, measured 2026-12-29) — spec-legal frontmatter + pointer body, never duplicated instructions |
 | `skills/*/references/` | Progressive-disclosure detail split out of oversized SKILL.md bodies: `skills/session-start/references`, `skills/wave-executor/references`, `skills/session-end/references`, `skills/architecture/references` |
 | `site/` | The public website (`index.html`, `llms.txt`, `llms-full.txt`, `_census.json`) |
 | `assets/` | Repo assets (`icon.svg`, the Codex composer icon). Logo files live in `site/brand/a3-terminalmodule/`, the social image is `site/og.png` |
 
 ## Inventory (canonical)
 
-- **Skills:** 57 total — measured 2026-12-17 in the working tree on HEAD `811c0464` (`ls -d skills/*/ | grep -v _shared | wc -l`). `_shared/` is internal docs, not a skill.
-- **Slash commands:** 36 — measured 2026-12-17 in the working tree on HEAD `811c0464` (`{ ls commands/*.md | sed 's|commands/||; s|\.md$||'; grep -l '^user-invocable: true' skills/*/SKILL.md | sed 's|skills/||; s|/SKILL.md$||'; } | sort -u | wc -l`): two command files (`/session`, `/templates-ack`) + 34 user-invocable skills (`/architecture`, `/audit`, `/autopilot`, `/backlog`, `/bootstrap`, `/brainstorm`, `/close`, `/debug`, `/deepen`, `/discovery`, `/dispatcher`, `/eli5`, `/eval`, `/evolve`, `/go`, `/grill`, `/harness-audit`, `/learn`, `/memory-cleanup`, `/persona-panel`, `/plan`, `/portfolio`, `/public-audit`, `/reconcile`, `/release`, `/repo-audit`, `/security`, `/spinout`, `/sunset-review`, `/test`, `/test-audit`, `/tmux-layout`, `/ux-grill`, `/write-executable-plan`). Claude Code lists a skill with NO `user-invocable` key as well, so every skill states it (`grep -L '^user-invocable:' skills/*/SKILL.md` → none; 23 say `false`, #1515)
+- **Skills:** 60 total — measured 2026-12-29 (`ls -d skills/*/ | grep -v _shared | wc -l`). `_shared/` is internal docs, not a skill.
+- **Slash commands:** 40 — measured 2026-12-29 (`{ ls commands/*.md | sed 's|commands/||; s|\.md$||'; grep -l '^user-invocable: true' skills/*/SKILL.md | sed 's|skills/||; s|/SKILL.md$||'; } | sort -u | wc -l`): two command files (`/session`, `/templates-ack`) + 38 user-invocable skills (`/architecture`, `/audit`, `/autopilot`, `/backlog`, `/bootstrap`, `/brainstorm`, `/close`, `/debug`, `/deepen`, `/discovery`, `/dispatcher`, `/eli5`, `/eval`, `/evolve`, `/go`, `/grill`, `/harness-audit`, `/learn`, `/memory-cleanup`, `/persona-panel`, `/plan`, `/portfolio`, `/prototype`, `/public-audit`, `/reconcile`, `/release`, `/repo-audit`, `/security`, `/spinout`, `/sunset-review`, `/test`, `/test-audit`, `/tmux-layout`, `/using-orchestrator`, `/ux-grill`, `/wizard`, `/write-executable-plan`, `/writing-for-agents`). Claude Code lists a skill with NO `user-invocable` key as well, so every skill states it (`grep -L '^user-invocable:' skills/*/SKILL.md` → none; 22 say `false`, #1515)
 - **Agents:** 14 — measured 2026-11-20 @ f8a432df (`ls agents/*.md | wc -l`): `analyst`, `architect-reviewer`, `code-implementer`, `db-specialist`, `dialectic-deriver`, `docs-writer`, `eval-judge`, `qa-strategist`, `security-reviewer`, `session-reviewer`, `skill-applied-judge`, `test-writer`, `ui-developer`, `ux-evaluator`
-- **Hook event matchers and handlers.** The 20 matcher entries in `hooks/hooks.json` reference 32 distinct `.mjs` files. Of the 34 on-disk files in `hooks/*.mjs`, Codex uses `codex-apply-patch-guard.mjs` separately and Husky runs `wave-scope-commit-guard.mjs` before a commit. Count with `grep -c '"matcher"' hooks/hooks.json`, `grep -o '[a-z0-9-]*\.mjs' hooks/hooks.json | sort -u | wc -l` and `ls hooks/*.mjs | wc -l`.
+- **Hook event matchers and handlers.** The 17 entries in `hooks/hooks.json` name 15 distinct `.mjs` files; `dispatch.mjs` starts further handlers. Of the 35 on-disk files in `hooks/*.mjs`, Codex uses `codex-apply-patch-guard.mjs` separately and Husky runs `wave-scope-commit-guard.mjs` before a commit. Count with `jq '[.hooks[][]] | length' hooks/hooks.json`, `grep -o '[a-z0-9-]*\.mjs' hooks/hooks.json | sort -u | wc -l` and `ls hooks/*.mjs | wc -l`.
 - **Rules:** 32 files, 15 always-on (66,029 bytes) and 17 path-scoped (a `paths:` key in the frontmatter) — measured 2026-12-17 @ de68e761 (`ls .claude/rules/*.md | wc -l`; always-on = no `paths:` in the frontmatter). This number moves whenever the reconcile engine materialises or consolidates generated rules — re-measure, never quote from memory.
 - **Validators:** 48 `scripts/lib/validate/check-*.mjs` modules — measured 2026-11-20 @ f8a432df (`ls scripts/lib/validate/check-*.mjs | wc -l`); 45 are referenced by `scripts/validate-plugin.mjs`, the other three (`check-test-cousins`, `check-test-fixture-shapes`, `check-test-value-bans`) by `.gitlab-ci.yml` / `.husky/pre-commit`.
 - **ADRs:** 22 — measured 2026-11-20 @ f8a432df (`ls docs/adr/*.md | wc -l`): 18 numbered `00NN-*.md` plus 4 dated `2026-05-10-*.md` records.
@@ -74,6 +74,7 @@
 | SessionStart | `startup\|resume` | `echo` (startup banner) |
 | SessionStart | `startup\|resume\|clear\|compact` | `hooks/on-session-start.mjs` |
 | SessionEnd | `""` | `hooks/on-session-end.mjs` |
+| UserPromptExpansion | (none) | `hooks/skill-invocation-telemetry.mjs` |
 | PreToolUse | `Skill` | `hooks/skill-invocation-telemetry.mjs` |
 | PreToolUse | `Edit\|Write\|MultiEdit` | `hooks/enforce-scope.mjs` + `hooks/config-protection.mjs` + `hooks/pre-edit-sessions-ledger-guard.mjs` + `hooks/pre-tool-state-md-path-guard.mjs` |
 | PreToolUse | `Bash\|Monitor` | `hooks/pre-bash-destructive-guard.mjs` + `hooks/pre-bash-staging-fence.mjs` + `hooks/pre-bash-memory-propose-audit.mjs` + `hooks/pre-bash-sessions-ledger-guard.mjs` + `hooks/pre-tool-state-md-path-guard.mjs` + `hooks/pre-bash-templates-first.mjs` + `hooks/pre-bash-issue-budget.mjs` + `hooks/enforce-commands.mjs` |
@@ -92,4 +93,4 @@
 | SubagentStart | `""` | `hooks/subagent-telemetry.mjs` |
 | CwdChanged | `""` | `hooks/cwd-change-restore.mjs` |
 
-> Each row represents one matcher in `hooks/hooks.json`. The 20 matcher entries cover 10 distinct events and 32 plugin-wired handler files. The banner runs as an inline command.
+> Each row names an event, a matcher and the handlers that run for it. Several rows share one entry in `hooks/hooks.json`, because `hooks/dispatch.mjs` starts their handlers. The banner runs as an inline command.

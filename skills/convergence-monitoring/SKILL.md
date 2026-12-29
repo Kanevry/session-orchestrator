@@ -1,296 +1,111 @@
 ---
 name: convergence-monitoring
 user-invocable: false
-tags: [autoresearch, convergence, loop-control, wave-executor]
+tags: [convergence, loop-control, wave-executor]
 model: haiku
 model-preference: sonnet
 model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-sonnet-4-6
 description: >
-  Monitor iterative improvement loops for convergence. Three signals — shrinking diff,
-  pass-rate plateau, velocity — drive a Stop/Continue/Investigate decision at each
-  inter-wave checkpoint. Distinct from /evolve (retrospective) and session-reviewer
-  (wave output review): convergence-monitoring answers "are we making progress?" not
-  "was the last wave correct?". Primary consumer: /autoresearch loops and wave-executor
-  inter-wave checkpoints.
+  Monitor multi-wave sessions for convergence. Three signals (shrinking diff,
+  pass-rate plateau, velocity) drive a STOP, CONTINUE, or INVESTIGATE verdict at
+  inter-wave checkpoints. Distinct from /evolve and session-reviewer.
 attribution: >
-  Inspired by cavekit's documented convergence-monitoring concept (MIT, Julius Brussee).
-  Implemented from spec since upstream skill not yet published as of 2026-04-30.
+  Inspired by cavekit's documented convergence-monitoring concept (MIT).
 ---
 
-> **Platform Note:** State files use the platform's native directory: `.claude/` (Claude Code),
-> `.codex/` (Codex CLI), or `.cursor/` (Cursor IDE). Shared metrics live in
-> `.orchestrator/metrics/`. See `skills/_shared/platform-tools.md`.
+> **Platform Note:** State files live in `.claude/`, `.codex/`, or `.cursor/`; shared metrics live in `.orchestrator/metrics/`. See `skills/_shared/platform-tools.md`.
 
 # Convergence-Monitoring Skill
 
-> **Plugin root:** `${CLAUDE_PLUGIN_ROOT}`. Claude Code replaces this with the plugin's absolute path when it loads this file. Where it appears unreplaced — in a file this skill reads with the Read tool, or on Codex, Cursor or Pi — the plugin root is the directory that contains this skill's `skills/` folder (two levels above the folder of this SKILL.md). Write that absolute path literally into every command that starts a plugin script: the Bash tool has no plugin variable, and shell variables do not survive between tool calls.
-
-## Platform-native (CC 2.1.105+)
-
-This skill's watcher is registered as a plugin monitor via `.claude-plugin/plugin.json`'s `experimental.monitors` reference to `monitors/monitors.json`. Each session that loads this plugin auto-starts the watcher in the background (see `scripts/lib/convergence-monitor.mjs`). Each NDJSON stdout line from the watcher becomes a `<task_notification>` event Claude sees mid-session.
-
-For harness < 2.1.105 (no monitor support), the skill's manual probes documented below serve as the fallback path.
+> **Plugin root:** `${CLAUDE_PLUGIN_ROOT}`. Where unreplaced (Read tool, Codex, Cursor, Pi), resolve two levels above this file's directory and write that absolute path literally in commands.
 
 ## When to Invoke
 
-This skill is `user-invocable: false` — there is no `/convergence-monitoring` slash
-command. It is reached two ways:
+This skill is `user-invocable: false` (no slash command).
 
-**Platform-native monitor (primary path, CC 2.1.105+):** the background watcher below
-auto-starts on `wave-executor` invocation and streams verdicts as it tails
-`events.jsonl` — no explicit call needed.
+- **Wave monitor (primary, CC 2.1.105+):** registered in `monitors/monitors.json` (`when: on-skill-invoke:wave-executor`). Starts `scripts/lib/convergence-monitor.mjs --tail` in the background on `wave-executor`, tailing `.orchestrator/metrics/events.jsonl` and emitting NDJSON `<task_notification>` lines (`shrinking_diff`, `pass_rate_plateau`, `velocity_drop`).
+- **Direct model invocation (fallback or standalone check):** invoke by name to read wave history from `.orchestrator/metrics/events.jsonl`, compute all three signals, and return a verdict plus recovery options.
 
-**Direct/model invocation (fallback, harness < 2.1.105, or a standalone assessment):**
-the model dispatches this skill by name — reads wave history from
-`.orchestrator/metrics/events.jsonl`, computes all three signals, reports verdict +
-recovery options.
+**Not a quality gate.** `skills/quality-gates/SKILL.md` checks correctness; convergence-monitoring checks whether waves are still making progress or stalling.
 
-**Embedded (loop context):** `/autoresearch` and `wave-executor` invoke this skill after
-each Impl-Core or Impl-Polish wave when `convergence-monitoring: true` is set in Session
-Config. The skill returns a structured verdict that the caller uses to gate the next wave.
+## Phase 0: Gate
 
-**NOT a substitute for quality gates.** Quality-gates verify correctness (typecheck, test,
-lint). Convergence-monitoring verifies *progress direction* — whether the work is moving
-toward done or oscillating/stalling.
-
----
-
-## Phase 0: Activation Gate
-
-### 0.1 Direct Invocation
-
-If invoked directly (not embedded from `wave-executor` or `/autoresearch`), skip to
-Phase 1 unconditionally.
-
-### 0.2 Embedded Invocation
-
-When called from `wave-executor` or `/autoresearch`, check:
-
-1. Read Session Config per `skills/_shared/config-reading.md`. Store as `$CONFIG`.
-2. Check `$CONFIG."convergence-monitoring"`. If the field is absent or `false`, return
-   verdict `SKIP` immediately — the caller MUST NOT block on a skipped monitoring call.
-3. Require `$WAVE_NUMBER` (integer, current wave) and `$SESSION_START_REF` (git SHA) to
-   be provided by the caller. If either is absent, emit warning and return `SKIP`.
-4. Require at least **2 completed waves** of history. If `$WAVE_NUMBER < 2`, return
-   `SKIP` — not enough data to assess trend.
-
----
+Require `$SESSION_START_REF` and at least **2 completed waves** (`$WAVE_NUMBER >= 2`). If either is missing, return `SKIP` immediately without blocking the caller.
 
 ## Phase 1: Signal Collection
 
-Read wave history from `.orchestrator/metrics/events.jsonl`. Filter to records matching
-`$SESSION_START_REF` and `event_type` in `{wave.start, wave.end, quality.incremental}`.
+Read [SIGNALS.md](SIGNALS.md) in full before computing signals. Follow its exact computation, thresholds, confidence formulas, false-positive checks, and live monitor input rules for:
 
-Compute the three signals in parallel. Each signal produces:
+1. **Shrinking Diff (SD)**
+2. **Pass-Rate Plateau (PR)**
+3. **Velocity (VEL)**
 
-```
-{ signal: "<name>", value: <float>, trend: "improving" | "plateau" | "regressing", confidence: 0.0-1.0 }
-```
+Each signal returns `{ signal, value, trend: "improving" | "plateau" | "regressing", confidence }`.
 
-### Signal 1 — Shrinking Diff (SD)
+## Phase 2: Decision Table
 
-Measures: is the diff still shrinking, or has it reached noise level?
+Match top-to-bottom; first matching row wins.
 
-**Computation:**
-```
-diff_sizes[] = [git diff --stat $wave_N_start_ref $wave_N_end_ref | tail -1 | grep -oE '[0-9]+ insertion' | awk '{print $1}']
-  for each completed wave in this session
-```
+| SD | PR | VEL | Verdict | Rationale |
+|---|---|---|---|---|
+| plateau | plateau | plateau | **STOP** | All three signals stable — converged. |
+| plateau | plateau | regressing | **STOP** | Natural wind-down with stable quality. |
+| improving | improving | regressing | **CONTINUE** | Still progressing; velocity decline is normal. |
+| improving | plateau | regressing | **CONTINUE** | Diff shrinking; pass-rate stable. |
+| plateau | improving | regressing | **CONTINUE** | Pass-rate catching up; diff stable. |
+| regressing | *any* | improving | **INVESTIGATE** | Growing diff and rising velocity — churn or scope creep. |
+| *any* | regressing | *any* | **INVESTIGATE** | Pass-rate dropping — regressions introduced. |
+| plateau | plateau | improving | **INVESTIGATE** | Stable diff and quality with rising velocity. |
+| *any* | *any* | plateau | **INVESTIGATE** | Zero velocity for 2+ waves — stall or early plateau. |
 
-- `value` = ratio of latest wave diff to peak diff (0.0 = unchanged, 1.0 = as large as ever)
-- `trend`:
-  - `improving` — diff_sizes shrinking monotonically for last 2 waves (value < 0.6)
-  - `plateau` — diff_sizes stable within ±15% for 2+ consecutive waves (value 0.0–0.15)
-  - `regressing` — diff_sizes growing (value > 1.0 relative to prior wave)
-- `confidence` = min(1.0, completed_waves / 3) — unreliable below 3 waves
+**Confidence gate:** if any signal or composite confidence is `< 0.5`, downgrade `STOP` and `INVESTIGATE` to `CONTINUE` and emit `low-confidence: <signal-names>`.
 
-**False positive flag:** A plateau on diff size with a *large* diff is not convergence —
-it may be an oscillation. Cross-check with Signal 3 (velocity) before concluding.
-
-### Signal 2 — Pass-Rate Plateau (PR)
-
-Measures: has the test pass-rate stabilized at a level (high or low)?
-
-**Computation:** Read `quality.incremental` events from `events.jsonl` for this session.
-Extract `test.passed / test.total` per wave where the field is present.
-
-- `value` = latest pass-rate (0.0–1.0)
-- `trend`:
-  - `improving` — pass-rate strictly increasing across last 2 waves
-  - `plateau` — pass-rate within ±2% for 2+ consecutive waves
-  - `regressing` — pass-rate decreasing
-- `confidence` = min(1.0, quality_events_count / 2)
-
-**False positive flag:** A plateau at 1.0 (100% pass) is the desired end-state.
-A plateau at < 0.9 with no improving trend is a ceiling signal — see Phase 3.
-
-### Signal 3 — Velocity (VEL)
-
-Measures: commits and modified-line count per wave — declining velocity is normal
-as work nears completion; zero velocity for 2+ waves is a stall.
-
-**Computation:**
-```
-commits_per_wave[] = [git rev-list --count $wave_N_start_ref..$wave_N_end_ref]
-lines_per_wave[]   = [git diff --shortstat $wave_N_start_ref $wave_N_end_ref | awk '{print $4+$6}']
-  for each completed wave in this session
-```
-
-- `value` = lines changed in latest wave (raw integer, not ratio)
-- `trend`:
-  - `improving` — commits or lines increasing (unusual mid-loop; flag for review)
-  - `plateau` — < 5 lines + 0 commits in latest wave
-  - `regressing` — lines declining (normal trajectory near convergence)
-- `confidence` = min(1.0, completed_waves / 2)
-
----
-
-## Phase 2: Convergence Decision Table
-
-Aggregate signal trends into a single verdict. Apply the table top-to-bottom; use the
-first matching row.
-
-| SD trend   | PR trend   | VEL trend  | Verdict       | Rationale                                                    |
-|------------|------------|------------|---------------|--------------------------------------------------------------|
-| plateau    | plateau    | plateau    | **STOP**      | All three signals stable — loop has converged.               |
-| plateau    | plateau    | regressing | **STOP**      | Velocity decline + stable quality — natural wind-down.       |
-| improving  | improving  | regressing | **CONTINUE**  | Still making progress. Velocity decline is expected.         |
-| improving  | plateau    | regressing | **CONTINUE**  | Diff still shrinking; pass-rate already high.                |
-| plateau    | improving  | regressing | **CONTINUE**  | Pass-rate catching up; diff mostly stable — finishing work.  |
-| regressing | *any*      | improving  | **INVESTIGATE** | Diff growing and velocity up — scope expansion or churn.   |
-| *any*      | regressing | *any*      | **INVESTIGATE** | Pass-rate declining — regressions introduced.               |
-| plateau    | plateau    | improving  | **INVESTIGATE** | Stable diff + stable quality but velocity up — odd state.  |
-| *any*      | *any*      | plateau    | **INVESTIGATE** | Velocity zero for 2+ waves — stall or early plateau.        |
-
-**Confidence gate:** If any signal has confidence < 0.5, downgrade STOP → CONTINUE and
-INVESTIGATE → CONTINUE (not enough data to act confidently on a Stop or Investigate).
-Emit a note: `low-confidence: <signal-names>`.
-
-### Verdict Output (structured)
-
-```json
-{
-  "verdict": "STOP | CONTINUE | INVESTIGATE | SKIP",
-  "signals": {
-    "shrinking_diff": { "trend": "...", "value": 0.0, "confidence": 0.0 },
-    "pass_rate":      { "trend": "...", "value": 0.0, "confidence": 0.0 },
-    "velocity":       { "trend": "...", "value": 0,   "confidence": 0.0 }
-  },
-  "low_confidence": [],
-  "notes": []
-}
-```
-
-Emit verdict JSON to stdout. Append one JSONL record to
-`.orchestrator/metrics/events.jsonl` with `event_type: convergence.checkpoint`.
-
----
+Emit the structured verdict JSON (schema in [SIGNALS.md](SIGNALS.md)) and append one `convergence.checkpoint` record to `.orchestrator/metrics/events.jsonl`.
 
 ## Phase 3: Non-Convergence Diagnosis
 
-Execute this phase when `verdict == INVESTIGATE`. Skip if `verdict` is STOP or CONTINUE.
+Run only when `verdict == INVESTIGATE`. Classify as **Convergence** (done, signals noisy) or **Ceiling** (blocked before target):
 
-The core question: **ceiling or convergence?**
+| Observable | Classification |
+|---|---|
+| pass-rate plateau >= 0.95, diff plateau ~ 0 | Convergence |
+| pass-rate plateau < 0.90, no upward trend | Ceiling |
+| diff growing (SD regressing) for 2+ waves | Churn / Ceiling |
+| velocity plateau with large remaining diff | Stall / Ceiling |
+| velocity plateau with near-zero diff | Convergence |
 
-- **Convergence** — the work is done; signals stabilized at the desired state (pass-rate ~1.0,
-  diff ~0). Stop is the right action but signals were ambiguous.
-- **Ceiling** — progress has halted but the desired state has NOT been reached. Something
-  is blocking further improvement.
+Run four read-only probes (< 5s each):
+1. **Test churn:** count commits touching test files since `$SESSION_START_REF` without production commits.
+2. **Oscillating files:** files edited in 3+ wave diffs — fragile seams (see `skills/architecture/LANGUAGE.md`).
+3. **Stagnation events:** check `stagnation_events` on the latest session record in `.orchestrator/metrics/sessions.jsonl`.
+4. **Scope drift:** compare changed files against the PRD in `$CONFIG."plan-prd-location"`.
 
-### 3.1 Ceiling vs Convergence Dichotomy
+## Phase 4: Recovery Options
 
-| Observable                                    | Classification   |
-|-----------------------------------------------|------------------|
-| pass-rate plateau ≥ 0.95, diff plateau ≈ 0   | Convergence      |
-| pass-rate plateau < 0.90 with no trend        | Ceiling          |
-| diff growing (SD regressing) for 2+ waves     | Churn / Ceiling  |
-| velocity plateau with large outstanding diff  | Stall / Ceiling  |
-| velocity plateau with near-zero diff          | Convergence      |
+Present options to the user; **never auto-apply any recovery action**.
 
-### 3.2 Ceiling Root-Cause Probes
+| Diagnosis | Option | When to use |
+|---|---|---|
+| Convergence | Accept and stop | pass-rate >= 0.95, scope complete |
+| Ceiling / Stall | Rollback (`git reset --soft <wave_N-1_end_ref>`) | Chasing self-introduced regressions (require explicit confirmation; PSA-003) |
+| Ceiling / Churn | Scope reduction | Drop out-of-PRD files from the next wave brief |
+| Stall (fragile) | Cut agents per wave by 50% | Multiple agents colliding on a fragile module |
+| Stall (format) | Stagnation break | `stagnation_events` present; inject pre-edit grounding |
+| Ceiling (test) | Dedicated test-fix wave | pass-rate < 0.90 with near-zero diff |
 
-Run these read-only probes to characterize the ceiling. Each probe takes < 5 seconds.
-
-1. **Recurring failures:** `git log --oneline $SESSION_START_REF..HEAD -- '*.test.*' | wc -l`
-   — high churn in test files with no new commits to production files suggests a test-fix loop.
-
-2. **Oscillating files:** identify files that appear in 3+ wave diffs in this session.
-   These are the **fragile modules** (see architecture.md Module/Seam vocabulary) — their
-   seam is leaking complexity into the loop.
-
-3. **Stagnation events:** read `stagnation_events` from the latest session record in
-   `sessions.jsonl`. A non-empty list confirms the loop is repeating edit-format-friction
-   rather than making functional progress.
-
-4. **Scope drift:** compare `$CONFIG."plan-prd-location"` PRD's in-scope items against
-   `git diff --name-only $SESSION_START_REF..HEAD`. Files outside PRD scope indicate
-   the loop has expanded beyond its brief.
-
-Report the probe results in Phase 4.
-
----
-
-## Phase 4: Recovery Suggestions
-
-Present options based on the Phase 3 diagnosis. Do NOT auto-apply any recovery action —
-present to the user and await confirmation.
-
-| Diagnosis        | Recovery Option                                               | When to Use                                               |
-|------------------|---------------------------------------------------------------|-----------------------------------------------------------|
-| Convergence      | **Accept and stop** — declare loop done                      | pass-rate ≥ 0.95, all scope items addressed               |
-| Ceiling / Stall  | **Rollback to last-known-good wave** — `git reset --soft`   | Loop is chasing a regression it introduced                |
-| Ceiling / Churn  | **Scope reduction** — remove non-PRD files from agent brief  | Loop has drifted outside its brief                        |
-| Stall (fragile)  | **Agent-count adjustment** — reduce agents per wave by 50%  | Too many agents editing the same fragile module           |
-| Stall (format)   | **Stagnation break** — inject pre-edit grounding prompt      | `stagnation_events` present; loop repeating format errors |
-| Ceiling (test)   | **Test-fix isolation** — spawn dedicated fix wave**          | Pass-rate < 0.90 but diff near zero                       |
-
-**Rollback caveat:** Present the exact command (`git reset --soft <wave_N-1_end_ref>`)
-and require explicit user confirmation. Never execute it automatically.
-
-### 4.1 Recovery Report Format
-
-```
-## Convergence Report — Wave N
-
-Verdict: INVESTIGATE
-Diagnosis: Ceiling (pass-rate stuck at 0.82, 3 oscillating files)
-
-Oscillating modules: src/lib/parser.ts, src/lib/tokenizer.ts, tests/parser.test.ts
-Stagnation events: 2 (edit-format-friction in src/lib/parser.ts)
-
-Recovery options:
-  [A] Scope reduction — remove src/lib/tokenizer.ts from agent brief (outside PRD scope)
-  [B] Agent-count adjustment — reduce from 6 to 3 agents next wave (shared fragile module)
-  [C] Rollback — git reset --soft <wave_3_end_ref> (destructive, requires confirmation)
-  [D] Continue anyway — override monitoring and proceed to next wave
-
-Select option or type 'continue' to override.
-```
-
----
+Always offer `Continue anyway` as the last choice.
 
 ## Anti-Patterns
 
-- **Treating STOP as a quality gate.** Convergence-monitoring answers "are we done making
-  progress?" not "is the code correct?" Full Gate quality checks are required separately
-  even when verdict is STOP.
-- **Acting on low-confidence verdicts without the confidence note.** Below 3 waves of
-  history the signals are unreliable. The confidence gate in Phase 2 exists for this reason.
-- **Conflating convergence with correctness.** A loop can converge to a broken state
-  (pass-rate plateau at 0.6). Always cross-check the pass-rate value, not just the trend.
-- **Auto-applying rollback.** Phase 4 recovery options are presented to the user, never
-  auto-applied. Rollback is destructive and may discard valid work across parallel sessions
-  (PSA-003).
-- **Confusing convergence-monitoring with /evolve.** evolve is retrospective (what patterns
-  should we learn from finished sessions?). convergence-monitoring is prospective (should the
-  current loop continue?).
-
----
+- Never treat `STOP` as a quality gate; run Full Gate checks independently.
+- Never act on low-confidence verdicts without surfacing the `low-confidence` note.
+- Never conflate convergence with correctness (a plateau at 0.60 is a ceiling, not done).
+- Never auto-run rollback (destructive; PSA-003).
+- Do not confuse this with `/evolve` (retrospective learning) or `session-reviewer` (wave correctness).
 
 ## See Also
 
-- `skills/wave-executor/wave-loop.md` — intended consumer (inter-wave hook integration pending in a follow-up issue)
-- `skills/evolve/SKILL.md` — retrospective learning; complements but does not replace
-- `skills/quality-gates/SKILL.md` — correctness gate; runs independently of convergence verdict
-- `convergence-monitoring/SIGNALS.md` — signal computation reference + threshold rationale
+- `skills/convergence-monitoring/SIGNALS.md` — signal formulas, thresholds, and live monitor input rules
+- `scripts/lib/convergence-monitor.mjs` — background wave monitor
+- `skills/wave-executor/wave-loop.md` · `skills/evolve/SKILL.md` · `skills/quality-gates/SKILL.md`

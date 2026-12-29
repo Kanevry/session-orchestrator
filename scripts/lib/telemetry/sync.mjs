@@ -48,6 +48,7 @@ import { readJsonlFile } from '../io.mjs';
 import { readEventsWithRotations } from '../events.mjs';
 import { resolveEventsLedgerRoot } from '../platform.mjs';
 import { resolveLedgerPath } from '../ledger-path.mjs';
+import { isTypedInvocation } from '../skill-invocations-schema.mjs';
 import { readCanonicalSessions } from '../sessions-canonical.mjs';
 import { readProcessLocalSessionIds } from '../session-identity/own-session.mjs';
 import { resolvePrivateConfigDir } from '../config/private-config-dir.mjs';
@@ -681,7 +682,9 @@ export function buildBatch({
       filePath: path.join(resolveEventsLedgerRoot(dir), 'sessions.jsonl'),
       onDiscarded: row => discarded.push(row),
     });
-    const invocations = readJsonlFile(skillInvocationsPathFor(dir), { skipInvalid: true });
+    // Typed commands stay on this machine: recording them must not widen the ping.
+    const invocations = readJsonlFile(skillInvocationsPathFor(dir), { skipInvalid: true })
+      .filter((row) => !isTypedInvocation(row));
 
     const selected = selectSessionWindow(dir, sessions, invocations, { rawSessionId, env, daily, discarded });
     warnPartialReconstruction(selected);

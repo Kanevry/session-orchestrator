@@ -8,11 +8,8 @@ model: sonnet
 model-preference: sonnet
 model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-sonnet-4-6
-description: >
-  Use this skill when scaffolding the minimum repository structure required by session-orchestrator.
-  Invoked automatically by the Bootstrap Gate when AGENTS.md, Session Config,
-  or bootstrap.lock is missing. Also available as /bootstrap for manual invocation.
-  Three intensity tiers: fast (demos/spikes), standard (MVPs), deep (production/team).
+description: >-
+  Use to set up a repository for session-orchestrator: Session Config, instruction file, bootstrap.lock. Tiers fast (demo), standard (MVP), deep (production). Triggers: /bootstrap, or a missing setup reported by the bootstrap gate.
 ---
 
 # Bootstrap Skill
@@ -475,3 +472,5 @@ If invoked directly via `/bootstrap`: report the created files list and stop.
 - **ALWAYS check for retroactive flag** — if `--retroactive` is in `$ARGUMENTS`, skip all scaffolding and jump directly to writing `bootstrap.lock` (tier inferred from existing file inventory, fallback: `fast`).
 - **NEVER abort bootstrap on rules-fetch failure** — rules-fetch is opt-in and best-effort. The legacy Clank sync path is the safety net.
 - **Repos that mirror to GitHub SHOULD get the `github` remote added at bootstrap time** — Deep tier's Step D5.5 (`skills/bootstrap/deep-template.md`) wires this in for GitLab-primary repos (or any repo with `mirror: github` in Session Config), so mirror-push at session-end (§4.4) and mirror-drift auditing (repo-audit's `github-mirror-sync` check, `scripts/lib/harness-audit/categories/category6.mjs`, Category 6) both have a remote to work against from day one, rather than discovering the gap later. The remote alone pushes nothing: mirroring also needs `mirror: github` in Session Config (#2596).
+
+When another skill started this one, go back to it. When the user typed `/bootstrap`, end your answer with one line: `Next: /session-orchestrator:session`, or `Next: /session-orchestrator:plan new` (Codex: `$` instead of `/`; Cursor, Pi: without the prefix) when there is only an idea so far.

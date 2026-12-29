@@ -787,7 +787,9 @@ async function main() {
       continue;
     }
 
-    for (const slug of learningNoteSlugs(entry)) ctx.liveLearningSlugs.add(slug);
+    try {
+      for (const slug of learningNoteSlugs(entry)) ctx.liveLearningSlugs.add(slug);
+    } catch { /* one malformed record; dispatchEntry reports it and the run goes on */ }
     await dispatchEntry(entry, lineNum);
   }
 

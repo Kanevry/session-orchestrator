@@ -48,21 +48,18 @@ function orderedStateMdCandidates() {
 }
 
 /**
- * Resolve the first existing STATE.md path under repoRoot, checking the active
- * platform first. Falls back to the active platform path when none exist.
+ * Resolve all existing STATE.md paths under repoRoot, checking the active
+ * platform first.
  *
  * @param {string} repoRoot
- * @returns {string}  Absolute path (may not exist on disk).
+ * @returns {string[]}  Absolute paths that exist on disk.
  */
-function _resolveStateMdPath(repoRoot) {
+function _resolveStateMdPaths(repoRoot) {
   // #1636 decision: no ownership filter here — this guard exists to SEE another
   // session's STATE.md, so a foreign file is its input, not noise to drop.
-  const candidates = orderedStateMdCandidates();
-  for (const candidate of candidates) {
-    const abs = join(repoRoot, candidate);
-    if (existsSync(abs)) return abs;
-  }
-  return join(repoRoot, candidates[0]);
+  return orderedStateMdCandidates()
+    .map((candidate) => join(repoRoot, candidate))
+    .filter((abs) => existsSync(abs));
 }
 
 // ---------------------------------------------------------------------------
@@ -135,11 +132,23 @@ export function checkPeerStateMd(repoRoot, mySessionId, opts = {}) {
   const maxAgeHours =
     typeof opts.maxAgeHours === 'number' && opts.maxAgeHours > 0 ? opts.maxAgeHours : 4;
 
-  // ------------------------------------------------------------------
-  // Step 1: resolve + read STATE.md
-  // ------------------------------------------------------------------
-  const stateMdPath = _resolveStateMdPath(repoRoot);
+  let fallbackReason = null;
+  for (const stateMdPath of _resolveStateMdPaths(repoRoot)) {
+    const result = _checkStateMdFile(stateMdPath, mySessionId, maxAgeHours);
+    if (result.peer !== null) return result;
+    if (result.reason !== 'no STATE.md') {
+      fallbackReason ??= result.reason;
+    }
+  }
 
+  return { peer: null, reason: fallbackReason ?? 'no STATE.md' };
+}
+
+/** Judge one STATE.md by the decision tree of `checkPeerStateMd`. */
+function _checkStateMdFile(stateMdPath, mySessionId, maxAgeHours) {
+  // ------------------------------------------------------------------
+  // Step 1: read STATE.md
+  // ------------------------------------------------------------------
   let raw;
   try {
     raw = readFileSync(stateMdPath, 'utf8');

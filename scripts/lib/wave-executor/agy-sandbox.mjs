@@ -45,6 +45,7 @@ export const AGY_SANDBOX_PROFILE_TEXT = `; Limit what an agy run writes and whic
   (require-all
     (require-any (subpath (param "GEMINI")) (subpath (param "SHARED")))
     (require-not (literal (string-append (param "SHARED") "/antigravity-oauth-token")))
+    (require-not (literal (string-append (param "SHARED") "/antigravity-oauth-token-unified")))
     (require-not (literal (string-append (param "SHARED") "/installation_id")))
     (require-not (literal (string-append (param "SHARED") "/settings.json")))
     (require-not (subpath (string-append (param "GEMINI") "/config")))
@@ -94,7 +95,7 @@ function absolute(value) {
 }
 
 /** Real path; for a missing one, that of its nearest existing parent. A deny rule on an alias protects nothing. */
-function canonical(value) {
+export function canonical(value) {
   let base = absolute(value);
   const missing = [];
   while (!fs.existsSync(base) && path.dirname(base) !== base) {
@@ -123,12 +124,35 @@ export function resolveOnPath(name, pathValue) {
   return null;
 }
 
+/** agy 1.6.3 names its login file one way or the other, depending on when the login was made (#2598). */
+const LOGIN_FILES = Object.freeze(['antigravity-cli/antigravity-oauth-token', 'antigravity-cli/antigravity-oauth-token-unified']);
 /** What a run may use of the shared `~/.gemini`: login and settings, never a conversation. */
 const SHARED_STATE = Object.freeze([
-  'antigravity-cli/antigravity-oauth-token', 'antigravity-cli/installation_id', 'antigravity-cli/settings.json',
-  'config', 'GEMINI.md',
+  ...LOGIN_FILES, 'antigravity-cli/installation_id', 'antigravity-cli/settings.json', 'config', 'GEMINI.md',
 ]);
 const CONVERSATION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/**
+ * Check agy's login files by metadata; the content is never read. Every one
+ * that exists has to pass: an open file beside a clean one gives the login
+ * away just the same.
+ *
+ * @param {{ home: string, uid?: number }} args
+ * @returns {{ ok: boolean, present: boolean }} `present` false: agy keeps its
+ *   login elsewhere, in the macOS keychain for example. That is not an error.
+ */
+export function checkAgyLogin({ home, uid = process.getuid?.() }) {
+  let found;
+  try {
+    found = LOGIN_FILES
+      .map((name) => fs.lstatSync(path.join(home, '.gemini', name), { throwIfNoEntry: false }))
+      .filter((stat) => stat !== undefined);
+  } catch {
+    return { ok: false, present: true }; // there, but not measurable: refuse like an open one
+  }
+  const safe = (stat) => stat.isFile() && stat.size > 0 && (stat.mode & 0o077) === 0 && stat.uid === uid;
+  return { ok: found.every(safe), present: found.length > 0 };
+}
 
 /** Create the run's own agy state folder (#2589): empty, plus links to login and settings. */
 export function createAgyState({ state, home }) {

@@ -82,6 +82,32 @@ function matchHeading(line) {
 }
 
 /**
+ * All headings outside fenced code blocks: a `# comment` in a shell block does
+ * not end a section. A fence that is never closed hides nothing.
+ *
+ * @param {string[]} lines
+ * @returns {{ index: number, level: number, text: string }[]}
+ */
+function listHeadings(lines) {
+  const found = [];
+  let fence = '';
+  let fenced = [];
+  lines.forEach((line, index) => {
+    const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence === '' && mark) {
+      fence = mark[1];
+      fenced = [];
+    } else if (mark && mark[1].startsWith(fence) && mark[2].trim() === '') {
+      fence = '';
+    } else {
+      const h = matchHeading(line);
+      if (h) (fence === '' ? found : fenced).push({ index, ...h });
+    }
+  });
+  return fence === '' ? found : [...found, ...fenced];
+}
+
+/**
  * Determine whether a heading text refers to the given section title, tolerating
  * a trailing parenthetical (e.g. `Wave History (main-2026-06-18-1646, completed)`).
  *
@@ -111,24 +137,12 @@ function extractSectionBlock(contents, title) {
   if (typeof contents !== 'string' || contents.length === 0) return '';
   const lines = contents.split('\n');
 
-  let openIdx = -1;
-  let openLevel = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const h = matchHeading(lines[i]);
-    if (h && headingMatchesTitle(h.text, title)) {
-      openIdx = i;
-      openLevel = h.level;
-      break;
-    }
-  }
-  if (openIdx === -1) return '';
-
-  const collected = [];
-  for (let i = openIdx + 1; i < lines.length; i++) {
-    const h = matchHeading(lines[i]);
-    if (h && h.level <= openLevel) break; // next same-or-higher heading closes the block
-    collected.push(lines[i]);
-  }
+  const headings = listHeadings(lines);
+  const open = headings.find((h) => headingMatchesTitle(h.text, title));
+  if (!open) return '';
+  // The next same-or-higher heading closes the block.
+  const close = headings.find((h) => h.index > open.index && h.level <= open.level);
+  const collected = lines.slice(open.index + 1, close?.index);
 
   // Trim leading/trailing blank lines but preserve interior structure verbatim.
   while (collected.length && collected[0].trim() === '') collected.shift();
@@ -314,7 +328,7 @@ export function renderNarrative(opts) {
   const repoSlug = subjectToSlug(String(repo ?? 'unknown')) || 'unknown';
   const noteId = `${repoSlug}-session-narrative`;
   const titleValue = `${repo ?? 'unknown'} — Session Narrative`;
-  const title = yamlQuoteIfNeeded(titleValue) === titleValue ? `"${titleValue}"` : yamlQuoteIfNeeded(titleValue);
+  const title = JSON.stringify(titleValue);
 
   const lines = [];
 

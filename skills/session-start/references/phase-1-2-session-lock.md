@@ -2,6 +2,27 @@
 
 > Sub-file of the session-start skill (#1157 — agentskills.io: SKILL.md core < 500 lines, procedure in `references/`). Extracted VERBATIM from `skills/session-start/SKILL.md`; `SKILL.md` keeps a one-line stub naming this phase and its gate condition.
 
+## Worktree promotion (Phase 0.5, "Worktree anlegen + starten")
+
+> Read this when the user picked "Worktree anlegen + starten" in Phase 0.5, before the call. Phase 1.2 does not run in this window then; the new worktree runs its own.
+
+**One call.** `enterWorktree({ basePath, sessionId, branch, repoRoot, rawSessionId, reason: 'worktree-promotion' })` from `scripts/lib/autopilot/worktree-pipeline.mjs` creates the destination worktree AND, because `rawSessionId` is given, releases the source root (#1170). Make no separate `leaveSourceRoot` call.
+
+| Parameter | Value |
+|---|---|
+| `basePath` | `path.dirname(repoRoot)` |
+| `sessionId` | from resolveSemanticSessionId(), **for the worktree-name attribution label only**; never a lock or registry ownership key |
+| `branch` | current HEAD |
+| `repoRoot` | `process.cwd()` |
+| `rawSessionId` | `readLock({ repoRoot }).session_id`: the RAW physical id from this root's `.orchestrator/session.lock`. Never the semantic label, never the id in `current-session.json`, which may describe a peer session (#863) |
+
+- **Wrong `rawSessionId`:** the teardown aborts with `left.ok: false, reason: 'lock-session-mismatch:<owner>'` and removes nothing.
+- **Branch (#1067):** HEAD is normally checked out here already, so the new worktree lands on a fresh `so/<sessionId>` branch and the call returns `{ branch: 'so/<sessionId>', promotedFrom: '<branch>' }`. The new worktree's STATE.md `branch` MUST record `so/<sessionId>` and note `promoted from <branch>@<repoRoot>`, never the source branch alone.
+- **Process boundary, not a live migration (#1069):** the old root is deregistered and its `session.lock` released BEFORE the new worktree's own Phase 1.2 acquires. The new worktree gets its own raw `session_id` there.
+- **Result:** `left: { ok, steps, reason? }`. `leaveSourceRoot()` never throws. On `left.ok !== true` `enterWorktree` itself emits the stderr WARN `enterWorktree: leaveSourceRoot: <reason>`; continue the promotion regardless, because the destination already exists.
+- **Then exit Phase 0 immediately.** The new worktree's own session-start runs from scratch (Phase 1 onwards).
+- **Failure** (`WorktreeBoundaryError` or `git worktree add` non-zero exit): emit the stderr WARN `parallel-aware: enterWorktree failed: <err>; falling back to Manuell` and proceed via the Manuell path.
+
 ## Phase 1.2: Session Lock Acquire (#330)
 
 > **See also Phase 0.5 (Parallel-Aware Preamble)** — the cross-worktree detection runs first. This Phase 1.2 handles the single-worktree local-lock semantics that complement the preamble.

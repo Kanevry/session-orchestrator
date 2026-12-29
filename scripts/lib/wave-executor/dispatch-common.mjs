@@ -129,6 +129,9 @@ export function normalizeRole(role) {
  * locked, `dbt-models` is not. Parts are joined before comparing, so
  * `securityreview` is locked too.
  *
+ * A role without any name in it (missing, empty, only separators) is locked:
+ * nobody can tell what work it stands for, and every caller has a role to pass.
+ *
  * Pass the role as the plan spells it: {@link normalizeRole} lowercases it, and
  * `DbMigration` then has no word boundary left.
  *
@@ -144,10 +147,12 @@ export function normalizeRole(role) {
  */
 export function isNeverForeignRole(role) {
   const parts = String(role ?? '')
-    .replace(/([a-z0-9])([A-Z])|([A-Z])([A-Z][a-z])/g, '$1$3 $2$4')
+    // Lookarounds, because one capital can sit between two boundaries: `waveAReview`.
+    .replace(/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/g, ' ')
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter(Boolean);
+  if (parts.length === 0) return true;
   const runs = new Set(parts.flatMap((_, i) => parts.slice(i).map((_part, n) => parts.slice(i, i + n + 1).join(''))));
   return NEVER_FOREIGN_ROLES.some((locked) => runs.has(locked.replaceAll('-', '')));
 }
@@ -216,10 +221,11 @@ export const EXIT_DRAIN_MS = 2_000;
  * writing while the caller measures. Opt-in, because the remote channel's
  * wrapper owns its own children. It cannot reach a process that opened its own
  * session (setsid); a caller that needs more must take the write path away.
+ * `leftoverKilled` tells that there was something to kill (#2592).
  *
  * @returns {Promise<{capture: string, captureTruncated: boolean, started: boolean,
  *   exitCode: number|null, signal: string|null,
- *   timerFired: boolean, killSignals: string[], errorCode: string|null}>}
+ *   timerFired: boolean, killSignals: string[], leftoverKilled: boolean, errorCode: string|null}>}
  */
 export function runChild(cmd, args, options, {
   spawnFn, timeoutMs, killGraceMs, maxCaptureBytes = DEFAULT_MAX_OUTPUT_BYTES, killFn = process.kill,
@@ -244,6 +250,7 @@ export function runChild(cmd, args, options, {
         signal: null,
         timerFired: false,
         killSignals,
+        leftoverKilled: false,
         errorCode: (err && err.code) || null,
       });
       return;
@@ -252,6 +259,7 @@ export function runChild(cmd, args, options, {
     let timerFired = false;
     let settled = false;
     let exited = false;
+    let leftoverKilled = false;
     // A failed spawn can also return a ChildProcess without a PID and emit error later.
     const groupTarget = options?.detached === true && process.platform !== 'win32' &&
       Number.isInteger(child.pid) && child.pid > 1 ? -child.pid : null;
@@ -311,7 +319,7 @@ export function runChild(cmd, args, options, {
       if (drainTimer) clearTimeout(drainTimer);
       tail.append(stdout.end());
       tail.append(stderr.end());
-      resolve({ ...tail.read(), started, exitCode, signal, timerFired, killSignals, errorCode });
+      resolve({ ...tail.read(), started, exitCode, signal, timerFired, killSignals, leftoverKilled, errorCode });
     };
 
     child.on('error', (err) => {
@@ -331,7 +339,11 @@ export function runChild(cmd, args, options, {
       clearTimeout(timer);
       if (graceTimer) clearTimeout(graceTimer);
       if ((reapGroup || timerFired) && groupTarget !== null) {
-        try { killFn(groupTarget, 'SIGKILL'); } catch { /* nothing left */ }
+        // The child itself is already reaped here, so a delivered signal had another receiver.
+        try {
+          killFn(groupTarget, 'SIGKILL');
+          leftoverKilled = true;
+        } catch { /* nothing left */ }
       }
       // After a busy event loop the timer fires before the pipes are read, so
       // give them one more turn.

@@ -339,7 +339,7 @@ if (stateMdReadOk) {
 // ---------------------------------------------------------------------------
 //
 // The wave-executor injects SO_WAVE_AGENT=1 into agent prompt CLI examples
-// (skills/wave-executor/SKILL.md). Coordinator-context invocations omit the
+// (skills/wave-executor/references/wave-loop-preflight.md). Coordinator-context invocations omit the
 // env-var by construction. Strict-equality check ('1' only — never '0',
 // 'true', or undefined) ensures accidental flag-style values do not pass.
 // Single source of truth: scripts/lib/wave-context.mjs (#548 A4).

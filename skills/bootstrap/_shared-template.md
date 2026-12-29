@@ -368,7 +368,7 @@ On Codex CLI / Cursor IDE, substitute `.codex/` or `.cursor/` for `.claude/` per
 
 Applied by Fast Step 3 (so by every tier), by the Upgrade Flow and by the Refresh-Lock Flow in `SKILL.md` — the last two because a repo bootstrapped before this step existed never gets it otherwise: both flows write no `.gitignore` of their own.
 
-Keep `bootstrap.lock`, `policy/`, `steering/`, `peers/` and the project ledgers under `.orchestrator/metrics/` versioned, including `sessions.jsonl`, `learnings.jsonl` and `eval.jsonl`. Bootstrap ignores the three hook logs listed below (owner decision 2026-11-23, #2246). The block only appends to `.gitignore`, so any files Git already tracks stay tracked.
+Keep `bootstrap.lock`, `policy/`, `steering/`, `peers/` and the project ledgers under `.orchestrator/metrics/` versioned, including `sessions.jsonl`, `learnings.jsonl` and `eval.jsonl`. Bootstrap ignores the three hook logs listed below (owner decision 2026-11-23, #2246). The block only appends to `.gitignore`, so any files Git already tracks stay tracked. Session start flags tracked hook logs and shows how to stop tracking them.
 
 The patterns also cover runtime state and per-run artifacts that a `git add -A` would otherwise commit. The session lock is rewritten on every SessionStart, every store rewrite leaves a full backup copy of the ledger beside it, the auto-dream sidecar is a full replacement body of the operator's private MEMORY.md, and the quality-gate and ux-grill artifacts can carry secrets or a rendered password. The patterns include `.acquire` guards, crash leftovers and rotated and archived ledger copies (owner decision 2026-10-03, #1507 Pkt 4).
 

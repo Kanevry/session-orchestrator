@@ -191,7 +191,7 @@ node scripts/pi-install.mjs /path/to/your-project --settings-only
 
 ### 3e. Verify
 
-Run `/session housekeeping` in any configured repo. You should see the session-start banner;
+Run `/session-orchestrator:session housekeeping` in any configured repo. You should see the session-start banner;
 `/contract-version-bump`, `/journey-audit` and `/autopilot-multi` should no longer be offered.
 Then:
 

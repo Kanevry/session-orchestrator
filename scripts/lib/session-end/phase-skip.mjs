@@ -64,7 +64,7 @@ import { existsSync } from 'node:fs';
 
 import { collectProposals } from '../memory-proposals/collector.mjs';
 import { sweepExpiredLearnings } from '../learnings/expiry-sweep.mjs';
-import { readSkillInvocations, defaultSkillInvocationsPath } from '../skill-invocations-schema.mjs';
+import { readSkillInvocations, defaultSkillInvocationsPath, isTypedInvocation } from '../skill-invocations-schema.mjs';
 import { resolveLedgerPath } from '../ledger-path.mjs';
 import { runReconcileFromPhaseSkip, resolveEffectiveTargets } from '../reconcile/engine.mjs';
 
@@ -216,6 +216,8 @@ async function decideExpiredSweep({ repoRoot }) {
  * selected skill this session → nothing to judge → skip). This computes the
  * judged set the coordinator would compute anyway; it does NOT re-implement the
  * judge (runSkillJudge needs a live dispatch, which is not side-effect-free).
+ * Typed commands are not judged: the `/close` that runs this phase would
+ * otherwise make the set non-empty every time.
  *
  * `sessionId === null/undefined` (noSessionFilter) deliberately falls to the
  * BROADER match — every entry in skill-invocations.jsonl counts toward
@@ -238,7 +240,7 @@ async function decideSkillJudge({ repoRoot, cfg, sessionId }) {
     const noSessionFilter = sessionId === null || sessionId === undefined;
     const judged = new Set(
       entries
-        .filter((e) => noSessionFilter || e.session_id === sessionId)
+        .filter((e) => (noSessionFilter || e.session_id === sessionId) && !isTypedInvocation(e))
         .map((e) => e.skill)
         .filter((s) => typeof s === 'string' && s.trim().length > 0),
     );

@@ -16,7 +16,7 @@ Use the first whitespace-delimited token of `$ARGUMENTS` as the mode. Empty inpu
 | `rules` | Turn approved lessons into proposed rules. | `session-orchestrator:reconcile` | None |
 | `retro` | Point to `/plan retro` for a retrospective. | None (see below) | None |
 
-For `retro`, call no skill. `/plan` is user-only (`disable-model-invocation: true`) because it commits documents and creates issues, so the `Skill` tool refuses it and this alias must not route around that. Tell the user in one line to type `/plan retro` (followed by the remaining text) themselves, then stop. Name the form of the current harness: `/session-orchestrator:plan retro` under `claude -p`, where `plan` is a reserved terminal-only name (`skills/plan/SKILL.md` § Headless), and `$session-orchestrator:plan retro` in Codex.
+For `retro`, call no skill. `/plan` is user-only (`disable-model-invocation: true`) because it commits documents and creates issues, so the `Skill` tool refuses it and this alias must not route around that. Tell the user in one line to type `/session-orchestrator:plan retro` (followed by the remaining text) themselves, then stop. Name the form of the current harness: that one on Claude Code, which owns the bare `/plan`, and `$session-orchestrator:plan retro` in Codex.
 
 If the mode is unknown, show all three modes with their one-line purposes and ask the user to choose via `AskUserQuestion`. Without a question tool, use a numbered Markdown list with `(Recommended)` on the first option and accept a reply by number (AUQ-004.2). Wait for a choice. Never infer a mode from an unknown token; the unknown token is dropped and only the text after it is passed on.
 

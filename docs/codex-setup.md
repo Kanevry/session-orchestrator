@@ -205,7 +205,7 @@ $ strings -a "$(npm root -g)/@openai/codex/node_modules/@openai/codex-darwin-arm
 | `UserPromptSubmit`, `PermissionRequest`, `PreCompact`, `PostCompact` | yes | no — this repo has no handler for them |
 | `SessionEnd` | **no — event did not exist on 0.144.4**; fires on 0.160.1 (below) | yes — `on-session-end.mjs`, `timeout: 3` (Codex maximum), measured on 0.160.1 (#1919). `"matcher": ""` kept for parity with `Stop`; a manifest with that matcher loaded and fired on 0.160.1 (measured 2026-11-02, below) |
 | `Interrupt` | **no — event did not exist on 0.144.4**; exists on 0.160.1, firing unmeasured | no — no handler, not measured |
-| `PostToolUseFailure`, `PostToolBatch`, `CwdChanged` | no — Claude-only | n/a |
+| `PostToolUseFailure`, `PostToolBatch`, `CwdChanged`, `UserPromptExpansion` | no — Claude-only | n/a |
 
 On 0.144.4 (2026-09-06) **`SessionEnd` was not "Claude-only", it was absent**, and that distinction is load-bearing: the manifest deserializer rejects unknown keys (`unexpected map key` in the same binary), so adding one does not skip a hook — it can reject the whole manifest and take every already-working hook with it. At that date `Interrupt` (upstream: 0.150.0+) and async handlers (`"async": true`, upstream: 0.148+) were documented upstream but unverified here, because the host then ran 0.144.4; async handlers are still unmeasured. Re-measure against the shipped binary before widening the set — the machine-readable copy is `CODEX_NATIVE_EVENTS` in `scripts/lib/codex/plugin-contract.mjs`.
 

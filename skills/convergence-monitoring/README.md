@@ -1,46 +1,30 @@
 # convergence-monitoring
 
-Monitors iterative improvement loops (autoresearch, multi-wave sessions) for convergence.
-Answers: **"should this loop keep running?"** — distinct from `/evolve` (retrospective
-learning) and `quality-gates` (correctness verification).
+Monitors multi-wave sessions for convergence. Answers **"should the next wave keep running?"** — distinct from `/evolve` (retrospective learning) and `quality-gates` (correctness checks).
 
 ## Attribution
 
-Inspired by cavekit's documented convergence-monitoring concept (MIT, Julius Brussee).
-Implemented from spec since upstream skill not yet published as of 2026-04-30.
+Inspired by cavekit's documented convergence-monitoring concept (MIT).
 
-## File Inventory
+## Files
 
-| File         | Purpose                                                                          |
-|--------------|----------------------------------------------------------------------------------|
-| `SKILL.md`   | Full skill spec — phases, decision table, diagnosis, recovery suggestions         |
-| `SIGNALS.md` | Signal reference — computation, thresholds, false positives, event schema         |
-| `README.md`  | This file                                                                         |
+| File | Purpose |
+|---|---|
+| `SKILL.md` | Phases, decision table, diagnosis, recovery options |
+| `SIGNALS.md` | Signal formulas, thresholds, false positives, live monitor input, event schema |
+| `README.md` | Overview |
 
 ## Invocation
 
-`user-invocable: false` — there is no `/convergence-monitoring` slash command.
+`user-invocable: false` — no slash command.
 
-**Platform-native (primary, CC 2.1.105+):** registered as a plugin monitor
-(`monitors/monitors.json`); auto-starts in the background on `wave-executor`
-invocation and tails `.orchestrator/metrics/events.jsonl` for convergence signals.
-
-**Direct/model invocation:** the model dispatches this skill by name for a
-standalone assessment from current session history (fallback for harness < 2.1.105).
-
-**Embedded:** Set `convergence-monitoring: true` in Session Config. `wave-executor` and
-`/autoresearch` will call this skill automatically after each Impl-Core/Impl-Polish wave.
+- **Wave monitor (primary, CC 2.1.105+):** registered in `monitors/monitors.json` (`when: on-skill-invoke:wave-executor`); runs `scripts/lib/convergence-monitor.mjs --tail` on `.orchestrator/metrics/events.jsonl`.
+- **Direct model invocation:** dispatched by name for a standalone wave assessment or when plugin monitors are unavailable.
 
 ## Verdicts
 
-| Verdict       | Meaning                                       |
-|---------------|-----------------------------------------------|
-| `STOP`        | Loop has converged — declare done             |
-| `CONTINUE`    | Still making progress — run next wave         |
-| `INVESTIGATE` | Signals ambiguous or degrading — diagnose     |
-| `SKIP`        | Not enough data or monitoring disabled        |
+`STOP` (converged) · `CONTINUE` (progressing) · `INVESTIGATE` (diagnose ceiling vs convergence) · `SKIP` (< 2 waves or missing ref).
 
 ## See Also
 
-`skills/wave-executor/wave-loop.md` · `skills/evolve/SKILL.md` ·
-`skills/quality-gates/SKILL.md`
+`skills/wave-executor/wave-loop.md` · `skills/evolve/SKILL.md` · `skills/quality-gates/SKILL.md`

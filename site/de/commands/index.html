@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Befehle: Welchen tippst du, und was passiert danach</title>
-<meta name="description" content="Alle 36 Befehle von session-orchestrator nach Situation. So nutzt du sie in Claude Code, Codex, Cursor und Pi und siehst, was sie liefern und ändern.">
+<meta name="description" content="Alle 40 Befehle von session-orchestrator nach Situation. So nutzt du sie in Claude Code, Codex, Cursor und Pi und siehst, was sie liefern und ändern.">
 <link rel="canonical" href="https://session-orchestrator.com/de/commands">
 <link rel="alternate" hreflang="en" href="https://session-orchestrator.com/commands">
 <link rel="alternate" hreflang="de" href="https://session-orchestrator.com/de/commands">
@@ -13,7 +13,7 @@
 <meta property="og:site_name" content="Session Orchestrator">
 <meta property="og:url" content="https://session-orchestrator.com/de/commands">
 <meta property="og:title" content="Befehle: Welchen tippst du, und was passiert danach">
-<meta property="og:description" content="Alle 36 Befehle von session-orchestrator nach Situation. So nutzt du sie in Claude Code, Codex, Cursor und Pi und siehst, was sie liefern und ändern.">
+<meta property="og:description" content="Alle 40 Befehle von session-orchestrator nach Situation. So nutzt du sie in Claude Code, Codex, Cursor und Pi und siehst, was sie liefern und ändern.">
 <meta property="og:image" content="https://session-orchestrator.com/de/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -21,7 +21,7 @@
 <meta property="og:locale" content="de_DE">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Befehle: Welchen tippst du, und was passiert danach">
-<meta name="twitter:description" content="Alle 36 Befehle von session-orchestrator nach Situation. So nutzt du sie in Claude Code, Codex, Cursor und Pi und siehst, was sie liefern und ändern.">
+<meta name="twitter:description" content="Alle 40 Befehle von session-orchestrator nach Situation. So nutzt du sie in Claude Code, Codex, Cursor und Pi und siehst, was sie liefern und ändern.">
 <meta name="twitter:image" content="https://session-orchestrator.com/de/og.png">
 <meta name="twitter:image:alt" content="Session Orchestrator: Aus deiner Aufgabe wird geprüfte Arbeit. Die Befehle /session, /go und /close neben einer illustrierten Agentenwerkstatt unter menschlicher Leitung.">
 <link rel="icon" href="/favicon.svg">
@@ -91,7 +91,7 @@
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/de"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.33.0</span></span></a>
+    <a class="brand" href="/de"><span class="brand-mark" aria-hidden="true"></span><span>session orchestrator</span><span class="brand-version">v<span class="num" data-metric="version">5.34.1</span></span></a>
     <nav class="nav" aria-label="Hauptnavigation">
       <a href="/guide#how-it-works" hreflang="en">Ablauf</a>
       <a href="/de/commands" aria-current="page">Befehle</a>
@@ -119,7 +119,7 @@
 <main id="main">
   <section class="sec" id="top">
     <div class="wrap">
-      <p class="eyebrow">36 Befehle &middot; Claude Code &middot; Codex CLI &middot; Cursor IDE &middot; Pi</p>
+      <p class="eyebrow">40 Befehle &middot; Claude Code &middot; Codex CLI &middot; Cursor IDE &middot; Pi</p>
       <h1 class="h-display">Welcher Befehl hilft mir gerade?</h1>
       <p class="lede">Wähle eine Aufgabe und finde den Befehl für dein Tool. Die Liste zeigt den Stand auf GitHub. Im npm-Paket können Befehle fehlen.</p>
 
@@ -138,8 +138,8 @@
 
       <h2 class="small" id="want-h">Ich will &hellip;</h2>
       <ul class="tiles" aria-labelledby="want-h">
-        <li><a class="tile" href="#clarify"><span class="tile-title">Eine Idee klären</span><span class="tile-hint">/brainstorm, /grill, /deepen</span></a></li>
-        <li><a class="tile" href="#start-project"><span class="tile-title">Ein Projekt starten</span><span class="tile-hint">/bootstrap, /plan new</span></a></li>
+        <li><a class="tile" href="#clarify"><span class="tile-title">Eine Idee klären</span><span class="tile-hint">/brainstorm, /grill, /prototype</span></a></li>
+        <li><a class="tile" href="#start-project"><span class="tile-title">Ein Projekt starten</span><span class="tile-hint">/bootstrap, /plan new, /wizard</span></a></li>
         <li><a class="tile" href="#plan-feature"><span class="tile-title">Eine Funktion planen</span><span class="tile-hint">/plan feature</span></a></li>
         <li><a class="tile" href="#build"><span class="tile-title">Bauen</span><span class="tile-hint">/session, /go, /close</span></a></li>
         <li><a class="tile" href="#maintain"><span class="tile-title">Pflegen</span><span class="tile-hint">/session housekeeping, /backlog</span></a></li>
@@ -155,10 +155,11 @@
         <table class="rule-table">
           <caption class="sr">Welche Session du startest</caption>
           <tbody>
-            <tr><th scope="row">Weißt du genau, was du bauen willst?</th><td><a href="#session"><code>/session feature</code></a></td></tr>
-            <tr><th scope="row">Noch unsicher, was du bauen willst?</th><td>Erst <a href="#plan"><code>/plan feature</code></a></td></tr>
-            <tr><th scope="row">Große oder unklare Änderung?</th><td><a href="#session"><code>/session deep</code></a></td></tr>
-            <tr><th scope="row">Aufräumen?</th><td><a href="#session"><code>/session housekeeping</code></a></td></tr>
+            <tr><th scope="row">Weißt du genau, was du bauen willst?</th><td><a href="#session"><code>/session-orchestrator:session feature</code></a></td></tr>
+            <tr><th scope="row">Noch unsicher, was du bauen willst?</th><td>Erst <a href="#plan"><code>/session-orchestrator:plan feature</code></a></td></tr>
+            <tr><th scope="row">Große oder unklare Änderung?</th><td><a href="#session"><code>/session-orchestrator:session deep</code></a></td></tr>
+            <tr><th scope="row">Keine Ahnung, was als Nächstes kommt?</th><td><a href="#using-orchestrator"><code>/using-orchestrator</code></a></td></tr>
+            <tr><th scope="row">Aufräumen?</th><td><a href="#session"><code>/session-orchestrator:session housekeeping</code></a></td></tr>
           </tbody>
         </table>
         <p><b>Unsicher, wie groß es ist?</b> Fang mit <code>/session-orchestrator:session feature</code> an. Wirkt der vorgeschlagene Plan größer als gedacht, fang neu mit <code>/session-orchestrator:session deep</code> an. Auf Codex wählst du dieselben Befehle als Skills, zum Beispiel <code>$session-orchestrator:session feature</code>.</p>
@@ -183,8 +184,8 @@
   <div class="cmd-filter" id="cmd-filter-box" hidden>
     <label for="cmd-filter">Befehle filtern</label>
     <input type="search" id="cmd-filter" autocomplete="off" spellcheck="false" placeholder="zum Beispiel: test, issues, commit" aria-describedby="cmd-count">
-    <p class="cmd-count" id="cmd-count" role="status" aria-live="polite">36 von 36 Befehlen</p>
-    <p class="cmd-empty" id="cmd-empty" hidden>Kein Befehl passt. Leere das Feld, um alle 36 zu sehen.</p>
+    <p class="cmd-count" id="cmd-count" role="status" aria-live="polite">40 von 40 Befehlen</p>
+    <p class="cmd-empty" id="cmd-empty" hidden>Kein Befehl passt. Leere das Feld, um alle 40 zu sehen.</p>
   </div>
 
   <section class="cmd-group" id="start-here" aria-labelledby="start-here-h">
@@ -248,10 +249,10 @@
       <dt>Modi</dt><dd><ul class="modes"><li><code>new</code> ein neues Projekt: legt auch das Repository an und committet</li><li><code>feature</code> eine Funktion: PRD und Issues</li><li><code>retro</code> auf eine abgeschlossene Phase zurückschauen</li></ul></dd>
       <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:plan [new|feature|retro]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:plan feature</code></dd><dt>Cursor</dt><dd><code>/plan feature</code></dd><dt>Pi</dt><dd><code>/plan</code></dd></dl></dd>
       <dt>Wirkung</dt><dd><span class="touch touch-issues">Öffnet Issues</span> <span class="asks">fragt vorher</span> <span class="touch-note">schreibt das PRD oder die Retro; <code>new</code> legt auch ein Repository an und committet</span></dd>
-      <dt>Braucht</dt><dd>/bootstrap ist erledigt. <code>/plan new</code> nutzt <code>plan-baseline-path</code>, wenn gesetzt, sonst die mitgelieferten Vorlagen; <code>feature</code> und <code>retro</code> brauchen es nie.</dd>
+      <dt>Braucht</dt><dd>/bootstrap ist erledigt. <code>new</code> nutzt <code>plan-baseline-path</code>, wenn gesetzt, sonst die mitgelieferten Vorlagen; <code>feature</code> und <code>retro</code> brauchen es nie.</dd>
       <dt>Welcher</dt><dd>Nur eine Idee: <code>/brainstorm</code>. Umfang bekannt: <code>/session-orchestrator:plan feature</code>. Ganz klar: <code>/session-orchestrator:session feature</code>. Das PRD landet standardmäßig in <code>docs/prd/</code> (<code>plan-prd-location</code>).</dd>
       <dt>Beispiel</dt><dd>Tippe <code>/session-orchestrator:plan feature</code>. Beantworte die erste Frage (was gebaut werden soll) mit deiner Aufgabe, zum Beispiel „Füge der Rechnungsliste einen CSV-Export hinzu“. Das PRD wird nach <code>docs/prd/YYYY-MM-DD-&lt;feature-name&gt;.md</code> geschrieben.</dd>
-      <dt>Danach</dt><dd>Wenn du willst, prüfe das PRD mit <code>/grill</code>, dann baust du es mit <code>/session-orchestrator:session feature</code>. Soll die Arbeit laufen, bis die Kriterien erfüllt sind, macht <code>/plan</code> daraus einen Abnahme-Vertrag, den du mit dem PRD freigibst, und gibt dafür eine <code>/goal</code>-Zeile aus.</dd>
+      <dt>Danach</dt><dd>Wenn du willst, prüfe das PRD mit <code>/grill</code>, dann baust du es mit <code>/session-orchestrator:session feature</code>. Soll die Arbeit laufen, bis die Kriterien erfüllt sind, macht <code>/session-orchestrator:plan</code> daraus einen Abnahme-Vertrag, den du mit dem PRD freigibst, und gibt dafür eine <code>/goal</code>-Zeile aus.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/plan/SKILL.md">Quelle: skills/plan/SKILL.md</a></p>
     </article>
@@ -311,6 +312,30 @@
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/deepen/SKILL.md">Quelle: skills/deepen/SKILL.md</a></p>
     </article>
+    <article class="cmd-card" id="using-orchestrator" data-command="using-orchestrator">
+      <h3><a class="cmd-name" href="#using-orchestrator"><code>/using-orchestrator</code></a></h3>
+      <dl class="cmd-facts">
+      <dt>Wann</dt><dd>Du weißt nicht, welcher Befehl als Nächstes dran ist.</dd>
+      <dt>Du bekommst</dt><dd>Einen Befehl und einen Satz dazu, gestützt auf offene Session, Änderungen, Pläne und Issues.</dd>
+      <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:using-orchestrator</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:using-orchestrator</code></dd><dt>Cursor</dt><dd><code>/using-orchestrator</code></dd><dt>Pi</dt><dd><code>/using-orchestrator</code></dd></dl></dd>
+      <dt>Wirkung</dt><dd><span class="touch touch-read">Liest nur</span> <span class="touch-note">nennt den Befehl und führt nichts aus</span></dd>
+      <dt>Braucht</dt><dd>Nichts.</dd>
+      <dt>Danach</dt><dd>Tippe den genannten Befehl.</dd>
+      </dl>
+      <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/using-orchestrator/SKILL.md">Quelle: skills/using-orchestrator/SKILL.md</a></p>
+    </article>
+    <article class="cmd-card" id="prototype" data-command="prototype">
+      <h3><a class="cmd-name" href="#prototype"><code>/prototype</code></a></h3>
+      <dl class="cmd-facts">
+      <dt>Wann</dt><dd>Eine Frage lässt sich leichter durch Ausprobieren klären als durch Reden: ein Ablauf, ein Aussehen, oder ob etwas überhaupt geht.</dd>
+      <dt>Du bekommst</dt><dd>Wegwerf-Code für genau diese Frage: eine klickbare Seite, drei verschiedene Entwürfe oder ein kleines Skript.</dd>
+      <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:prototype [question]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:prototype</code></dd><dt>Cursor</dt><dd><code>/prototype</code></dd><dt>Pi</dt><dd><code>/prototype</code></dd></dl></dd>
+      <dt>Wirkung</dt><dd><span class="touch touch-files">Ändert Dateien</span> <span class="asks">fragt vorher</span> <span class="touch-note">schreibt nur in einen eigenen Ordner, den Git ignoriert</span></dd>
+      <dt>Braucht</dt><dd>Eine klare Frage.</dd>
+      <dt>Danach</dt><dd>Die Antwort kommt als ein Satz in deine Notiz. Dann <code>/session-orchestrator:plan feature</code>. Auf dem Prototyp wird nie weitergebaut.</dd>
+      </dl>
+      <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/prototype/SKILL.md">Quelle: skills/prototype/SKILL.md</a></p>
+    </article>
     </div>
   </section>
 
@@ -343,6 +368,18 @@
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/harness-audit/SKILL.md">Quelle: skills/harness-audit/SKILL.md</a></p>
     </article>
+    <article class="cmd-card" id="wizard" data-command="wizard">
+      <h3><a class="cmd-name" href="#wizard"><code>/wizard</code></a></h3>
+      <dl class="cmd-facts">
+      <dt>Wann</dt><dd>Die nächsten Schritte kannst nur du machen: eine Domain kaufen, ein Konto anlegen, einen API-Schlüssel erzeugen.</dd>
+      <dt>Du bekommst</dt><dd>Ein Skript, das dich hindurchführt und jeden Wert dorthin legt, wo er hingehört. Du startest es in deinem eigenen Terminal, der Agent sieht nie einen Wert.</dd>
+      <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:wizard [setup-goal]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:wizard</code></dd><dt>Cursor</dt><dd><code>/wizard</code></dd><dt>Pi</dt><dd><code>/wizard</code></dd></dl></dd>
+      <dt>Wirkung</dt><dd><span class="touch touch-files">Ändert Dateien</span> <span class="asks">fragt vorher</span> <span class="touch-note">das Skript schreibt .env.local und maskierte CI-Variablen und fragt, bevor es etwas ersetzt</span></dd>
+      <dt>Braucht</dt><dd>Git muss <code>.env.local</code> und <code>.env.*.local</code> ignorieren.</dd>
+      <dt>Danach</dt><dd>Weiter mit <code>/session-orchestrator:session</code>.</dd>
+      </dl>
+      <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/wizard/SKILL.md">Quelle: skills/wizard/SKILL.md</a></p>
+    </article>
     </div>
   </section>
 
@@ -359,7 +396,7 @@
       <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:write-executable-plan</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:write-executable-plan</code></dd><dt>Cursor</dt><dd><code>/write-executable-plan</code></dd><dt>Pi</dt><dd><code>/write-executable-plan</code></dd></dl></dd>
       <dt>Wirkung</dt><dd><span class="touch touch-files">Ändert Dateien</span> <span class="touch-note">eine Plan-Datei; lehnt Platzhalter wie TBD oder TODO ab</span></dd>
       <dt>Braucht</dt><dd>/bootstrap ist erledigt, dazu ein freigegebenes PRD (aus /plan feature) oder eine Spezifikation (aus /brainstorm).</dd>
-      <dt>Danach</dt><dd>Baue ihn in <code>/session</code>.</dd>
+      <dt>Danach</dt><dd>Baue ihn in <code>/session-orchestrator:session</code>.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/write-executable-plan/SKILL.md">Quelle: skills/write-executable-plan/SKILL.md</a></p>
     </article>
@@ -375,7 +412,7 @@
       <h3><a class="cmd-name" href="#autopilot"><code>/autopilot</code></a></h3>
       <dl class="cmd-facts">
       <dt>Wann</dt><dd>Mehrere volle Sessions sollen von selbst laufen, während du weg bist.</dd>
-      <dt>Du bekommst</dt><dd>Wiederholte Schleifen aus Start, Plan, Bauen und Abschluss. 10 eingebaute Abbruchbedingungen können es beenden; jeder Lauf steht in autopilot.jsonl.</dd>
+      <dt>Du bekommst</dt><dd>Wiederholte Schleifen aus Start, Plan, Bauen und Abschluss. 10 eingebaute Abbruchbedingungen können es beenden; jeder Lauf steht in autopilot.jsonl. Es läuft aus: Nimm für neue Arbeit <code>/goal</code> und <code>/loop</code> von Claude Code. Diese Abbruchbedingungen haben sie nicht.</dd>
       <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:autopilot [--headless] [--max-sessions=N] [--max-hours=H] [--dry-run]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:autopilot</code></dd><dt>Cursor</dt><dd><code>/autopilot</code></dd><dt>Pi</dt><dd><code>/autopilot</code></dd></dl></dd>
       <dt>Wirkung</dt><dd><span class="touch touch-commits">Committet</span> <span class="touch-note">ändert und committet wie /go und /close; --dry-run führt nichts aus</span></dd>
       <dt>Braucht</dt><dd>Starte es auf oberster Ebene, nie in einer laufenden Session. --headless braucht eine Anmeldung bei <code>claude -p</code>.</dd>
@@ -411,7 +448,7 @@
       <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:backlog [path | group/name]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:backlog</code></dd><dt>Cursor</dt><dd><code>/backlog</code></dd><dt>Pi</dt><dd><code>/backlog</code></dd></dl></dd>
       <dt>Wirkung</dt><dd><span class="touch touch-issues">Öffnet Issues</span> <span class="asks">fragt vorher</span> <span class="touch-note">die Prüfung liest nur; Labels, Kommentare und Issues ändern sich nur bei Vorschlägen, die du freigibst</span></dd>
       <dt>Braucht</dt><dd>Ein GitLab-Repository. GitHub wird noch nicht unterstützt.</dd>
-      <dt>Danach</dt><dd>Greife die bereiten Issues in <code>/session</code> auf.</dd>
+      <dt>Danach</dt><dd>Greife die bereiten Issues in <code>/session-orchestrator:session</code> auf.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/backlog/SKILL.md">Quelle: skills/backlog/SKILL.md</a></p>
     </article>
@@ -447,7 +484,7 @@
       <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:repo-audit</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:repo-audit</code></dd><dt>Cursor</dt><dd><code>/repo-audit</code></dd><dt>Pi</dt><dd><code>/repo-audit</code></dd></dl></dd>
       <dt>Wirkung</dt><dd><span class="touch touch-files">Ändert Dateien</span> <span class="touch-note">nur ein Bericht, behebt nie etwas; schreibt eine JSON-Datei nach .orchestrator/metrics/</span></dd>
       <dt>Braucht</dt><dd>Nichts. Argumente werden ignoriert.</dd>
-      <dt>Danach</dt><dd>Behebe durchgefallene Kategorien in <code>/session housekeeping</code>.</dd>
+      <dt>Danach</dt><dd>Behebe durchgefallene Kategorien in <code>/session-orchestrator:session housekeeping</code>.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/repo-audit/SKILL.md">Quelle: skills/repo-audit/SKILL.md</a></p>
     </article>
@@ -459,7 +496,7 @@
       <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:security [status|deps|posture|agent-setup|review] [--ref &lt;commit&gt;]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:security</code></dd><dt>Cursor</dt><dd><code>/security</code></dd><dt>Pi</dt><dd><code>/security</code></dd></dl></dd>
       <dt>Wirkung</dt><dd><span class="touch touch-read">Liest nur</span> <span class="touch-note">schlägt Behebungen vor, ändert nichts; zeichnet ein Ereignis auf</span></dd>
       <dt>Braucht</dt><dd>Nichts. Ohne Modus läuft <code>status</code>.</dd>
-      <dt>Danach</dt><dd>Übernimm die Vorschläge, denen du zustimmst, zum Beispiel in <code>/session housekeeping</code>.</dd>
+      <dt>Danach</dt><dd>Übernimm die Vorschläge, denen du zustimmst, zum Beispiel in <code>/session-orchestrator:session housekeeping</code>.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/security/SKILL.md">Quelle: skills/security/SKILL.md</a></p>
     </article>
@@ -474,6 +511,18 @@
       <dt>Danach</dt><dd>Entscheide selbst über die Kandidaten für Retire und Demote.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/sunset-review/SKILL.md">Quelle: skills/sunset-review/SKILL.md</a></p>
+    </article>
+    <article class="cmd-card" id="writing-for-agents" data-command="writing-for-agents">
+      <h3><a class="cmd-name" href="#writing-for-agents"><code>/writing-for-agents</code></a></h3>
+      <dl class="cmd-facts">
+      <dt>Wann</dt><dd>Ein Skill, eine Agent-Datei oder <code>AGENTS.md</code> ist lang geworden, und Agenten übersehen die Hälfte.</dd>
+      <dt>Du bekommst</dt><dd>Einen kürzeren Text, in dem jeder Satz etwas am Verhalten ändert. Regeln aus echten Vorfällen bleiben.</dd>
+      <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:writing-for-agents [file-path]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:writing-for-agents</code></dd><dt>Cursor</dt><dd><code>/writing-for-agents</code></dd><dt>Pi</dt><dd><code>/writing-for-agents</code></dd></dl></dd>
+      <dt>Wirkung</dt><dd><span class="touch touch-files">Ändert Dateien</span> <span class="touch-note">ändert die Datei, die du nennst; Einzelheiten können in eine Begleitdatei wandern</span></dd>
+      <dt>Braucht</dt><dd>Eine Datei.</dd>
+      <dt>Danach</dt><dd>Lies den Unterschied, dann committe ihn.</dd>
+      </dl>
+      <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/writing-for-agents/SKILL.md">Quelle: skills/writing-for-agents/SKILL.md</a></p>
     </article>
     </div>
   </section>
@@ -503,7 +552,7 @@
       <dt>Eingabe</dt><dd><dl class="forms"><dt>Claude Code</dt><dd><code>/session-orchestrator:discovery [all|code|infra|ui|arch|session|audit|vault|feature]</code></dd><dt>Codex</dt><dd><code>$session-orchestrator:discovery code</code></dd><dt>Cursor</dt><dd><code>/discovery code</code></dd><dt>Pi</dt><dd><code>/discovery</code></dd></dl></dd>
       <dt>Wirkung</dt><dd><span class="touch touch-issues">Öffnet Issues</span> <span class="asks">fragt vorher</span> <span class="touch-note">schaut nur, ohne etwas zu ändern; öffnet Issues nur für Funde, die du bestätigst</span></dd>
       <dt>Braucht</dt><dd>/bootstrap ist erledigt. --since und --full lassen sich nicht kombinieren.</dd>
-      <dt>Danach</dt><dd>Greife die neuen Issues in <code>/session</code> auf.</dd>
+      <dt>Danach</dt><dd>Greife die neuen Issues in <code>/session-orchestrator:session</code> auf.</dd>
       </dl>
       <p class="cmd-src"><a href="https://github.com/Kanevry/session-orchestrator/blob/main/skills/discovery/SKILL.md">Quelle: skills/discovery/SKILL.md</a></p>
     </article>
@@ -760,9 +809,9 @@ expires-at: 2027-01-12</code></pre></li>
     <h2 id="background-h">Passiert im Hintergrund</h2>
     <p class="group-lede">Diese tippst du nie. Sie laufen, wenn ein Befehl sie braucht.</p>
     <details class="bg-detail">
-      <summary>23 interne Skills</summary>
+      <summary>22 interne Skills</summary>
       <p>Bausteine, die die Befehle oben aufrufen, zum Beispiel <code>session-start</code> für <code>/session</code> und <code>wave-executor</code> für <code>/go</code>.</p>
-      <ul class="chips"><li><code>claude-md-drift-check</code></li><li><code>convergence-monitoring</code></li><li><code>docs-orchestrator</code></li><li><code>ecosystem-health</code></li><li><code>frontmatter-guard</code></li><li><code>gitlab-ops</code></li><li><code>gitlab-portfolio</code></li><li><code>hook-development</code></li><li><code>mcp-builder</code></li><li><code>mode-selector</code></li><li><code>npm-publish</code></li><li><code>peekaboo-driver</code></li><li><code>playwright-driver</code></li><li><code>quality-gates</code></li><li><code>remote-offload</code></li><li><code>session-end</code></li><li><code>session-plan</code></li><li><code>session-start</code></li><li><code>test-runner</code></li><li><code>using-orchestrator</code></li><li><code>vault-mirror</code></li><li><code>vault-sync</code></li><li><code>wave-executor</code></li></ul>
+      <ul class="chips"><li><code>claude-md-drift-check</code></li><li><code>convergence-monitoring</code></li><li><code>docs-orchestrator</code></li><li><code>ecosystem-health</code></li><li><code>frontmatter-guard</code></li><li><code>gitlab-ops</code></li><li><code>gitlab-portfolio</code></li><li><code>hook-development</code></li><li><code>mcp-builder</code></li><li><code>mode-selector</code></li><li><code>npm-publish</code></li><li><code>peekaboo-driver</code></li><li><code>playwright-driver</code></li><li><code>quality-gates</code></li><li><code>remote-offload</code></li><li><code>session-end</code></li><li><code>session-plan</code></li><li><code>session-start</code></li><li><code>test-runner</code></li><li><code>vault-mirror</code></li><li><code>vault-sync</code></li><li><code>wave-executor</code></li></ul>
     </details>
     <details class="bg-detail">
       <summary>14 Agent-Rollen</summary>

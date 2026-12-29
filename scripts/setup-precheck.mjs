@@ -15,7 +15,7 @@ import {
   isDispatcherAutonomyBlockPresent, renderDispatcherAutonomyBlock, writeDispatcherAutonomyBlock,
 } from './lib/config/dispatcher-autonomy-capture.mjs';
 import { pluginRuleTargets, syncBootstrapRules } from './lib/baseline-archetypes.mjs';
-import { detectPlatform, resolveConfigFile } from './lib/platform.mjs';
+import { instructionPreference, typedCommand } from './lib/platform.mjs';
 import { spawnSync } from './lib/native-command.mjs';
 
 /** `git` in `cwd`; never throws. `LC_ALL=C` keeps the messages matched below stable. */
@@ -83,7 +83,7 @@ function initRefusal(root) {
   // git saw no repository here, so this entry is broken or a link: `git init`
   // would write through it, possibly outside the project.
   if (lstatSync(join(root, '.git'), { throwIfNoEntry: false })) {
-    return 'not a git repository, but a .git entry is already there. Repair or remove it, then run /session again';
+    return `not a git repository, but a .git entry is already there. Repair or remove it, then run ${typedCommand('session')} again`;
   }
   const entries = readdirSync(root, { withFileTypes: true });
   const isRepo = (path) => existsSync(join(root, path, '.git'));
@@ -247,7 +247,7 @@ async function applySetupDefaults({ repoRoot = process.cwd() } = {}) {
   }
 
   // The same detection parse-config reads the Session Config with.
-  const prefer = resolveConfigFile(detectPlatform(root)) === 'AGENTS.md' ? 'agents' : 'claude';
+  const prefer = instructionPreference(root);
   const found = resolveInstructionFile(root, { prefer });
   const configPath = found?.path ?? join(root, 'AGENTS.md');
   const lockPath = join(root, '.orchestrator', 'bootstrap.lock');
@@ -266,7 +266,7 @@ async function applySetupDefaults({ repoRoot = process.cwd() } = {}) {
   if (!hasConfig && found?.other && hasSessionConfig(found.other)) {
     return refuse(
       `the Session Config is in ${basename(found.other)}, but the plugin reads ${basename(configPath)} when both exist. ` +
-        'Merge them into one file, then run /session again',
+        `Merge them into one file, then run ${typedCommand('session')} again`,
     );
   }
   const unsafe = unsafeDestination(root, configPath);

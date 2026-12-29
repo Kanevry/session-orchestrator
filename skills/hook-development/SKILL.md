@@ -1,6 +1,7 @@
 ---
 name: hook-development
-description: Use when creating, modifying, or debugging Claude Code hooks — PreToolUse, PostToolUse, Stop, SubagentStop, SessionStart, SessionEnd, UserPromptSubmit, PreCompact, Notification. Covers the plugin `hooks/hooks.json` wrapper format vs. the user `settings.json` direct format, matchers, security patterns, `$CLAUDE_PLUGIN_ROOT` portability, lifecycle limitations, and debugging. Trigger on "add a hook", "validate tool use", "block dangerous commands", "enforce completion", "hook-based automation".
+description: >-
+  Use to create, change or debug Claude Code hooks: PreToolUse, PostToolUse, Stop, SessionStart and others, hooks.json and settings.json format, matchers, security patterns. Triggers: "add a hook", "validate tool use", "block dangerous commands".
 user-invocable: false
 model: sonnet
 ---
@@ -232,7 +233,7 @@ echo $file_path          # ❌ unquoted injection risk
 
 ### Timeouts
 
-Current defaults are 600 seconds for command/HTTP/MCP-tool hooks, 30 seconds for prompt hooks, and 60 seconds for agent hooks, with shorter defaults for some events. `SessionEnd` also has a shared time budget. Set a short explicit timeout appropriate to the hook; a timed-out `PreToolUse` command hook does not block the tool call.
+Current defaults are 600 seconds for command/HTTP/MCP-tool hooks, 30 seconds for prompt hooks, and 60 seconds for agent hooks, with shorter defaults for some events. `SessionEnd` also has a shared time budget. Set a short explicit timeout appropriate to the hook; a timed-out `PreToolUse` command hook does not block the tool call unless its entry sets `"onFailure": "block"`, as the three guard routes in this plugin's `hooks/hooks.json` do.
 
 ```json
 { "type": "command", "command": "...", "timeout": 10 }
@@ -339,7 +340,7 @@ The same two settings can live per host in `owner.yaml` (`hooks.profile`, `hooks
 
 - **`strict`** (`full` is the old name): all hooks run, every destructive-guard rule at its policy severity.
 - **`standard`** (default): strict minus `STANDARD_OFF_HOOKS` in `hooks/_lib/profile-gate.mjs`; the cases in `RELAXED_WARN_RULES` warn instead of block.
-- **`relaxed`** (#2090): the hooks of `standard`; additionally two measured destructive-guard cases warn and run instead of being denied: a truncating redirect onto an unmodified tracked file, and plain `git reset --hard` on a clean tree (`redirectCaseClass` / `resetHardCaseClass` in `hooks/pre-bash-destructive-guard.mjs` are the authority). Every other blocking case of the shipped policy is denied (policy `warn` rules still only warn, and a rule a repo adds in its own overlay with `class: recoverable` warns as a whole), including a commit or push from a worktree without git hooks; a rule class of `irreversible` is the default when a rule carries none. `owner.yaml` may select it; the key `allow-destructive-ops` in the instruction file no longer relaxes anything (#2089).
+- **`relaxed`** (#2090): the hooks of `standard`; additionally every destructive-guard rule or case of class `recoverable` warns and runs instead of being denied. That is the `class` in `.orchestrator/policy/blocked-commands.json` (e.g. `git stash`, `git push --no-verify`) plus two measured cases: a truncating redirect onto an unmodified tracked file, and plain `git reset --hard` on a clean tree (`redirectCaseClass` / `resetHardCaseClass` in `hooks/pre-bash-destructive-guard.mjs` are the authority). Every blocking case of class `irreversible` is still denied (policy `warn` rules still only warn), including a commit or push from a worktree without git hooks; a rule class of `irreversible` is the default when a rule carries none. `owner.yaml` may select it; the key `allow-destructive-ops` in the instruction file no longer relaxes anything (#2089).
 - **`minimal`**: only `on-session-start` + `pre-bash-destructive-guard` (rules as in `standard`).
 - **`off`**: no hooks run.
 

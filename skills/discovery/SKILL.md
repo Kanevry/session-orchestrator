@@ -7,11 +7,8 @@ model: sonnet
 model-preference: sonnet
 model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-sonnet-4-6
-description: >
-  Use this skill when running systematic quality discovery and issue detection. Runs modular probes
-  adapted to the project's tech stack, presents findings interactively
-  for user triage, and creates VCS issues for confirmed problems.
-  Invoked standalone via /discovery or embedded in session-end.
+description: >-
+  Use to search a project for quality problems with probes that fit its stack (code, infra, UI, docs, tests), sort the findings with the user and file the confirmed ones as issues. Triggers: /discovery, "find quality issues". Also runs at session-end.
 ---
 
 # Discovery Skill
@@ -165,7 +162,7 @@ AskUserQuestion({
 
   - **"Inline synthesis"** → append a `### Judgment Topics (non-verified)` section to the discovery report. For each collected topic, write a brief candidate outcome/opportunity sketch (Teresa Torres OST framing) and, where a persona angle is evident, a one-line persona note — every line explicitly labeled `(non-verified sketch)`. This is prose synthesis, never a probe finding.
   - **"Route to /brainstorm"** → append the same `### Judgment Topics (non-verified)` section, but render each topic as a one-line pointer plus the recommendation to invoke `/brainstorm` with the collected topic context pre-filled as its initial prompt. Do not auto-invoke `/brainstorm` — surface the recommendation and let the operator trigger it.
-  - **"Route to /plan feature"** → same rendering as the `/brainstorm` branch above, pointing at `/plan feature` with the collected topic context pre-filled instead.
+  - **"Route to /plan feature"** → same rendering as the `/brainstorm` branch above, pointing at `/session-orchestrator:plan feature` with the collected topic context pre-filled instead.
 
   **Invariant (PRD §4 Non-Goals) — holds across all three sub-branches above:** judgment items are report-appendix ONLY — they MUST NOT become findings, MUST NOT pass through Phase 4 verification, and MUST NOT produce issues in Phase 6.
 - **"Route out"** → remove `feature` from the active scope set. Do NOT run the feature probes. Recommend the operator invoke `/brainstorm` or `/grill` after this run (name whichever fits the operator's question), then continue to Phase 3 with the remaining scopes — or, if `feature` was the ONLY requested scope, stop after reporting: "Feature scope routed out — no probes to run. Invoke /brainstorm or /grill directly."

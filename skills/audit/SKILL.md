@@ -1,6 +1,9 @@
 ---
 name: audit
-description: Use when choosing a quality scan of code, a repository, its harness, tests or a public site.
+description: >
+  Quality scan: code, repository baseline check, harness score, public site
+  discoverability, SEO check of a site, audit the tests, prune the test suite,
+  is this test worth adding. "Tests prüfen", "Repo prüfen", "SEO prüfen".
 user-invocable: true
 argument-hint: "[code|repo|harness|tests|public] [args...]"
 model: inherit
@@ -8,16 +11,20 @@ model: inherit
 
 # Audit
 
-Use the first whitespace-delimited token of `$ARGUMENTS` as the mode. Keep the remaining text unchanged.
+> **Plugin root:** `${CLAUDE_PLUGIN_ROOT}`. Where unreplaced (Read tool, Codex, Cursor, Pi), resolve two levels above this file's directory and write that absolute path literally in commands.
 
-| Mode | Purpose | Skill |
+First token of `$ARGUMENTS` is the mode; keep the rest unchanged.
+
+| Mode | Purpose | Target |
 |---|---|---|
-| `code` | Run quality probes to find issues in the project (all probe categories unless a scope such as `ui` follows). | `session-orchestrator:discovery` |
-| `repo` | Check the repository against the baseline checklist. | `session-orchestrator:repo-audit` |
-| `harness` | Score the repository's agent setup against the harness rubric. | `session-orchestrator:harness-audit` |
-| `tests` | Assess which tests catch meaningful failures. | `session-orchestrator:test-audit` |
-| `public` | Check whether crawlers can discover the configured public site. | `session-orchestrator:public-audit` |
+| `code` | Quality probes (optional scope, e.g. `ui`). | Skill `session-orchestrator:discovery` (fallback `skills/discovery/SKILL.md`) |
+| `repo` | Repository baseline checklist. | `skills/repo-audit/SKILL.md` |
+| `harness` | Harness rubric score. | `skills/harness-audit/SKILL.md` |
+| `tests` | Gate, audit, or prune tests. | `skills/test-audit/SKILL.md` |
+| `public` | Public site discoverability. | `skills/public-audit/SKILL.md` |
 
-If the mode is missing or unknown, show all five modes with their one-line purposes and ask the user to choose via `AskUserQuestion`. If the tool allows only four options, group `repo` and `harness` and ask which one if selected. Without a question tool, use a numbered Markdown list with `(Recommended)` on the first option and accept a reply by number (AUQ-004.2). Wait for a choice. Never infer a mode; an unknown first token is dropped and only the text after it is passed on.
+No mode typed, but the request fits exactly one row ("audit the tests", "SEO check"): take that mode and say so in one line. Otherwise ask via `AskUserQuestion` with all five (if capped at four, group `repo` and `harness` and ask which if chosen; without a question tool, numbered list with `(Recommended)` first, accept a number, AUQ-004.2). With nobody to ask, name the five modes and stop. Never guess between two; drop an unknown first token and pass only what follows.
 
-Call the skill named in the chosen row through the `Skill` tool, with the remaining text as its arguments. Without a Skill tool, read `skills/<name>/SKILL.md` under the plugin root for the selected name after the colon and follow it with those arguments. The selected skill owns all further steps.
+For `code`, call `session-orchestrator:discovery` via `Skill` (fallback: read `skills/discovery/SKILL.md`). For the other four, read the file under the plugin root and follow it (`Skill` refuses `disable-model-invocation: true`), using the remaining text for `$ARGUMENTS` and the absolute plugin path for `${CLAUDE_PLUGIN_ROOT}`.
+
+End your answer with one line: `Next: /session-orchestrator:session` (Codex: `$` instead of `/`; Cursor, Pi: without the prefix) with the finding worth fixing first, or `Next: nothing to fix`.

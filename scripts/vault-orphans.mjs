@@ -15,15 +15,15 @@
  *   2  could not measure (no vault dir resolvable, not a git repo, git failed)
  */
 
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 
 import { findVaultOrphans } from './lib/session-end/vault-orphans.mjs';
 import { _parseVaultIntegration } from './lib/config/vault-integration.mjs';
 import { loadHostPaths } from './lib/config/host-paths.mjs';
 import { resolveVaultDir } from './lib/config.mjs';
-import { expandTilde } from './lib/common.mjs';
+import { expandTilde, resolveInstructionFile } from './lib/common.mjs';
+import { instructionPreference } from './lib/platform.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
 const HELP = `vault-orphans.mjs - name untracked vault files written since a session started (#1563)
@@ -70,16 +70,11 @@ const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2
  */
 function resolveDefaultVaultDir() {
   let content = '';
-  for (const name of ['CLAUDE.md', 'AGENTS.md']) {
-    const p = join(process.cwd(), name);
-    if (existsSync(p)) {
-      try {
-        content = readFileSync(p, 'utf8');
-        break;
-      } catch {
-        /* try the next file */
-      }
-    }
+  const root = process.cwd();
+  const prefer = instructionPreference(root);
+  const file = resolveInstructionFile(root, { prefer });
+  if (file) {
+    try { content = readFileSync(file.path, 'utf8'); } catch { /* use host settings */ }
   }
   const vi = _parseVaultIntegration(content);
   const value = resolveVaultDir(vi['vault-dir'], loadHostPaths()).value;

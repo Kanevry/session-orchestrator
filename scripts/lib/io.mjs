@@ -270,6 +270,7 @@ export async function readStdin(opts = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       controller.abort();
+      process.stdin.destroy(); // an open pipe would keep the process, and its answer, waiting
       reject(new Error(`io.mjs: readStdin timed out after ${TIMEOUT_MS / 1000} s`));
     }, TIMEOUT_MS);
 

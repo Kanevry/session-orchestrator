@@ -27,6 +27,18 @@ To update, run
 `npm i --prefix ~/.so-cursor --ignore-scripts session-orchestrator@latest`,
 then the setup command again in each project, and reload Cursor.
 
+### As a Cursor plugin
+
+The plugin includes slash commands, rules, skills, hooks and the MCP server. It is not listed in the Cursor Marketplace. To load it locally, run this from your project with the path to the package folder containing `.cursor-plugin/`.
+
+```bash
+cursor-agent --plugin-dir <folder>
+```
+
+This is for macOS, Linux and WSL. On Windows, the Cursor desktop app runs hook commands through PowerShell, which should not be able to read these commands, and Cursor would then block every command. That follows from the Cursor documentation and has not been tried. Work in WSL there. The per-project setup needs `sh` from Git for Windows on the PATH, and it has not been tried on native Windows either.
+
+Use the plugin or the per-project setup, not both. If both are present, session start and similar events are recorded once, but the checks before a command run twice, so one new issue can count twice against the issue budget. We have not verified the plugin in Cursor itself.
+
 ### From a clone
 
 If you already work from a clone, or want to change the plugin, use that instead:
@@ -125,7 +137,7 @@ Switch freely between Claude Code, Codex, and Cursor on the same project — all
 
 - **`/session` missing**: Confirm `.cursor/commands/session.md` exists. Reload Cursor. If this is another project, run the setup command from [Installation](#installation) again
 - **Rules not loading**: Ensure `.cursor/rules/` exists with `.mdc` files; `000-session-orchestrator.mdc` has `alwaysApply: true`
-- **Hooks not firing**: Confirm `.cursor/hooks.json` exists. Open Cursor Settings → Hooks. Restart Cursor if it was open during install.
+- **Hooks not firing**: Check `.cursor-plugin/hooks.json` in the plugin folder or `.cursor/hooks.json` for a per-project install. Open Cursor Settings → Hooks. Restart Cursor if it was open during install.
 - **No import-probe warning after an edit**: Cursor wires the probe through `postToolUse` and `afterFileEdit`; it still needs an eligible file and ESLint with the project's `no-undef` rule enabled for C1. The bridge returns the warning as `additional_context`; whether Cursor displays that field on a non-blocking event is not measured (`scripts/lib/cursor-hook-bridge.mjs`). See [import-probe coverage and ESLint troubleshooting](USER-GUIDE.md#import-probe-warnings-and-missing-eslint).
 - **`'node' not found` in hook PATH**: See README troubleshooting. `hooks/run-node.sh` resolves Homebrew/nvm Node.
 - **State files not created**: Check `.cursor/` is writable

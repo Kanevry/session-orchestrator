@@ -28,7 +28,7 @@ If an `exclusive`-class session is also active, the Exclusive-Conflict AUQ takes
 </SOFT-GATE>
 
 **Always-OK class** (`discovery`, `evolve`, `plan`, `repo-audit`, `portfolio`, `backlog`):
-The preamble passes through with zero AUQ regardless of other active sessions. Read-only modes never conflict.
+The preamble passes through with zero AUQ regardless of other active sessions. These modes only read, or write one new file after approval (`backlog`: `docs/out-of-scope/<slug>.md`).
 
 ## Identity Binding for `findPeers` (#1085)
 

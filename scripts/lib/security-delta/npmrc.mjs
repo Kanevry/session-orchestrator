@@ -91,7 +91,9 @@ function iniUnquote(raw) {
 }
 
 /**
- * Fold the registry lines of one `.npmrc` text into the policy. Values are parsed, never echoed (SEC-008).
+ * The `[key, value]` pairs of one `.npmrc` text in file order; the last one of
+ * a key wins, so `new Map(npmrcEntries(text))` is what npm sees. A key without
+ * `=` is `true`. Values are never echoed (SEC-008).
  *
  * Lines are read with npm's `ini` semantics (#1788 review — a quoted
  * `"@scope:registry"` key was ignored here while npm honoured it): comment
@@ -99,17 +101,18 @@ function iniUnquote(raw) {
  * unquoted by `iniUnquote`, a trailing `[]` marks an array key, and every key
  * after a `[section]` header belongs to that section — npm reads registry
  * config from the top level only, so section keys are ignored.
- * Fail closed: npm expands an unescaped `${VAR}` in a key from the environment
- * at install time, so such a key may become any `@scope:registry`; it makes
- * the default registry private.
  * Ceiling (BV-004): a hand port of `ini` `decode`/`unsafe` plus the
  * `@npmcli/config` envReplace trigger — `ini` is only a transitive dependency,
  * so it is not imported. Revisit when npm changes its npmrc grammar or `ini`
  * becomes a direct dependency (then call `ini.decode`).
+ *
+ * @param {string} text
+ * @returns {[string, string][]}
  */
-function applyNpmrcText(policy, text) {
+export function npmrcEntries(text) {
+  const entries = [];
   let inSection = false;
-  for (const line of String(text).split(/[\r\n]+/)) {
+  for (const line of String(text ?? '').split(/[\r\n]+/)) {
     if (!line || /^\s*[;#]/.test(line) || /^\s*$/.test(line)) continue;
     if (/^\[[^\]]*\]\s*$/.test(line)) {
       inSection = true;
@@ -119,11 +122,24 @@ function applyNpmrcText(policy, text) {
     if (!m || inSection) continue;
     let key = iniUnquote(m[1]);
     if (key.length > 2 && key.endsWith('[]')) key = key.slice(0, -2);
+    entries.push([key, m[2] === undefined ? 'true' : iniUnquote(m[3])]);
+  }
+  return entries;
+}
+
+/**
+ * Fold the registry lines of one `.npmrc` text into the policy.
+ * Fail closed: npm expands an unescaped `${VAR}` in a key from the environment
+ * at install time, so such a key may become any `@scope:registry`; it makes
+ * the default registry private.
+ */
+function applyNpmrcText(policy, text) {
+  for (const [key, value] of npmrcEntries(text)) {
     if (!key.startsWith('//') && /(?<!\\)\$\{[^${}]+\}/.test(key)) {
       policy.privateDefaultRegistry = true; // env-substituted key: its scope is unknowable here
       continue;
     }
-    if (m[2] !== undefined) applyEntry(policy, key.replace(/\s+/g, ''), iniUnquote(m[3]));
+    applyEntry(policy, key.replace(/\s+/g, ''), value);
   }
 }
 

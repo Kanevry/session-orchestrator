@@ -80,7 +80,7 @@ Cursor / Pi on native Windows. WSL counts as Linux.
 | **Git and a git repository** | Required. | Read session-start repository state or use git-based workflow operations. <!-- sources: hooks/on-session-start.mjs:605-612; scripts/lib/quality-gate.mjs:403-468 --> |
 | **A coding agent** | Required: Claude Code, Codex CLI, Cursor IDE or Pi; use the matching setup guide below. | Load commands, skills and platform integration. <!-- sources: package.json:4,112-121; .claude-plugin/plugin.json:5; scripts/codex-install.mjs:1-18; scripts/cursor-install.mjs:3-9; scripts/pi-install.mjs:1-18 --> |
 | **Codex CLI version** | Feature requirement for the Codex route: **0.160 or later**, **0.177.1 or later with a ChatGPT account**, as documented in its setup guide. | Use the documented marketplace installation route. <!-- source: docs/codex-setup.md:7-8,37-56 --> |
-| **Claude Code plugin support** | Required for the Claude Code route; **no minimum version is declared** in `package.json` or `.claude-plugin/plugin.json`. | Use `/plugin` installation and the Claude Code hooks. <!-- sources: package.json:25-27; .claude-plugin/plugin.json:1-19; hooks/hooks.json:6-18 --> |
+| **Claude Code plugin support** | Required for the Claude Code route; **no minimum version is declared** in `package.json` or `.claude-plugin/plugin.json`. Before 2.1.119 Claude Code may load none of the hooks, because it does not know one of the hook events. | Use `/plugin` installation and the Claude Code hooks. <!-- sources: package.json:25-27; .claude-plugin/plugin.json:1-19; hooks/hooks.json:6-18 --> |
 | **POSIX sh** | Required for shell-wrapped hooks; Claude Code on Windows uses `sh` from Git for Windows. | Launch the configured hook wrappers, including scope and destructive-command guards. <!-- sources: hooks/hooks.json:14,49,69; hooks/run-node.sh:1-29 --> |
 | **npm** | Required for the Cursor install, for clone-based dependency setup and manual dependency repair; expose it on the harness PATH. | Install missing packages, run npm scripts or update a local clone. <!-- sources: package.json:64-78; scripts/self-update.mjs:200,299; mcp/servers.json:8 --> |
 | **Runtime Node packages** | Required, installed from `package.json`: `@babel/parser`, `ajv`, `js-yaml`, `mdast-util-to-string`, `remark-parse`, `unified`, `yaml`, `zod`, `zx`. | Load scripts importing these parsers, validators and utilities. No separate global installation is needed. <!-- source: package.json:94-104 --> |
@@ -353,8 +353,9 @@ in the Claude Code prompt. Send each command separately.
 3. Review the proposed plan. Run `/session-orchestrator:go` only when you agree.
 4. When the work is done, run `/session-orchestrator:close` to verify and commit it.
 
-If `/session housekeeping` returns `Unknown command`, try
-`/session-orchestrator:session housekeeping`. If that also fails, check in
+`/session`, `/plan` and `/debug` belong to Claude Code itself (measured with 2.1.358, 2026-12-29):
+type `/session-orchestrator:session housekeeping`, `/session-orchestrator:plan` and
+`/session-orchestrator:debug`. If one of these returns `Unknown command`, check in
 `/plugin` that the full Session Orchestrator plugin is installed and enabled.
 
 ### Headless Claude Code (`claude -p`): two commands need the namespaced form

@@ -121,18 +121,25 @@ if (mcpPath && mcpPath.endsWith('.json')) {
   }
 }
 
-// The Codex and Cursor manifests may point `mcpServers` at a file of their own; nothing
-// else parses it (their contract checks only that the path exists).
+// Codex and Cursor may ship separate MCP files. Cursor also names a hook file.
 for (const manifestRel of ['.codex-plugin/plugin.json', '.cursor-plugin/plugin.json']) {
   const manifestAbs = join(pluginRoot, manifestRel);
   if (!existsSync(manifestAbs)) continue;
-  let foreignPath = '';
+  let manifest;
   try {
-    const value = JSON.parse(readFileSync(manifestAbs, 'utf8')).mcpServers;
-    if (typeof value === 'string') foreignPath = value;
+    manifest = JSON.parse(readFileSync(manifestAbs, 'utf8'));
   } catch {
     // An unparsable manifest is the manifest validator's finding, not this check's.
+    continue;
   }
+  if (manifestRel === '.cursor-plugin/plugin.json' && typeof manifest?.hooks === 'string') {
+    if (isValidJson(join(pluginRoot, manifest.hooks))) {
+      pass(`${manifestRel} hooks file is valid JSON: ${manifest.hooks}`);
+    } else {
+      fail(`${manifestRel} hooks file is missing or not valid JSON: ${manifest.hooks}`);
+    }
+  }
+  const foreignPath = typeof manifest?.mcpServers === 'string' ? manifest.mcpServers : '';
   if (!foreignPath.endsWith('.json')) continue;
   const foreignAbs = join(pluginRoot, foreignPath.replace(/^\.\//, ''));
   if (!existsSync(foreignAbs) || !isValidJson(foreignAbs)) {

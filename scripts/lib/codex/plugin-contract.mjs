@@ -105,7 +105,7 @@ export const CODEX_NATIVE_EVENTS = new Set([
  * into the native set above.
  */
 const FORBIDDEN_CODEX_EVENTS = new Set(
-  ['SessionEnd', 'PostToolUseFailure', 'PostToolBatch', 'CwdChanged', 'Interrupt']
+  ['SessionEnd', 'PostToolUseFailure', 'PostToolBatch', 'CwdChanged', 'Interrupt', 'UserPromptExpansion']
     .filter((event) => !CODEX_NATIVE_EVENTS.has(event)),
 );
 

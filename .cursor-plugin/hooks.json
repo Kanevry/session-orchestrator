@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "sh \"$CURSOR_PLUGIN_ROOT/hooks/run-node.sh\" \"$CURSOR_PLUGIN_ROOT/scripts/lib/cursor-hook-bridge.mjs\" --event sessionStart --plugin"
+      }
+    ],
+    "sessionEnd": [
+      {
+        "command": "sh \"$CURSOR_PLUGIN_ROOT/hooks/run-node.sh\" \"$CURSOR_PLUGIN_ROOT/scripts/lib/cursor-hook-bridge.mjs\" --event sessionEnd --plugin"
+      }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "sh \"$CURSOR_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CURSOR_PLUGIN_ROOT/scripts/lib/cursor-hook-bridge.mjs\" --event beforeShellExecution --plugin",
+        "failClosed": true
+      }
+    ],
+    "afterShellExecution": [
+      {
+        "command": "sh \"$CURSOR_PLUGIN_ROOT/hooks/run-node.sh\" \"$CURSOR_PLUGIN_ROOT/scripts/lib/cursor-hook-bridge.mjs\" --event afterShellExecution --plugin"
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "sh \"$CURSOR_PLUGIN_ROOT/hooks/run-node.sh\" --fail-closed \"$CURSOR_PLUGIN_ROOT/scripts/lib/cursor-hook-bridge.mjs\" --event preToolUse --plugin",
+        "failClosed": true
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "sh \"$CURSOR_PLUGIN_ROOT/hooks/run-node.sh\" \"$CURSOR_PLUGIN_ROOT/scripts/lib/cursor-hook-bridge.mjs\" --event postToolUse --plugin"
+      }
+    ],
+    "afterFileEdit": [
+      {
+        "command": "sh \"$CURSOR_PLUGIN_ROOT/hooks/run-node.sh\" \"$CURSOR_PLUGIN_ROOT/scripts/lib/cursor-hook-bridge.mjs\" --event afterFileEdit --plugin"
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "sh \"$CURSOR_PLUGIN_ROOT/hooks/run-node.sh\" \"$CURSOR_PLUGIN_ROOT/scripts/lib/cursor-hook-bridge.mjs\" --event postToolUseFailure --plugin"
+      }
+    ],
+    "stop": [
+      {
+        "command": "sh \"$CURSOR_PLUGIN_ROOT/hooks/run-node.sh\" \"$CURSOR_PLUGIN_ROOT/scripts/lib/cursor-hook-bridge.mjs\" --event stop --plugin"
+      }
+    ],
+    "subagentStart": [
+      {
+        "command": "sh \"$CURSOR_PLUGIN_ROOT/hooks/run-node.sh\" \"$CURSOR_PLUGIN_ROOT/scripts/lib/cursor-hook-bridge.mjs\" --event subagentStart --plugin"
+      }
+    ],
+    "subagentStop": [
+      {
+        "command": "sh \"$CURSOR_PLUGIN_ROOT/hooks/run-node.sh\" \"$CURSOR_PLUGIN_ROOT/scripts/lib/cursor-hook-bridge.mjs\" --event subagentStop --plugin"
+      }
+    ]
+  }
+}

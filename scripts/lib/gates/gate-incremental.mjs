@@ -54,6 +54,10 @@ if (!testCmd) {
   process.exit(1);
 }
 
+/** Lines that name a failed test or sum up: vitest, jest, pytest, go test, TAP. */
+const FAILED_TEST_LINE = /^\s*(?:(?:--- )?FAIL(?:ED)?\b|[×✗\u2716●]\s|not ok\b|Tests?\b.*\bfailed)/;
+const ERROR_LINE = /^\s*\w*Error:/;
+
 const start = performance.now();
 
 // A skipped test run spawned nothing: `{ status: 'skip' }`, no kill keys.
@@ -65,7 +69,7 @@ let errors = [];
 // --- typecheck (always runs unless cmd is "skip") ---
 const tcResult = await runCheck(typecheckCmd, CHECK_OPTS);
 if (tcResult.status === 'fail') {
-  errors = errors.concat(extractErrorLinesJson(tcResult.output, /error TS\d+/));
+  errors = errors.concat(extractErrorLinesJson(tcResult.fullOutput ?? tcResult.output, /error TS\d+/));
 }
 
 // --- test (scoped to changed/specified files) ---
@@ -96,8 +100,12 @@ if (testCmd !== 'skip') {
     process.stderr.write('warn: No test files found for incremental run; skipping tests\n');
   }
   if (testResult.status === 'fail') {
-    const testErrors = extractErrorLinesJson(testResult.output, /(fail|error|FAIL)/i);
-    errors = errors.concat(testErrors);
+    // The failing test's own line often scrolled out of the output tail.
+    // Names first: a passing test may log more `Error:` lines than the list holds.
+    const named = extractErrorLinesJson(testResult.fullOutput, FAILED_TEST_LINE);
+    const messages = extractErrorLinesJson(testResult.fullOutput, ERROR_LINE);
+    const tail = named.length > 0 ? [] : extractErrorLinesJson(testResult.output, /(fail|error)/i);
+    errors = errors.concat(tail.length > 0 ? tail : [...named, ...messages].slice(0, 20));
   }
 }
 

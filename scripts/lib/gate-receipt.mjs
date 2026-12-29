@@ -83,7 +83,7 @@
  *   - C9 The pre-push reader accepts the any-node key (`gateDefinitionAnyNode`,
  *     the definition with `node: 'any'`), because the pre-push router already
  *     accepts a green run from any gate host regardless of its Node version
- *     (hosts measured 2026-11-03: m5 v26.13.0, win-wsl v24.21.0, M4 v24.22.1).
+ *     (hosts measured 2026-11-03: m5 v26.13.0, a WSL host v24.21.0, M4 v24.22.1).
  *     The Quality wave and session-end keep comparing the full definition, and
  *     only `pushed-tree` records carry `definition_any_node` (it has no other
  *     reader).

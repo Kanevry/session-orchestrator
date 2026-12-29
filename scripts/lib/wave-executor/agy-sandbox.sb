@@ -34,6 +34,7 @@
   (require-all
     (require-any (subpath (param "GEMINI")) (subpath (param "SHARED")))
     (require-not (literal (string-append (param "SHARED") "/antigravity-oauth-token")))
+    (require-not (literal (string-append (param "SHARED") "/antigravity-oauth-token-unified")))
     (require-not (literal (string-append (param "SHARED") "/installation_id")))
     (require-not (literal (string-append (param "SHARED") "/settings.json")))
     (require-not (subpath (string-append (param "GEMINI") "/config")))

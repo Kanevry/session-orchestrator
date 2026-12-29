@@ -23,8 +23,12 @@
  *   - Skill-invocation telemetry NOW EXISTS in skill-invocations.jsonl (L1
  *     telemetry, epic #645). Skills are assessed by real selection counts from
  *     that file. Static reference scanning remains a SUPPLEMENTARY signal.
- *   - NO command-invocation telemetry exists. Commands are assessed via static
- *     reference scanning only.
+ *     Typed slash commands and Skill calls by the model both count and are shown
+ *     apart in `signals.triggers`. Scripts type commands too, so `typed` proves
+ *     use, not a person.
+ *   - Before `telemetrySources.skillInvocationsTypedSince` typed commands were
+ *     not recorded: "never typed" is not measured for that time.
+ *   - Commands (`commands/*.md`) are assessed via static reference scanning only.
  *
  * This module is pure-ish and side-effect free: it reads files but writes
  * none, holds no mutable runtime state, and exposes no concurrency surface.
@@ -39,7 +43,7 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { normalizeSkillInvocation } from '../skill-invocations-schema.mjs';
+import { isTypedInvocation, normalizeSkillInvocation } from '../skill-invocations-schema.mjs';
 import { normalizeSkillJudgment } from '../skill-judgments-schema.mjs';
 import { isMainModule } from '../is-main-module.mjs';
 import { resolveLedgerPath } from '../ledger-path.mjs';
@@ -223,7 +227,9 @@ export function readDispatchCounts(subagentsJsonlPath, { windowDays, now } = {})
  * Read skill-selection counts from skill-invocations.jsonl.
  *
  * Mirrors `readDispatchCounts` style: synchronous, window-aware, never throws.
- * Counts only `event === "selected"` records inside the window.
+ * Counts only `event === "selected"` records inside the window. This plugin's
+ * prefix is stripped, as in `readDispatchCounts`: the surface lists bare names,
+ * so a prefixed key made every skill read as never used.
  *
  * Uses `normalizeSkillInvocation` from skill-invocations-schema.mjs for
  * consistent field defaulting, keeping parity with the async reader the schema
@@ -232,9 +238,10 @@ export function readDispatchCounts(subagentsJsonlPath, { windowDays, now } = {})
  * @param {string} invocationsPath
  * @param {{windowDays: number, now?: number}} opts
  * @returns {{
- *   bySkill: Map<string,{count:number,lastTs:string|null}>,
+ *   bySkill: Map<string,{count:number,lastTs:string|null,triggers:{typed:number,model:number,unknown:number}}>,
  *   earliestTs: string|null,
  *   latestTs: string|null,
+ *   typedSince: string|null,
  *   coverageDays: number
  * }}
  */
@@ -242,20 +249,21 @@ export function readSkillInvocationCounts(invocationsPath, { windowDays, now } =
   const nowMs = typeof now === 'number' ? now : Date.now();
   const windowStartMs = nowMs - (windowDays ?? DEFAULT_WINDOW_DAYS) * MS_PER_DAY;
 
-  /** @type {Map<string,{count:number,lastTs:string|null}>} */
+  /** @type {Map<string,{count:number,lastTs:string|null,triggers:{typed:number,model:number,unknown:number}}>} */
   const bySkill = new Map();
   let earliestMs = null;
   let latestMs = null;
+  let typedSinceMs = null;
 
   if (!existsSync(invocationsPath)) {
-    return { bySkill, earliestTs: null, latestTs: null, coverageDays: 0 };
+    return { bySkill, earliestTs: null, latestTs: null, typedSince: null, coverageDays: 0 };
   }
 
   let raw;
   try {
     raw = readFileSync(invocationsPath, 'utf8');
   } catch {
-    return { bySkill, earliestTs: null, latestTs: null, coverageDays: 0 };
+    return { bySkill, earliestTs: null, latestTs: null, typedSince: null, coverageDays: 0 };
   }
 
   for (const line of raw.split('\n')) {
@@ -278,16 +286,19 @@ export function readSkillInvocationCounts(invocationsPath, { windowDays, now } =
     if (!Number.isNaN(tsMs)) {
       if (earliestMs === null || tsMs < earliestMs) earliestMs = tsMs;
       if (latestMs === null || tsMs > latestMs) latestMs = tsMs;
+      if (isTypedInvocation(rec) && (typedSinceMs === null || tsMs < typedSinceMs)) typedSinceMs = tsMs;
     }
 
-    const skillName = typeof rec.skill === 'string' && rec.skill.trim() ? rec.skill.trim() : null;
+    const skillName = typeof rec.skill === 'string' ? rec.skill.trim().replace(/^session-orchestrator:/, '') : '';
     if (!skillName) continue;
 
     // Only count invocations inside the window for the per-skill tally.
     if (!Number.isNaN(tsMs) && tsMs < windowStartMs) continue;
 
-    const cur = bySkill.get(skillName) ?? { count: 0, lastTs: null };
+    const cur = bySkill.get(skillName)
+      ?? { count: 0, lastTs: null, triggers: { typed: 0, model: 0, unknown: 0 } };
     cur.count += 1;
+    cur.triggers[rec.trigger === 'typed' || rec.trigger === 'model' ? rec.trigger : 'unknown'] += 1;
     if (ts && (cur.lastTs === null || Date.parse(ts) > Date.parse(cur.lastTs))) {
       cur.lastTs = ts;
     }
@@ -301,6 +312,7 @@ export function readSkillInvocationCounts(invocationsPath, { windowDays, now } =
     bySkill,
     earliestTs: earliestMs === null ? null : new Date(earliestMs).toISOString(),
     latestTs: latestMs === null ? null : new Date(latestMs).toISOString(),
+    typedSince: typedSinceMs === null ? null : new Date(typedSinceMs).toISOString(),
     coverageDays,
   };
 }
@@ -757,7 +769,7 @@ function applyJudgeAdvisory(result, judge) {
  * @param {{
  *   kind:'skill'|'agent'|'command',
  *   name:string,
- *   dispatch?:{count:number,lastTs:string|null}|null,
+ *   dispatch?:{count:number,lastTs:string|null,triggers?:{typed:number,model:number,unknown:number}}|null,
  *   static:{strictRefs:number,proseRefs:number,nonBoilerplateRefs:number,refFiles?:string[]},
  *   linkage?:{invokedByCommands?:string[], invokesSkill?:string|null, invokedSkillExists?:boolean},
  *   windowDays:number,
@@ -805,6 +817,7 @@ export function classifyItem({
     invokesSkill,
     invokedSkillExists,
     lowConfidence,
+    ...(dispatch?.triggers ? { triggers: dispatch.triggers } : {}),
   };
 
   // --- Agent dispatch tier takes precedence over ref-based Active -----------
@@ -1061,11 +1074,12 @@ export function runSunsetWalk(repoRoot, opts = {}) {
         skillInvocationsJsonl: invocationsPath,
         skillInvocationsEarliestTs: skillInvocations.earliestTs,
         skillInvocationsLatestTs: skillInvocations.latestTs,
+        skillInvocationsTypedSince: skillInvocations.typedSince,
         skillJudgmentsJsonl: judgmentsPath,
         skillJudgmentsEarliestTs: skillJudgments.earliestTs,
         skillJudgmentsLatestTs: skillJudgments.latestTs,
         skillJudgmentsAssessment: 'L3 advisory only — annotates/downgrades, never escalates toward Retire',
-        commandsAssessment: 'static-analysis only (no command-invocation telemetry)',
+        commandsAssessment: 'static-analysis only',
       },
     },
     summary,

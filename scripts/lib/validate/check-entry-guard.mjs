@@ -76,7 +76,7 @@ import path from 'node:path';
 
 import { isMainModule } from '../is-main-module.mjs';
 import { maskSource } from '../js-mask.mjs';
-import { execFileSync } from '../native-command.mjs';
+import { isGitToplevel, listRepoFiles } from './repo-files.mjs';
 
 /**
  * Files whose `process.argv[1]` comparison the oracle flags but which are NOT
@@ -224,15 +224,10 @@ function trackedModules(repoRoot) {
   // `git ls-files -- 'scripts/**/*.mjs' 'hooks/**/*.mjs' | wc -l` → 422 against
   // `git ls-files -- scripts hooks | grep -c '\.mjs$'` → 508. Direction of the
   // trap is unchanged; only the magnitude moved.
-  const out = execFileSync('git', ['ls-files', '--', 'scripts', 'hooks'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    maxBuffer: 32 * 1024 * 1024,
-  });
-  return out
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l.endsWith('.mjs'));
+  if (!isGitToplevel(repoRoot)) throw new Error(`${repoRoot} is not the top of a git checkout`);
+  const files = listRepoFiles(repoRoot, { dirs: ['scripts', 'hooks'], exts: ['.mjs'] });
+  if (files.length === 0) throw new Error('no tracked .mjs file under scripts/ or hooks/');
+  return files.map((f) => path.relative(repoRoot, f).split(path.sep).join('/'));
 }
 
 /**

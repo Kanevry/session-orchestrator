@@ -4,7 +4,7 @@
 
 On their own, coding agents drift from the plan, overwrite each other's files and call work done before it is checked; Session Orchestrator adds a repeatable Plan, Go, Close workflow to AI coding sessions that closes those gaps. It is a workflow layer that runs on top of the coding agent you already have (Claude Code, Codex CLI, Cursor IDE, or Pi), not a replacement for it. Maintained by one person, Bernhard Götzendorfer, Vienna; shipped as-is, without a service level agreement. Not affiliated with or endorsed by Anthropic, OpenAI, or Cursor. MIT license, local by default, no account required, telemetry strictly opt-in.
 
-Version 5.33.0 · npm package: session-orchestrator · requires Node.js >= 24 · https://session-orchestrator.com
+Version 5.34.1 · npm package: session-orchestrator · requires Node.js >= 24 · https://session-orchestrator.com
 
 Cost: the plugin is free, MIT licence. You still pay for your coding tool, and a session with several agents and rounds uses more of its quota or tokens than a single chat.
 
@@ -12,10 +12,10 @@ macOS and Linux are checked before every release. Windows gets less testing. It 
 
 ## What you get
 
-- Know what to work on: /session reads git, open issues, recent commits and the last session record, recommends one scope and waits for your correction. /plan, /brainstorm and /grill help while an idea is still vague.
-- Errors stop at the next check: /go checks each implementation wave with your tests and typecheck and turns failures into fix tasks for the next wave; the full test, typecheck and lint gate runs after the Quality wave and before /close commits; /close checks every planned item against what happened; /debug looks for the root cause before a fix.
+- Know what to work on: /session-orchestrator:session reads git, open issues, recent commits and the last session record, recommends one scope and waits for your correction. /brainstorm clears up a vague idea, /grill attacks a plan, /session-orchestrator:plan writes the PRD, and /using-orchestrator names the next command.
+- Errors stop at the next check: /go checks each implementation wave with your tests and typecheck and turns failures into fix tasks for the next wave; the full test, typecheck and lint gate runs after the Quality wave and before /close commits; /close checks every planned item against what happened; /session-orchestrator:debug looks for the root cause before a fix.
 - Agents keep to their files: declared per-agent file scopes are checked for overlap before dispatch; a destructive-command guard blocks 16 command patterns and warns on 5 (hooks on Claude Code, bridges on Cursor and Pi, a Bash hook on Codex). In Codex, approved hooks check apply_patch edits against the active wave's file list.
-- Pick up where you stopped: STATE.md records each finished wave so the next /session offers to resume; a heartbeat session lock keeps two sessions from colliding in one checkout; /close files unfinished work as GitLab or GitHub issues.
+- Pick up where you stopped: STATE.md records each finished wave so the next session offers to resume; a heartbeat session lock keeps two sessions from colliding in one checkout; /close files unfinished work as GitLab or GitHub issues.
 - It improves with your sessions: every session appends a record; /evolve proposes learnings with confidence scores, /reconcile drafts rules from them, and the operator approves or deletes each one. Optional mirror into a Markdown notes vault.
 - Audit, test and review on demand: a discovery scan at /close turns confirmed findings into issues; /test drives web and macOS flows end to end; /ux-grill audits a running web app (accessibility, target size, overflow); /test-audit removes tests that catch nothing; /repo-audit and /harness-audit score a repository against a checklist; /persona-panel has several reviewer personas read the same output in parallel.
 - Longer runs: /autopilot chains sessions and stops on any of 10 kill-switches; /dispatcher recommends the next free repository and claims it once you confirm; /portfolio summarises issues, MRs and CI across the repositories registered in your notes vault.
@@ -71,14 +71,14 @@ aiat-llm-eval v1: an open standard for honest LLM session evaluation. Pre-regist
 
 ## Numbers
 
-The seven entry points are /session, /go, /close, /plan, /audit (code, repo, harness, tests, public), /test (e2e or ux) and /learn (analyze, rules, retro). All existing commands still work.
+The seven entry points are /session-orchestrator:session, /go, /close, /session-orchestrator:plan, /audit (code, repo, harness, tests, public), /test (e2e or ux) and /learn (analyze, rules, retro). All existing commands still work. The names are for Claude Code, which has its own /session, /plan and /debug; Cursor and Pi use the short ones.
 
-The plugin has 36 commands. Its destructive-command guard has 21 rules. When its hook is active, 16 rules block a command and 5 issue a warning.
+The plugin has 40 commands. Its destructive-command guard has 21 rules. When its hook is active, 16 rules block a command and 5 issue a warning.
 
 ### Repository snapshot
 
 <!-- census:start -->
-Version 5.33.0 · counted 2026-12-27 at e0d6775cf · skills 57 · commands 36 · agents 14 · hooks 35 · test files 981 · sessions 346 · learnings 47 · npm downloads (30d) 3392 · GitHub stars 54
+Version 5.34.1 · counted 2026-12-29 at e150bf881 · skills 60 · commands 40 · agents 14 · hooks 35 · test files 988 · sessions 346 · learnings 47 · npm downloads (30d) 4161 · GitHub stars 54
 <!-- census:end -->
 
 Session and learning counts use the latest snapshot from a checkout with local logs. Downloads and stars use the last online measurement. Generated by `scripts/site-numbers.mjs`. The machine-readable receipt is site/_census.json.

@@ -875,12 +875,16 @@ async function isGitStashNonEmpty(projectDir) {
  * shell where it was. `trustTmpdir` is true only in the first segment, where
  * nothing earlier on the line can have changed TMPDIR.
  *
+ * A removal piped into a shell is read for its own targets, marked `piped`:
+ * they can add a deny, never lift the one of a line that holds nothing else.
+ *
  * @param {string} command
  * @param {string|null} cwd — the shell's directory when the command starts
  * @returns {{targets: RmTarget[], writeTargets: RmTarget[]}}
- * @typedef {{ text: string, dirs: Array<string|null>, trustTmpdir: boolean }} RmTarget
+ * @typedef {{ text: string, dirs: Array<string|null>, trustTmpdir: boolean, segment: Array<object>, unread?: true, piped?: true }} RmTarget
  */
-function parseRmTargets(command, cwd = null, pattern = 'rm -rf') {
+function parseRmTargets(command, cwd = null, pattern = 'rm -rf', depth = 0) {
+  const matches = (text) => blocker.commandMatchesBlocked(text, pattern, RULE_MATCH) || commandHasRecursiveForceRm(text);
   const targets = [];
   const writeTargets = [];
   let dirs = [cwd];
@@ -907,16 +911,21 @@ function parseRmTargets(command, cwd = null, pattern = 'rm -rf') {
     }
     // The rm reading, if any (zsh reads `3>&-echo rm P` as `rm P`, #1832 G1).
     const rmReading = readings.find((r) => isRmReading(r, segment));
-    const at = { dirs, trustTmpdir };
+    const at = { dirs, trustTmpdir, segment };
+    for (const data of pipedData(segment)) {
+      if (!matches(data)) continue;
+      const inner = depth < MAX_PAYLOAD_DEPTH ? dirs.map((dir) => parseRmTargets(data, dir, pattern, depth + 1)) : [];
+      const read = inner.flatMap((p) => p.targets);
+      targets.push(...(read.length > 0 ? read : [{ text: data, unread: true, ...at }]).map((t) => ({ ...t, piped: true })));
+      writeTargets.push(...inner.flatMap((p) => p.writeTargets));
+    }
     // #1956 fix cycle 1: a segment that carries the removal without an rm
     // verb to read (a `bash -c` payload, an unread brace word) stands as an
     // unread target, so an allowlisted rm elsewhere on the line cannot lift
     // its deny (a payload removal followed by `rm -rf /tmp/x` was allowed).
     if (!rmReading) {
       const text = segmentText(segment);
-      if (blocker.commandMatchesBlocked(text, pattern, RULE_MATCH) || commandHasRecursiveForceRm(text)) {
-        targets.push({ text, unread: true, ...at });
-      }
+      if (matches(text)) targets.push({ text, unread: true, ...at });
       continue;
     }
     const { index } = rmReading;
@@ -949,6 +958,59 @@ function parseRmTargets(command, cwd = null, pattern = 'rm -rf') {
   }
 
   return { targets, writeTargets };
+}
+
+/**
+ * The first `rm -rf` operand in a `trap` or `watch` command that is written
+ * out and not allowed. Such a command is judged by its literal targets only:
+ * `trap 'rm -rf "$TMP"' EXIT` is how scripts remove their own temp dir, so an
+ * operand the shell still expands passes, and so does a relative one when the
+ * line moves to a temp or unknown directory. Shell payloads are followed.
+ * NAMED CEILING (BV-004): a target in a variable is not judged, also when the
+ * line assigns it. REVISIT TRIGGER: work lost through such a trap.
+ *
+ * @param {string} command
+ * @param {string} cwd
+ * @param {(target: RmTarget) => boolean} allowed
+ * @param {number} [depth]
+ * @returns {RmTarget|undefined}
+ */
+function literalDeferredRm(command, cwd, allowed, depth = 0) {
+  if (depth > MAX_PAYLOAD_DEPTH || !/\b(?:trap|watch)\b/.test(command) || !/\brm\b/.test(command)) return undefined;
+  const segments = blocker.splitChainSegments(blocker.tokenizeCommand(command));
+  const moved = [];
+  for (const segment of segments) {
+    if (segment.some((t) => t.operator === 'substitution')) break;
+    const move = shellMoveOf(segment);
+    if (move?.verb === 'pushd' || move?.verb === 'popd') moved.push(null);
+    else if (move?.verb === 'cd' || move?.verb === 'chdir') moved.push(rmShellDir(moved.at(-1) ?? cwd, segment, move.index, {}));
+  }
+  const judged = (t) => {
+    if (t.unread || NON_LITERAL_WORD.test(t.text) || !commandHasRecursiveForceRm(segmentText(t.segment)) || allowed(t)) return false;
+    if (path.isAbsolute(t.text)) return true;
+    return !t.dirs.includes(null)
+      && ![...moved, ...t.dirs.slice(1)].some((dir) => dir === null || allowed({ ...t, text: path.resolve(dir, t.text) }));
+  };
+  for (const segment of segments) {
+    chargeHookRead(segment.length);
+    const nested = [...pipedData(segment)];
+    for (const { verb, index, payloads = [] } of verbReadingsOf(segment)) {
+      nested.push(...payloads);
+      if (index < 0) continue;
+      const words = blocker.argvWordsWithoutRedirects(segment, index + 1);
+      if (DASH_C_SHELLS.has(verb)) nested.push(...shellPayloads(verb, words));
+      else if (verb === 'eval') nested.push(words.map((t) => t.text).join(' '));
+      for (const text of verb === 'trap' ? [trapAction(words) ?? ''] : verb === 'watch' ? watchPayloads(words) : []) {
+        const hit = parseRmTargets(text, cwd).targets.find(judged);
+        if (hit !== undefined) return hit;
+      }
+    }
+    for (const text of nested) {
+      const hit = literalDeferredRm(text, cwd, allowed, depth + 1);
+      if (hit !== undefined) return hit;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -1524,8 +1586,9 @@ const MAX_VARIABLE_READINGS = 8;
  * as one more reading of the line BESIDE the original one (union, never instead): a
  * command word, subcommand or option from such a variable is then judged
  * like the written form. One reading per assigned value, at most
- * MAX_VARIABLE_READINGS. Text substitution also replaces inside single
- * quotes, where the shell does not (env -S does) — a deny-side over-read.
+ * MAX_VARIABLE_READINGS plus the one with the values assigned last. Text
+ * substitution also replaces inside single quotes, where the shell does not
+ * (env -S does) — a deny-side over-read.
  * Values holding `$` or a backtick are not literal and left out. Only a
  * single word is substituted (no whitespace, quote or shell operator): a
  * command word, subcommand or option is one word, and splicing a multi-word
@@ -1546,21 +1609,63 @@ const MAX_VARIABLE_READINGS = 8;
 function literalVariableReadings(command) {
   if (!command.includes('$')) return [];
   const values = new Map();
+  const lastValue = new Map();
   for (const tok of blocker.tokenizeCommand(command)) {
     const m = /^([A-Za-z_][A-Za-z0-9_]*)=([^\s$`'"\\;|&<>(){}]+)$/.exec(tok.text);
     if (m === null) continue;
     if (!values.has(m[1])) values.set(m[1], new Set());
     values.get(m[1]).add(m[2]);
+    lastValue.set(m[1], m[2]);
   }
   let readings = [command];
+  let last = command;
   for (const [name, vals] of values) {
     const ref = new RegExp(`\\$(?:\\{${name}\\}|${name}(?![A-Za-z0-9_]))`, 'g');
     if (!command.match(ref)) continue;
     const next = [];
     for (const r of readings) for (const v of vals) next.push(r.replace(ref, () => v));
     readings = next.slice(0, MAX_VARIABLE_READINGS);
+    last = last.replace(ref, () => lastValue.get(name));
   }
-  return [...new Set(readings)].filter((r) => r !== command);
+  return [...new Set([...readings, last])].filter((r) => r !== command);
+}
+
+/** Commands before `&& cd` that do not fail in ordinary use. */
+const RARELY_FAILING = new Set(['cd', 'mkdir', 'true', ':', 'echo', 'printf', 'pwd', 'export', 'set']);
+
+/**
+ * Where the list around a `cd` ends (`false && cd x; …`), when a command
+ * before it may fail: from there on the shell may still be in the old
+ * directory. -1 when the `cd` counts as run: nothing before it is likely to
+ * fail (`mkdir x && cd x`, `[ -d x ] && cd x` where x exists), or what follows is
+ * bound to its success (`|| exit 1`, `; then`).
+ *
+ * @param {Array<object>} tokens
+ * @param {number} at - the first token of the `cd` statement
+ * @param {string} dir - the shell's directory before the `cd`
+ * @returns {number} token index, or -1
+ */
+function fallibleCdEnd(tokens, at, dir) {
+  const isOperator = (t) => !t.quoted && (t.operator !== undefined || /^(?:;|&&|\|\|?|&)$/.test(t.text));
+  const mayFail = (words) => {
+    const verb = words[0]?.text;
+    if (verb === undefined || RARELY_FAILING.has(verb) || (words.length === 1 && /^\w+=/.test(verb))) return false;
+    if (!/^(?:test|\[\[?)$/.test(verb) || !/^-[def]$/.test(words[1]?.text ?? '') || words.length !== (verb === 'test' ? 3 : 4)) return true;
+    const tested = literalDir(dir, words[2]);
+    return tested === null || !fs.existsSync(tested);
+  };
+  let fallible = false;
+  for (let to = at - 1; !fallible && to >= 0 && !tokens[to].quoted && tokens[to].text === '&&';) {
+    let from = to;
+    while (from > 0 && !isOperator(tokens[from - 1])) from--;
+    fallible = mayFail(tokens.slice(from, to));
+    to = from - 1;
+  }
+  if (!fallible) return -1;
+  let end = at;
+  while (end < tokens.length && (!isOperator(tokens[end]) || tokens[end].text === '&&')) end++;
+  const closed = tokens[end]?.text === ';' && tokens[end].operator !== 'subshell' && !/^(?:then|do)$/.test(tokens[end + 1]?.text ?? '');
+  return closed ? end : -1;
 }
 
 /**
@@ -1576,10 +1681,11 @@ function literalVariableReadings(command) {
  *
  * @param {string} command
  * @param {string|null} cwd
- * @param {{ braces?: boolean }} [options] - `braces`: read the words after bash
- *   brace expansion (#1944 point 5, expandBraces) — the path-reset
- *   reader only; the other rules keep the unexpanded words
- * @returns {{ calls: Array<{ segment: Array<object>, index: number, dir: string|null }>, payloads: string[] }}
+ * @param {{ braces?: boolean }} [options] - `braces` (walkExpandedCalls only):
+ *   read the words after bash brace expansion (#1944 point 5, expandBraces), and
+ *   give a git call behind a `cd` that may not have run (fallibleCdEnd) a second
+ *   time with the old directory, marked `oldDir`
+ * @returns {{ calls: Array<{ segment: Array<object>, index: number, dir: string|null, oldDir?: true }>, payloads: string[] }}
  */
 function walkGitSegments(command, cwd, { braces = false } = {}) {
   const calls = [];
@@ -1601,6 +1707,10 @@ function walkGitSegments(command, cwd, { braces = false } = {}) {
   const parts = [{ tokens: mainShell, cdKnown: true, beforeSubshell }];
   if (substitutionAt !== -1) parts.push({ tokens: tokens.slice(substitutionAt), cdKnown: false, substitution: true });
   let dir = cwd;
+  /** @type {Array<{ from: number, dir: string }>} directories the shell may still be in, from a token on */
+  let oldDirs = [];
+  let positions;
+  const tokenAt = (tok) => (positions ??= new Map(tokens.map((t, i) => [t, i]))).get(tok) ?? -1;
   // Set once a segment may export a repo-moving GIT_* variable; every later git
   // call of the line then runs in a directory the guard cannot know (#1834).
   let envRedirected = false;
@@ -1637,9 +1747,16 @@ function walkGitSegments(command, cwd, { braces = false } = {}) {
         // #1940 point 1: the `env -S <string>` payload (also `-iS`,
         // `--split-string[=]`) — resolveSegmentVerb's own payloads.
         for (const p of readings[n].payloads ?? []) payloads.push(p);
-        if (n === 0 && (verb === 'pushd' || verb === 'popd')) { dir = null; return; }
+        if (n === 0 && (verb === 'pushd' || verb === 'popd')) { dir = null; oldDirs = []; return; }
         if (n === 0 && verb === 'cd') {
           const operands = segment.slice(index + 1).filter((t) => t.quoted || !/^-[LPe@]+$/.test(t.text));
+          if (braces) {
+            const at = cdKnown && dir !== null && operands.length === 1 ? tokenAt(segment[0]) : -1;
+            const from = at === -1 ? -1 : fallibleCdEnd(tokens, at, dir);
+            oldDirs = at === -1 ? [] : oldDirs.map((o) => (o.from > at ? o : { ...o, dir: literalDir(o.dir, operands[0]) }));
+            if (from !== -1) oldDirs.push({ from, dir });
+            oldDirs = oldDirs.filter((o) => o.dir !== null).slice(-4);
+          }
           if (!cdKnown) dir = null;
           else if (operands.length === 0) dir = os.homedir();
           else dir = operands.length === 1 ? literalDir(dir, operands[0]) : null;
@@ -1660,11 +1777,15 @@ function walkGitSegments(command, cwd, { braces = false } = {}) {
           } else if (verb === 'git') {
             // Redirects are gone before git builds argv (`git >/dev/null push`):
             // every consumer reads the redirect-free words (Codex review C1).
-            calls.push({
-              segment: [...segment.slice(0, index + 1), ...words],
-              index,
-              dir: envRedirected ? null : envChdir(segment.slice(0, index), dir),
-            });
+            const call = { segment: [...segment.slice(0, index + 1), ...words], index };
+            const prefix = segment.slice(0, index);
+            calls.push({ ...call, dir: envRedirected ? null : envChdir(prefix, dir) });
+            if (envRedirected || oldDirs.length === 0) continue;
+            const at = tokenAt(segment[0]);
+            for (const o of oldDirs) {
+              const old = o.from < at ? envChdir(prefix, o.dir) : null;
+              if (old !== null && old !== dir && holdsRepository(old)) calls.push({ ...call, dir: old, oldDir: true });
+            }
           }
         }
       });
@@ -2000,6 +2121,8 @@ function isForceArg(text) {
 function findWorktreeRemoves(command, cwd, depth = 0) {
   const calls = [];
   const { calls: gitCalls, payloads } = walkGitSegments(command, cwd);
+  // One more reading with braces and inline aliases expanded, never instead.
+  if (/\{|alias\./i.test(command)) gitCalls.push(...walkExpandedCalls(command, cwd).calls.filter((c) => !c.oldDir));
   for (const { segment, index, dir } of gitCalls) {
     const { dir: gitDir, subAt } = gitGlobals(segment, index, dir);
     if (segment[subAt]?.text !== 'worktree' || segment[subAt + 1]?.text !== 'remove') continue;
@@ -2350,6 +2473,8 @@ function headRefKind(ref, dir, budget) {
   // warned — after `git checkout -b x` on the same line `@{-1}` is HEAD's
   // commit and the reset discards. Read as `@{-1}`, it is `unknown`: denied.
   if (ref === '-') return headRefKind('@{-1}', dir, budget);
+  // `HEAD:` is the root tree of HEAD: the same content as the commit.
+  if (/[^:]:$/.test(ref ?? '')) return headRefKind(ref.slice(0, -1), dir, budget);
   if (ref === null || ref === 'HEAD' || ref === '@') return 'same';
   // An empty ref (a value option at the end of the words, `-s` with nothing
   // after it) names no commit git would use: never `foreign`, which only warns.
@@ -2704,6 +2829,10 @@ const UNSTAGE_SAFE_WAY =
 const PATH_RESET_SAFE_WAY =
   'The path carries uncommitted changes another session may be building, or the guard cannot measure it (PSA-003, #1834). ' +
   'Save what you need first, then restore one file explicitly with `git show HEAD:<path> > <path>` (denied for targets of rule redirect-truncate-protected: ask the operator there), or let the operator commit or stash the changes in their own terminal.';
+
+const HOOK_LOG_RE = /(?:^|\/)(\.orchestrator\/metrics\/(?:events|subagents|skill-invocations)\.jsonl)$/;
+const HOOK_LOG_SAFE_WAY =
+  'If Git still tracks this log and it keeps the tree dirty, take it out of Git instead: copy it to a place outside the repo, run `git rm --cached <path>` in the repo root, add it to `.gitignore`, commit both. The copy matters: a later branch switch, merge or pull can replace or delete the file.';
 
 /**
  * The deny reason of a forced `git rm` whose measured changes are all merge
@@ -3077,7 +3206,7 @@ function pathResetVerdict(command, cwd, pattern) {
           : `git ${unread} — inside a command runner, path not measurable`;
     }
   }
-  return { deny: deny ?? unmeasurable, notices, unreadCommand, indexOnly: deny !== null ? indexOnly : unmeasurableIndexOnly, conflictRm: deny !== null && onlyConflictRm };
+  return { deny: deny ?? unmeasurable, notices: [...new Set(notices)], unreadCommand, indexOnly: deny !== null ? indexOnly : unmeasurableIndexOnly, conflictRm: deny !== null && onlyConflictRm };
 }
 
 // ---------------------------------------------------------------------------
@@ -3103,7 +3232,7 @@ const VALUE_OPTIONS = {
 /** `git stash` subcommands that take nothing out of the working tree. */
 const STASH_FREE = new Set(['list', 'show', 'pop', 'apply', 'branch']);
 /** A pathspec naming the whole directory or tree, and one that only excludes. */
-const WHOLE_PATHSPEC = /^(?:\.\/?|\*|:|:\/[.*]?)$/;
+const WHOLE_PATHSPEC = /^(?:(?:\.\/)*(?:\.\/?|\*\*?)|:|:(?:\/|\(top\))[.*]?)$/;
 const EXCLUDE_PATHSPEC = /^:(?:[!^]|\(exclude\))/;
 
 /**
@@ -3625,9 +3754,11 @@ function isRmPathAllowed(targetPath, { projectDir, dir, trustTmpdir }, ruleAllow
     // under /tmp launder a non-temp destination into the allowlist.
     let canonTarget;
     try {
-      canonTarget = followsLeaf ? canonicalizeAncestors(abs, true) : canonicalizeRmTarget(abs);
-    } catch {
-      return false;
+      canonTarget = followsLeaf ? canonicalizeAncestors(abs, true) : canonicalizeRmTarget(abs, true);
+    } catch (err) {
+      // ENOENT is a dangling link on the way: the line may still create its target.
+      if (followsLeaf || err?.code === 'ENOENT') return false;
+      canonTarget = canonicalizeRmTarget(abs);
     }
     for (const prefix of resolveAllowlistPrefixes(ruleAllowlist)) {
       // The target must be the prefix dir itself or a descendant of it.
@@ -3987,8 +4118,10 @@ async function main() {
             { targetClass: 'protected-file' });
           continue;
         }
+        const hookLog = id === 'redirect-truncate-protected' && hit?.target.match(HOOK_LOG_RE)?.[1];
+        const reason = hookLog ? `${rationale} ${HOOK_LOG_SAFE_WAY.replace('<path>', hookLog)}` : rationale;
         // #2090 — a matched denylist target is a protected file by definition.
-        await blockCommand(label, id, rationale, lineCommand, sessionId, { targetClass: 'protected-file', ruleClass: measured.ruleClass });
+        await blockCommand(label, id, reason, lineCommand, sessionId, { targetClass: 'protected-file', ruleClass: measured.ruleClass });
         continue; // unreachable (blockCommand never returns) — kept for clarity
       }
 
@@ -4171,9 +4304,15 @@ async function main() {
       // #1944 point 1: each literal-variable reading is matched too (union).
       const matches = (text) => blocker.commandMatchesBlocked(text, pattern, RULE_MATCH)
         || (id === 'rm-rf-destructive' && commandHasRecursiveForceRm(text));
-      const matched = [command, ...literalVariableReadings(command)].some(matches);
+      const variableReadings = literalVariableReadings(command);
+      const matched = [command, ...variableReadings].some(matches);
       const matchedPrinted = id === 'rm-rf-destructive' ? printedReadings.filter(matches) : [];
-      if (!matched && matchedPrinted.length === 0) continue;
+      const ruleAllowlist = Array.isArray(rule['path-allowlist']) ? rule['path-allowlist'] : [];
+      // Allowed only if allowed in every directory the shell may be in; an
+      // unread target never is (#1956 fix cycle 1).
+      const allowed = (t) => !t.unread && t.dirs.every((dir) => isRmPathAllowed(t.text, { projectDir, dir, trustTmpdir: t.trustTmpdir }, ruleAllowlist));
+      const deferred = id === 'rm-rf-destructive' ? literalDeferredRm(command, shellCwd, allowed) : undefined;
+      if (!matched && matchedPrinted.length === 0 && deferred === undefined) continue;
 
       if (severity === 'warn') {
         // #1974 R1: on the unexpanded re-read only a block names the deny.
@@ -4217,15 +4356,12 @@ async function main() {
         let way = '';
         // Special: rm-rf-destructive — path exception
         if (id === 'rm-rf-destructive') {
-          const ruleAllowlist = Array.isArray(rule['path-allowlist']) ? rule['path-allowlist'] : [];
           const cwd = typeof input.cwd === 'string' && input.cwd.length > 0 ? input.cwd : process.cwd();
-          // #2465: every reading that matched must clear the allowlist by its own targets.
-          const parsed = [...(matched ? [command] : []), ...matchedPrinted].map((text) => parseRmTargets(text, cwd, pattern));
+          // #2465: every reading that matched must clear the allowlist by its own
+          // targets, the substituted ones beside the written line, never instead.
+          const parsed = [...(matched ? [command, ...variableReadings.filter(matches)] : []), ...matchedPrinted].map((text) => parseRmTargets(text, cwd, pattern));
           const targets = parsed.flatMap((p) => p.targets);
           const writeTargets = parsed.flatMap((p) => p.writeTargets);
-          // Allowed only if allowed in every directory the shell may be in; an
-          // unread target never is (#1956 fix cycle 1).
-          const allowed = (t) => !t.unread && t.dirs.every((dir) => isRmPathAllowed(t.text, { projectDir, dir, trustTmpdir: t.trustTmpdir }, ruleAllowlist));
           // Allow ONLY when there is at least one target AND every target is
           // allowlisted. An unparseable command (no targets) or any non-allowlisted
           // target → block (conservative). This makes mixed chains like
@@ -4239,7 +4375,8 @@ async function main() {
           // covered command-independently by rule 14 (redirect-truncate-protected)
           // — two complementary layers from the two 2026-08-03 guard sessions.
           const allAllowed =
-            parsed.every((p) => p.targets.length > 0) &&
+            deferred === undefined &&
+            parsed.every((p) => p.targets.some((t) => !t.piped)) &&
             targets.every(allowed) &&
             writeTargets.every((t) => isNullSink(t.text) || allowed(t));
           if (allAllowed) {
@@ -4249,7 +4386,7 @@ async function main() {
           // Measurement only: any failure here leaves `unknown`, never the verdict.
           blockMeta = { targetClass: 'unknown' };
           try {
-            const denied = targets.find((t) => !allowed(t))
+            const denied = deferred ?? targets.find((t) => !allowed(t))
               ?? writeTargets.find((t) => !isNullSink(t.text) && !allowed(t));
             if (denied && !denied.unread) {
               blockMeta.targetClass = classifyTarget(denied.text, { projectDir, dir: Array.isArray(denied.dirs) ? denied.dirs[0] : cwd });
@@ -4264,7 +4401,7 @@ async function main() {
           if (/\bmktemp\b/.test(command) && targets.some((t) => BARE_VARIABLE_RE.test(t.text))) {
             await blockCommand(pattern, id, `${rationale} ${MKTEMP_CLEANUP_HINT}`, lineCommand, sessionId, { caseId: `${id}/mktemp-variable`, targetClass: 'unknown' });
           }
-          way = deleteWay(targets.find((t) => !allowed(t)), cwd);
+          way = deleteWay(deferred ?? targets.find((t) => !allowed(t)), cwd);
         }
         // #1957 fix cycle 3: name the env-defined alias the guard cannot follow.
         const why = pattern.startsWith('git ') && envAliasUnfollowed(command) ? `${ENV_ALIAS_REASON}. ${rationale}` : `${rationale} ${way}`.trim();

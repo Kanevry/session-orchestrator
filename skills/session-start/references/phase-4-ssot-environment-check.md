@@ -1,6 +1,6 @@
 # Phase 4: SSOT & Environment Check
 
-> Part of [session-start](../SKILL.md). Read this file and the [remaining banner details](phase-4-banner-details.md) in order before Phase 4.5 (#2404).
+> Part of [session-start](../SKILL.md). Read points 1 to 4 before Phase 4.5. Everything after them, and the [remaining banner details](phase-4-banner-details.md), explains single probes: look up the one you need (#2404).
 
 ## Phase 4: SSOT & Environment Check
 

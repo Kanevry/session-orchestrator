@@ -13,10 +13,10 @@
 
 After learnings are written (Phase 3.6) and BEFORE the Skill-Applied Judge (Phase 3.6.6 — Phase 3.6.5 is retired), collect agent-proposed memory entries written during this session and present them to the operator via `AskUserQuestion` multiSelect. Approved entries flow to `learnings.jsonl` with `_provenance: agent-proposed@<wave-id>`. Rejected entries are archived to `.orchestrator/proposals.rejected.log`.
 
-The proposals queue is populated mid-session by wave-executor agents calling `node "${CLAUDE_PLUGIN_ROOT}/scripts/memory-propose.mjs" --type ... --subject ... --insight ... --evidence ... --confidence ...`. The CLI enforces:
+Only dispatched wave-executor agents queue proposals mid-session. For example, `SO_WAVE_AGENT=1 node "${CLAUDE_PLUGIN_ROOT}/scripts/memory-propose.mjs" --type ... --subject ... --insight ... --evidence ... --confidence ...`. The CLI enforces:
 - Quota per wave (default 5, configurable via `memory.proposals.quota-per-wave`)
 - Confidence floor (default 0.5, configurable via `memory.proposals.confidence-floor`)
-- Wrong-context guard (CLI exits non-zero when STATE.md `status` is not `active`)
+- Wrong-context guard for writes (exit 3 unless `STATE.md` is active and `SO_WAVE_AGENT=1`)
 
 #### Coordinator-direct procedure
 
@@ -200,7 +200,7 @@ After learnings are written (Phase 3.6), and when the judge is enabled, run a **
      readFileSync('.orchestrator/metrics/skill-invocations.jsonl', 'utf8')
        .split('\n').filter(Boolean)
        .flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } })
-       .filter((r) => r.session_id === rawSessionId && typeof r.skill === 'string')
+       .filter((r) => r.session_id === rawSessionId && typeof r.skill === 'string' && r.trigger !== 'typed')
        .map((r) => r.skill),
    )];
    ```

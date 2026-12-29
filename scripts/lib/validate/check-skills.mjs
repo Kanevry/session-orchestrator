@@ -21,11 +21,11 @@
 //     structurally impossible, 23 of 46 files already use it, and the 12 repairs
 //     that made this check green all landed on it. Porting the agent rule here
 //     would red 35 of 46 files and forbid the fix.
-//   * Length ceilings on `name` / `description`. No spec vendored in this repo
-//     states one, and an invented requirement is worse than none. (Measured
-//     2026-08-15 at the repairing commit: longest name 22 chars, longest
-//     description 1012 chars — a hypothetical 1024 ceiling would sit 12 chars
-//     above the live corpus and go red on the next sentence added.)
+//   * A length ceiling on `name`: no spec asks for one.
+//
+// The ceiling on `description` (250 characters) is a rule of this plugin, not of a
+// spec: every session loads all descriptions. In December 2026, 26 of 60 were
+// longer, the longest 891, and together they took 16,259 characters.
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -42,6 +42,7 @@ if (!pluginRoot) {
 
 const SKILLS_DIR_NAME = 'skills';
 const SKILL_FILE = 'SKILL.md';
+const MAX_DESCRIPTION = 250;
 const KEBAB_CASE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 let passed = 0;
@@ -146,6 +147,8 @@ function validateSkillFrontmatter(skill) {
   const description = frontmatter.description;
   if (typeof description !== 'string' || description.trim() === '') {
     fail(`${skill.relPath}: missing or empty required frontmatter field: description`);
+  } else if ([...description.trim()].length > MAX_DESCRIPTION) {
+    fail(`${skill.relPath}: description has ${[...description.trim()].length} characters, at most ${MAX_DESCRIPTION} are allowed (every session loads it): keep when to use it and the trigger words, move the rest into the text`);
   }
 
   // R9 — `user-invocable` written down. Claude Code lists a skill WITHOUT the

@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "session-orchestrator": {
+      "command": "node",
+      "args": ["${CURSOR_PLUGIN_ROOT}/scripts/mcp-server.mjs"],
+      "env": { "SO_PLATFORM": "cursor" }
+    }
+  }
+}

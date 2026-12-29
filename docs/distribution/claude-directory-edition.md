@@ -93,6 +93,22 @@ Am 2026-11-25 auf dem Build oben gemessen. `claude plugin validate --profile dir
 
 Erst der Scan des Verzeichnisses selbst belegt das; die Sicherheitsprüfung und die Richtlinienprüfung laufen nur dort.
 
+## Volle Ausgabe: was das Verzeichnis am ganzen Repo sperrt
+
+Gelesen am 2026-12-28 zur Fassung `c63a214` des öffentlichen Spiegels, mit Verified-Status (#2299). Drei Befunde sperren, die übrigen hält das Verzeichnis nur für eine Prüfung durch Menschen fest.
+
+| Befund | Ursache am ganzen Repo | In der vollen Ausgabe (`--target claude-full`) |
+|---|---|---|
+| „Validation didn’t finish on this commit“ (`VALIDATION_INCOMPLETE`) | 1.787 Dateien, der Validator liest sie nicht in einem Durchgang | Höchstens 505 Dateien, sonst ist der Bau rot (`files_over_limit`) |
+| „Installs code in a way the directory can’t check“ (`INSTALL_NOT_ALLOWED`) | `.npmrc` neben `package-lock.json` | Weder Lockfile noch `package.json`. Eine Einstellungsdatei eines Paketmanagers macht den Bau rot (`directory_refusals`, Regel `install-settings`) |
+| „Flagged by the security scan“ (`AUTO_REFUSED`), dort „Weakens permission or sandbox controls“ | Das Portal nennt keine Datei. Wahrscheinlich ist `scripts/install-smoke.mjs`: Der Installationstest startet Claude und Codex ohne Rückfragen und ohne Sandbox | Das Skript fährt nicht mit. Ein Schalter, der Freigaben oder Sandbox abschaltet, macht den Bau rot (Regel `bypass-switch`) |
+
+**Was ein Prüfer in der vollen Ausgabe trotzdem findet, und warum es nichts lockert:** Die Wellen-Kanäle und die Review-Checks starten Codex mit `approval_policy="never"` und agy mit `--mode accept-edits`. Beide laufen ohne Bedienung, eine Rückfrage könnte niemand beantworten. Die Grenze setzt dort die Sandbox: Codex mit einem eigenen Rechteprofil oder `--sandbox read-only`, agy unter `sandbox-exec` mit einem Schreibprofil. Ein Kanal läuft nur, wenn das Repo ihn nennt (Session Config oder Check-Datei) oder der Nutzer ihn in seiner `owner.yaml` einträgt. agy braucht zusätzlich die Zustimmung des Nutzers in seiner `owner.yaml`, Codex eine Anmeldung auf dem Rechner. Kein Hook des Plugins genehmigt einen Werkzeugaufruf.
+
+Zur Anmeldung verwendet im mitgelieferten Code nur `scripts/review-checks.mjs` einen Schlüssel aus der Umgebung: `OPENAI_API_KEY` für den bezahlten Kanal `responses`. Der Kanal braucht die Zustimmung des Nutzers und sendet nur an `api.openai.com`, Weiterleitungen sind gesperrt. Ein Hook und einige Skripte vergleichen außerdem die Werte geheim benannter Variablen (etwa `…_TOKEN`) mit Ausgaben, um Geheimnisse zu erkennen oder zu schwärzen (`scripts/lib/secret-masker.mjs`). Diese Werte senden und speichern sie nicht.
+
+Ob der Sicherheitsscan die volle Ausgabe annimmt, zeigt erst eine Einreichung.
+
 ## Einreichen
 
 Beides sind Aktionen des Owners im Developer-Portal (claude.ai/directory/manage), je einzeln freizugeben. Gelesen am 2026-11-25 auf claude.com/docs/plugins/submit, …/plugins/pre-submission-checklist, …/connectors/building/submission und …/directory/publish.

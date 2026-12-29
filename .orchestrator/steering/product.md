@@ -66,5 +66,5 @@ into `skills/<name>/references/` for progressive disclosure.
 
 The canonical counts live in `structure.md` § Inventory next to the command that produced each one.
 Measured 2026-09-06 at `e4674109`: 43 skills · 25 commands · 14 agents · 27 hook files (26
-plugin-wired, 10 event types) · 26 always-on rule files · 18 ADRs. The v4.0.0 release REMOVES public
+plugin-wired, 11 event types) · 26 always-on rule files · 18 ADRs. The v4.0.0 release REMOVES public
 surfaces, so any count quoted from the 3.24.0 line (49 / 28 / 16 / 61) is stale by construction.

@@ -85,6 +85,32 @@ export function maskSource(text, { keepLiterals = false } = {}) {
   };
   // Literal interiors go through this one; comments always use `blank`.
   const blankLiteral = keepLiterals ? () => {} : blank;
+  // Active template literals paused inside a `${…}` substitution (`depth >= 1`).
+  const templateStack = [];
+  const scanQuasi = (from) => {
+    let j = from;
+    while (j < n && text[j] !== '`') {
+      if (text[j] === '\\') { j += 2; continue; }
+      if (text[j] === '$' && text[j + 1] === '{') return j;
+      j++;
+    }
+    return Math.min(j, n);
+  };
+  const resumeTemplate = (entry, from) => {
+    const j = scanQuasi(from);
+    if (text[j] === '$' && text[j + 1] === '{') {
+      entry.depth = 1;
+      i = j + 2;
+      prev = '{';
+      prevIdx = j + 1;
+      return;
+    }
+    templateStack.pop();
+    blankLiteral(entry.start + 1, j);
+    i = Math.min(j + 1, n);
+    prev = '`';
+    prevIdx = i - 1;
+  };
 
   while (i < n) {
     const c = text[i];
@@ -136,17 +162,24 @@ export function maskSource(text, { keepLiterals = false } = {}) {
       continue;
     }
     // Template literal — blank everything including `${…}` substitutions.
+    // Substitutions are lexed by the main loop so strings, comments, regexes
+    // and nested templates inside `${…}` cannot close the outer backtick early.
     if (c === '`') {
-      let j = i + 1;
-      while (j < n && text[j] !== '`') {
-        if (text[j] === '\\') j++;
-        j++;
-      }
-      blankLiteral(i + 1, j);
-      i = Math.min(j + 1, n);
-      prev = c;
-      prevIdx = i - 1;
+      const entry = { start: i, depth: 0 };
+      templateStack.push(entry);
+      resumeTemplate(entry, i + 1);
       continue;
+    }
+    if (templateStack.length > 0) {
+      if (c === '{') {
+        templateStack[templateStack.length - 1].depth++;
+      } else if (c === '}') {
+        const top = templateStack[templateStack.length - 1];
+        if (--top.depth === 0) {
+          resumeTemplate(top, i + 1);
+          continue;
+        }
+      }
     }
     // Regex literal — only when the previous significant TOKEN cannot end an
     // expression, AND a closing unescaped `/` exists on the SAME line. The
@@ -193,5 +226,6 @@ export function maskSource(text, { keepLiterals = false } = {}) {
     if (!/\s/.test(c)) { prev = c; prevIdx = i; }
     i++;
   }
+  if (templateStack.length > 0) blankLiteral(templateStack[0].start + 1, n);
   return out.join('');
 }

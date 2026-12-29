@@ -38,7 +38,7 @@ Cross-reference: PRD F2.3 acceptance criteria (#505); `scripts/lib/memory-banner
 
 ## Phase 6.8: Telemetry Consent (one-time, #845)
 
-> Skip this phase silently when `persistence: false` in Session Config. Also skip silently when non-interactive (headless / CI — no TTY to prompt on), and when the consent decision has already been made (stored `granted`/`denied`, an env override, or the fleet flag). In all of these `resolveConsent().prompt` is `false` and the phase is a no-op — it must NEVER print anything or slow session-start in the common (already-decided / headless) case.
+> Skip this phase silently when non-interactive (headless / CI — no TTY to prompt on), and when the consent decision has already been made (stored `granted`/`denied`, an env override, or the fleet flag). The answer is for the host, not the repo, so `persistence: false` does not suppress it. In all of these cases `resolveConsent().prompt` is `false` and the phase is a no-op — it must NEVER print anything or slow session-start in the common (already-decided / headless) case.
 
 > **The trigger is MECHANICAL since #1138.** `hooks/on-session-start.mjs` calls `resolveConsent()` itself and, when `prompt === true` and the run is not CI, injects a one-line instruction into the session via `hookSpecificOutput.additionalContext`. This phase is the WORDING and the fallback — the AUQ text below is the single source of truth for what gets asked — but it is no longer what decides *whether* to ask. Two consequences: (a) the coordinator may receive that instruction before it ever reaches this line, and should act on it then; (b) the hook gates on `isCiEnv()`, **not** `!isHeadless()` as the snippet below does — measured 2026-08-23, `isHeadless()` returns `true` in ANY non-TTY subprocess (`isHeadless()=true isCiEnv()=false stdout.isTTY=undefined`), which includes both a hook process and the `node -e` a coordinator would run this snippet in. Executed verbatim in a Bash tool call, the snippet below therefore resolves `prompt: false` every time; keep it as the semantic reference, and trust the hook for the firing decision.
 
@@ -70,7 +70,7 @@ AskUserQuestion({
     multiSelect: false,
     options: [
       { label: "Ja, aktivieren", description: "Sendet anonyme Zähl- und Strukturdaten (welche Phase lief, Erfolg oder Abbruch), whitelist-projiziert: keine Pfade, keine Prompts, keine Repo-Namen." },
-      { label: "Nein", description: 'Sendet nichts; die Frage kommt hier nicht wieder. Einschalten geht später mit `node "${CLAUDE_PLUGIN_ROOT}/scripts/telemetry.mjs"` (das ist der Befehl dafür).' },
+      { label: "Nein", description: 'Sendet nichts. Die Frage kommt hier nicht wieder. Einschalten geht später mit `node "${CLAUDE_PLUGIN_ROOT}/scripts/telemetry.mjs" enable`.' },
     ],
   }],
 });
@@ -82,15 +82,15 @@ AskUserQuestion({
   ```
   Anonyme Usage-Telemetrie aktivieren? Strikt opt-in, jederzeit abschaltbar; was genau gesendet wird: docs/telemetry.md
   1. Ja, aktivieren — sendet anonyme Zähl- und Strukturdaten (welche Phase lief, Erfolg oder Abbruch), whitelist-projiziert: keine Pfade, keine Prompts, keine Repo-Namen.
-  2. Nein — sendet nichts; die Frage kommt hier nicht wieder. Einschalten geht später mit `node "${CLAUDE_PLUGIN_ROOT}/scripts/telemetry.mjs"` (das ist der Befehl dafür).
+  2. Nein — sendet nichts. Die Frage kommt hier nicht wieder. Einschalten geht später mit `node "${CLAUDE_PLUGIN_ROOT}/scripts/telemetry.mjs" enable`.
   Reply with the number of your choice. (No option is pre-recommended — the choice is yours.)
   ```
 
 On the operator's answer:
-- **"Ja, aktivieren"** → call `grantConsent()`. Then add a single confirmation line to the Session Overview: `Telemetry: enabled — ändern via node "${CLAUDE_PLUGIN_ROOT}/scripts/telemetry.mjs"`.
-- **"Nein"** → call `denyConsent()`. Then add: `Telemetry: disabled — ändern via node "${CLAUDE_PLUGIN_ROOT}/scripts/telemetry.mjs"`.
+- **"Ja, aktivieren"** → call `grantConsent()`. Then add a single confirmation line to the Session Overview: `Telemetry: enabled — ausschalten mit node "${CLAUDE_PLUGIN_ROOT}/scripts/telemetry.mjs" disable`.
+- **"Nein"** → call `denyConsent()`. Then add: `Telemetry: disabled — einschalten mit node "${CLAUDE_PLUGIN_ROOT}/scripts/telemetry.mjs" enable`.
 
-Both helpers atomically persist the decision (read-modify-write, `anon_id` fields preserved) to `~/.config/session-orchestrator/telemetry.json`.
+Both helpers atomically persist the decision (read-modify-write, `anon_id` fields preserved) to `~/.config/session-orchestrator/telemetry.json`. Check the current setting with `node "${CLAUDE_PLUGIN_ROOT}/scripts/telemetry.mjs" status`.
 
 ### Fleet mode (host-local, no prompt)
 

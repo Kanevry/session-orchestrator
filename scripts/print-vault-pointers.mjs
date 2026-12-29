@@ -42,7 +42,8 @@ import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, r
 import { homedir } from 'node:os';
 import { join, sep } from 'node:path';
 
-import { findProjectRoot, expandTilde } from './lib/common.mjs';
+import { findProjectRoot, expandTilde, resolveInstructionFile } from './lib/common.mjs';
+import { instructionPreference } from './lib/platform.mjs';
 import { _parseVaultIntegration } from './lib/config/vault-integration.mjs';
 import { loadHostPaths, resolveVaultIntegrationHost } from './lib/config/host-paths.mjs';
 import { resolveVaultDir } from './lib/config.mjs';
@@ -158,14 +159,9 @@ function readRegularFile(file) {
  * @returns {{briefingSearch: boolean, hostOff: boolean, vaultDir: string|null}}
  */
 function readVaultConfig(repoRoot) {
-  let content = '';
-  for (const name of ['CLAUDE.md', 'AGENTS.md']) {
-    const file = join(repoRoot, name);
-    if (existsSync(file)) {
-      content = readRegularFile(file);
-      break;
-    }
-  }
+  const prefer = instructionPreference(repoRoot);
+  const file = resolveInstructionFile(repoRoot, { prefer });
+  const content = file ? readRegularFile(file.path) : '';
   const hostCtx = loadHostPaths();
   const vi = resolveVaultIntegrationHost(_parseVaultIntegration(content), hostCtx);
   const dir = resolveVaultDir(vi['vault-dir'], hostCtx).value;

@@ -53,7 +53,7 @@ For each such agent in this wave:
 
 **`cursor:<model>` is closed (#2558).** `dispatchForeign` refuses it with `cursor-channel-closed` before any start. Give the task to a local Claude agent, or to another channel the plan names.
 
-**On `agy-needs-host-consent`/`agy-home-moved`** show the user `result.error` verbatim, then use a local Claude agent. No other route to the model. Never edit `owner.yaml` or pass `ownerYaml`/`accountHome` (tests).
+**On an `agy-*` refusal with `result.error`** show the user `result.error` verbatim, then use a local Claude agent. No other route to the model. Never edit `owner.yaml` or pass `ownerYaml`/`accountHome` (tests).
 
 For `agy:<model>` or `codex:<model>` from the plan or `agent-mapping`, the coordinator calls `dispatchForeign` directly. Use the prefix as `channel`; there is no default. In the Node runner, set `PLUGIN_ROOT` to the absolute plugin directory `${CLAUDE_PLUGIN_ROOT}`.
 

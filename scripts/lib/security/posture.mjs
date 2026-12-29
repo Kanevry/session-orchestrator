@@ -26,6 +26,7 @@ import { loadHostPaths } from '../config/host-paths.mjs';
 import { execFileSync } from '../native-command.mjs';
 import { loadOwnerConfig, resolveOwnerYamlPath } from '../owner-yaml.mjs';
 import { runFloatingTagCheck } from '../security-delta/floating-tags.mjs';
+import { npmrcEntries } from '../security-delta/npmrc.mjs';
 import { runRuntimeFloorCheck } from '../security-delta/runtime-floor.mjs';
 import { EMPTY_TREE } from '../security-pulse/refresh.mjs';
 import { resolveGithubMirrorTarget } from '../vcs-repo-spec.mjs';
@@ -89,25 +90,6 @@ function readSafe(reader, rel) {
   } catch (err) {
     return { text: null, problem: `${rel} unreadable (${failureCode(err)})` };
   }
-}
-
-/**
- * `.npmrc` as `key → value`. Comments (`#`, `;`) skipped; split on the first `=`
- * with `indexOf` (linear, no backtracking regex), key and value trimmed, so a
- * stray CR does not drop the key.
- * @param {string} text
- * @returns {Map<string, string>}
- */
-function parseNpmrc(text) {
-  const out = new Map();
-  for (const line of text.split('\n')) {
-    const eq = line.indexOf('=');
-    if (eq === -1) continue;
-    const key = line.slice(0, eq).trim();
-    if (key === '' || key[0] === '#' || key[0] === ';') continue;
-    out.set(key, line.slice(eq + 1).trim());
-  }
-  return out;
 }
 
 /** A numeric value as shown to the operator; anything else is never echoed. */
@@ -435,7 +417,7 @@ async function baselineNpmrcCheck(repoRoot, env, ctx) {
   } catch (err) {
     return { ...base, state: 'not-measurable', detail: `baseline ${BASELINE_NPMRC} not read`, reason: failureCode(err) };
   }
-  const raw = parseNpmrc(text).get('minimum-release-age');
+  const raw = new Map(npmrcEntries(text)).get('minimum-release-age');
   if (raw === undefined || !/^\d+$/.test(raw)) {
     return { ...base, state: 'not-measurable', detail: 'baseline template has no numeric value', reason: `baseline ${BASELINE_NPMRC} has no numeric minimum-release-age` };
   }
@@ -495,7 +477,7 @@ export async function run({ repoRoot, ref, env, request }) {
   const npmrcRead = readSafe(reader, '.npmrc');
   const pkg = readPackageJson(reader);
   const ctx = {
-    npmrc: { map: npmrcRead.text === null ? new Map() : parseNpmrc(npmrcRead.text), problem: npmrcRead.problem },
+    npmrc: { map: npmrcRead.text === null ? new Map() : new Map(npmrcEntries(npmrcRead.text)), problem: npmrcRead.problem },
     pkg,
     ws: readWorkspace(reader),
     pm: detectPackageManager(reader, pkg),

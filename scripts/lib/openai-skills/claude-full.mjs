@@ -13,7 +13,7 @@ import { analyzeAssets, restoreSourceUrls } from './claude-full-assets.mjs';
 import { vendorPartitions } from './claude-full-vendor.mjs';
 import { foldPrivateChunks, groupSharedChunks } from './claude-full-chunks.mjs';
 import { RUNNER_API, UX_GRILL_API, copyInstructions, rewriteDocumentLinks, sharedReferenceViolations, TEST_PATH } from './claude-full-skills.mjs';
-import { applyOutputRewrites, credentialEnvText, hookGrantViolations, mcpClosure, mcpLaunchEntries } from './claude-full-checks.mjs';
+import { applyOutputRewrites, credentialEnvText, directoryRefusals, hookGrantViolations, mcpClosure, mcpLaunchEntries } from './claude-full-checks.mjs';
 import { bundledPackages, noticeText } from './claude-full-notice.mjs';
 
 import { smokeHooks } from './claude-full-smoke.mjs';
@@ -28,7 +28,7 @@ import { smokeHooks } from './claude-full-smoke.mjs';
 // Revisit when the portal changes either limit or a build exceeds 505: then
 // shrink the output, do not raise this toward 512.
 const MAX_FILES = 505;
-const forbidden = /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|\.env[^/]*)$|^(?:bin|site)\//;
+const forbidden = /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|uv\.lock|\.env[^/]*)$|^(?:bin|site)\//;
 const manifests = new Set(['hooks/hooks.json', '.claude-plugin/plugin.json', 'monitors.json', 'monitors/monitors.json', '.mcp.json']);
 // Plugin-root data a hook reads through a runtime path join, which the asset
 // analysis cannot resolve. Without the floor policy the destructive guard is
@@ -134,12 +134,13 @@ const editionExcluded = new Set(['scripts/lib/fetch-baseline.mjs', 'skills/vault
 // `network.hosts` in plugin.json is display-only (`claude plugin validate`
 // lists it; it allows and limits nothing). Hosts the shipped code fetches by
 // default or after consent, measured 2026-12-02 on the output: npm update
-// check, Node release index, CISA KEV feed, OSV, opt-in telemetry, and the
-// GitHub API through `gh` for GitHub remotes. A GitLab host is the user's own
+// check, Node release index, CISA KEV feed, OSV, opt-in telemetry, the GitHub
+// API through `gh` for GitHub remotes, and the paid `responses` channel of
+// scripts/review-checks.mjs (measured again 2026-12-28). A GitLab host is the user's own
 // configuration and cannot be listed. BV-004: listed by hand; revisit when a
 // new fetch site ships (rg "https://" over the output's scripts/).
 const NETWORK_HOSTS = ['registry.npmjs.org', 'nodejs.org', 'www.cisa.gov', 'api.osv.dev',
-  'telemetry.session-orchestrator.com', 'api.github.com'];
+  'telemetry.session-orchestrator.com', 'api.github.com', 'api.openai.com'];
 
 // Their page scripts are template strings, which esbuild ships with every comment
 // line and indentation. Dropping both keeps the bundled ux-grill modules small
@@ -475,6 +476,7 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
   const hook_grant_violations = hookGrantViolations(files, allowed, (f) => readFileSync(join(repoRoot, f)), edges);
   const mcp_closure = mcpClosure(files, mcpEntries);
   const credential_env = credentialEnvText(files);
+  const directory_refusals = directoryRefusals(files);
   const output_rewrite_misses = output_rewrites.filter((r) => r.applied !== 1);
   // A shipped instruction that runs the rules writer needs every rule file
   // rules/_index.md lists; without them it ends with one "source file not
@@ -520,9 +522,9 @@ export async function buildClaudeFull(givenRoot, givenOutDir, { smoke = false, r
     ok: !reference_split_violations.length && !smokeResult.smoke_regressions && !smokeResult.smoke_grants?.length && !smokeResult.smoke_deny_gaps?.length &&
       !dynamic_unresolved.some(s => s.hook) && measured.total_files <= MAX_FILES && !measured.over_256_kib.length &&
       !reference_violations.length && !bare_imports.length && !hook_grant_violations.length &&
-      !mcp_closure.credential_env_reads && !credential_env.length && !output_rewrite_misses.length && !notice.missing.length &&
+      !mcp_closure.credential_env_reads && !credential_env.length && !directory_refusals.length && !output_rewrite_misses.length && !notice.missing.length &&
       !readme_unshipped_links.length && !rules_sync_unshipped.length && !plugin_root_unshipped.length,
-    hook_grant_violations, mcp_closure, credential_env, output_rewrites, output_rewrite_misses, rules_sync_unshipped,
+    hook_grant_violations, mcp_closure, credential_env, directory_refusals, output_rewrites, output_rewrite_misses, rules_sync_unshipped,
     plugin_root_unshipped,
     notice_packages: notice.packages.map(({ name, version, license }) => `${name}@${version} (${license})`),
     notice_missing: notice.missing,

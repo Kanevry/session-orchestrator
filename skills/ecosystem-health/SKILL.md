@@ -7,55 +7,38 @@ model-preference: sonnet
 model-preference-codex: gpt-6.3-astra
 model-preference-cursor: claude-sonnet-4-6
 description: >
-  Monitor health across configured service endpoints, CI pipelines, and critical
-  issues. Automatically invoked during session-start when ecosystem-health is
-  enabled in Session Config.
+  Check health across configured service endpoints, CI pipelines, and critical
+  cross-repo issues. Reads health-endpoints and cross-repos from Session Config
+  (configured by /bootstrap --ecosystem-health).
 ---
 
 # Ecosystem Health Check
 
-> **Plugin root:** `${CLAUDE_PLUGIN_ROOT}`. Claude Code replaces this with the plugin's absolute path when it loads this file. Where it appears unreplaced — in a file this skill reads with the Read tool, or on Codex, Cursor or Pi — the plugin root is the directory that contains this skill's `skills/` folder (two levels above the folder of this SKILL.md). Write that absolute path literally into every command that starts a plugin script: the Bash tool has no plugin variable, and shell variables do not survive between tool calls.
+> **Plugin root:** `${CLAUDE_PLUGIN_ROOT}`. Where unreplaced (Read tool, Codex, Cursor, Pi), resolve two levels above this file's directory and write that absolute path literally in commands.
 
-## Platform-native (CC 2.1.105+)
+On-demand reference skill. No background monitor runs for it; invoke it directly when you need a health check across configured endpoints, CI pipelines, and related repos.
 
-This skill's watcher is registered as a plugin monitor via `.claude-plugin/plugin.json`'s `experimental.monitors` reference to `monitors/monitors.json`. Each session that loads this plugin auto-starts the watcher in the background (see `scripts/lib/ecosystem-health.mjs`). Each NDJSON stdout line from the watcher becomes a `<task_notification>` event Claude sees mid-session.
+## Session Config Fields
 
-For harness < 2.1.105 (no monitor support), the skill's manual probes documented below serve as the fallback path.
+Read from `## Session Config` in `AGENTS.md` (or legacy `CLAUDE.md`):
 
-## Session Config Fields Used
+- **`health-endpoints`** — list of `{name, url}` entries. Parsed content-scoped by `scripts/lib/config/health-endpoints.mjs` (#1174), which accepts the nested block written by `/bootstrap --ecosystem-health` (`wizard.md`), an inline array, or a bare URL list. See `docs/session-config-reference.md` § VCS & Infrastructure.
+- **`cross-repos`** — list of related repositories for critical issue checks.
 
-This skill reads from the project's `## Session Config` section in the platform instruction file:
-
-- **`health-endpoints`** — list of `{name, url}` objects for service health checks. Parsed
-  content-scoped by `scripts/lib/config/health-endpoints.mjs` (#1174), which accepts the nested
-  block form this wizard writes (below), an inline object array, and a bare list of URLs — see
-  `docs/session-config-reference.md` § VCS & Infrastructure for the full form table.
-- **`cross-repos`** — list of related repositories for critical issue scanning
-
-Both fields are optional. The skill degrades gracefully when either is missing. On Codex this means `AGENTS.md`; on Claude/Cursor it means `CLAUDE.md`.
+Both fields are optional. Skip any section whose field is absent or empty.
 
 ## Service Health
 
-Read the `health-endpoints` field from Session Config. If not configured or empty, print:
+If `health-endpoints` is missing or empty, print:
 
-> No health endpoints configured in Session Config. Add `health-endpoints` to enable service monitoring.
+> No health endpoints configured in Session Config. Add `health-endpoints` or run `/bootstrap --ecosystem-health`.
 
 and skip this section.
 
-Otherwise, for each configured endpoint, run a health check:
+Otherwise check each configured endpoint dynamically (never hardcode service names or URLs):
 
 ```bash
-# Example health-endpoints config:
-#   health-endpoints:
-#     - name: API
-#       url: https://api.example.com/health
-#     - name: Worker
-#       url: http://worker:8080/healthz
-#     - name: Dashboard
-#       url: http://localhost:3000/api/health
-
-# For EACH endpoint in health-endpoints, run:
-# NAME=<name> URL=<url>
+# For each {name, url} in health-endpoints (NAME=<name> URL=<url>):
 curl -s --max-time 6 -w '\nHTTP_STATUS:%{http_code}' "$URL" 2>/dev/null \
   | python3 -c "
 import sys, json
@@ -76,49 +59,38 @@ print(f'\$NAME: {status}')
 " 2>/dev/null || echo "\$NAME: unreachable"
 ```
 
-Generate the check commands dynamically from the config — do not hardcode any service names or URLs.
-
 ## Critical Issues Across Projects
 
-Read the `cross-repos` field from Session Config. If not configured or empty, print:
+If `cross-repos` is missing or empty, print:
 
 > No cross-repos configured in Session Config. Add `cross-repos` to enable cross-project issue scanning.
 
 and skip this section.
 
-### Detect VCS
-
-> **VCS Reference:** Detect the VCS platform per the "VCS Auto-Detection" section of the gitlab-ops skill.
-> Use CLI commands per the "Common CLI Commands" section. For cross-project queries, see "Dynamic Project Resolution."
-
-### For each cross-repo, query critical issues
-
-Using the detected VCS CLI (per gitlab-ops "Common CLI Commands" and "Dynamic Project Resolution" sections):
-
-1. Resolve the project ID or owner/repo slug for each cross-repo
-2. Query open issues with `priority::critical` or `priority::high` labels (limit 5 per repo)
-3. Collect results across all configured repos
+Detect the VCS platform and resolve each cross-repo per `skills/gitlab-ops/SKILL.md` (VCS Auto-Detection, Common CLI Commands, Dynamic Project Resolution). Query open issues labeled `priority::critical` or `priority::high` (limit 5 per repo) and collect the totals.
 
 ## CI Pipeline Status
 
-Query the latest pipeline/workflow runs for the current repo using the detected VCS CLI (per gitlab-ops "Common CLI Commands" section). Report the 3 most recent runs.
+Using the VCS CLI from `skills/gitlab-ops/SKILL.md`, query and report the 3 most recent pipeline or workflow runs for the current repo.
 
 ## Report Format
 
-Present as a compact health dashboard. Build the table dynamically from whichever endpoints are configured:
+Build the table only from configured sections:
 
 ```
 ## Ecosystem Health
-| Service       | Status            |
-|---------------|-------------------|
-| <name>        | [OK/DEGRADED/DOWN/unreachable]  |
-| ...           | ...               |
+| Service | Status |
+|---|---|
+| <name> | OK / DEGRADED / DOWN / unreachable |
 
-Critical issues: [N total across cross-repos]
-CI: [green/red/pending]
+Critical issues: <N total across cross-repos>
+CI: <green / red / pending>
 ```
 
-If no health endpoints are configured, omit the service table entirely.
-If no cross-repos are configured, omit the critical issues line.
+Omit the service table when no endpoints are configured. Omit the critical issues line when no cross-repos are configured. Flag any `DOWN` or `DEGRADED` service or any critical issue count > 0.
 
-Flag any service that is DOWN or DEGRADED, or any critical issue count > 0 as requiring attention.
+## See Also
+
+- `skills/ecosystem-health/wizard.md` — interactive setup spec behind `/bootstrap --ecosystem-health`
+- `scripts/lib/config/health-endpoints.mjs` — Session Config parser for `health-endpoints` and `ecosystem-health:` blocks
+- `skills/gitlab-ops/SKILL.md` — VCS detection and CLI commands

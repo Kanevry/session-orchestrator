@@ -7,7 +7,7 @@
  * The `SO_WAVE_AGENT` env-var is set to '1' by the dispatched wave
  * agent itself, as a prefix on the memory-propose call, following the
  * Memory Proposal block the wave-executor puts into its prompt
- * (skills/wave-executor/SKILL.md). No process sets it (#2479). The CLI
+ * (skills/wave-executor/references/wave-loop-preflight.md). No process sets it (#2479). The CLI
  * checks this guard before memory.propose() — coordinator-thread
  * invocations must NOT succeed (use /evolve instead). See #548 A4.
  *

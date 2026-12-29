@@ -53,8 +53,8 @@ const canonicalMissionStatusEntryRe = () => new RegExp(
 );
 
 /**
- * The 5-value mission-status vocabulary (`skills/session-plan/SKILL.md` §
- * Mission-Status Enum). A VOCABULARY, not a state machine and not a gate: an
+ * The 5-value mission-status vocabulary (§ Mission-Status Enum in
+ * `skills/session-plan/references/session-plan-task-classification.md`). A VOCABULARY, not a state machine and not a gate: an
  * out-of-enum value is reported as a WARNING by `parseMissionStatusStrict` and
  * still returned by `parseMissionStatus`, because dropping it on the read side
  * would hide on the frontmatter surface exactly what `setMissionStatus`

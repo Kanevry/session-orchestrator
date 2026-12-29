@@ -1,6 +1,6 @@
 ---
 name: brainstorm
-description: Use when you have a feature idea but the scope or UX is still ambiguous — runs a lightweight Socratic design dialogue (3-5 AUQ rounds) and writes a spec markdown file. Use BEFORE /plan feature when product intent needs validation; skip to /plan feature when scope is already clear. HARD-GATE prevents any code work until the design is user-approved.
+description: Use when you have a feature idea but scope or UX is still ambiguous. A design dialogue in 3 to 5 rounds, then a spec file; no code until you approve the design. Skip to /plan feature when the scope is clear.
 model: inherit
 user-invocable: true
 disable-model-invocation: true
@@ -221,7 +221,7 @@ Write `docs/specs/YYYY-MM-DD-<slug>-design.md` with the following sections:
 
 ## Hand-off
 
-Recommended next step: `/plan feature` to formalize this design into a PRD with acceptance criteria and issue creation.
+Recommended next step: `/session-orchestrator:plan feature` (Codex: `$` instead of `/`; Cursor, Pi: without the prefix) to formalize this design into a PRD with acceptance criteria and issue creation.
 ```
 
 Do NOT leave any section with "TBD", "TODO", or placeholder text. Genuine open questions go in the Open Questions section. Unresolved items that are explicitly deferred go in Out of Scope.
@@ -262,7 +262,7 @@ If the user selects "Revise the spec", incorporate the feedback, update `docs/sp
 
 If the user selects "Proceed to /plan feature", confirm the hand-off:
 
-> "Design approved. Run `/plan feature` and reference `docs/specs/YYYY-MM-DD-<slug>-design.md` as the input PRD brief."
+> "Design approved. Run `/session-orchestrator:plan feature` (Codex: `$` instead of `/`; Cursor, Pi: without the prefix) and reference `docs/specs/YYYY-MM-DD-<slug>-design.md` as the input PRD brief."
 
 ## Anti-Patterns
 

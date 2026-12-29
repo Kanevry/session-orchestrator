@@ -76,6 +76,7 @@
             <thead><tr><th scope="col">Event</th><th scope="col">What the plugin does</th></tr></thead>
             <tbody>
               <tr><th scope="row"><code>SessionStart</code></th><td>When you start a session, the plugin identifies the project and branch and checks for other sessions on this machine.</td></tr>
+              <tr><th scope="row"><code>UserPromptExpansion</code></th><td>When you type one of the plugin’s commands, the plugin adds its name to a local log. It never stores what you typed after the command, and typed commands are not part of the usage data.</td></tr>
               <tr><th scope="row"><code>PreToolUse</code></th><td>Before a tool runs, hooks can block destructive commands and, in strict mode, edits outside the files assigned to an agent. With your consent, the <code>Skill</code> hook can send pending usage data in the background if no upload has succeeded in the past 24 hours.</td></tr>
               <tr><th scope="row"><code>PostToolUse</code></th><td>After a tool runs, a hook warns the agent if it keeps repeating the same call.</td></tr>
               <tr><th scope="row"><code>PostToolUseFailure</code></th><td>If a tool fails, the plugin saves a short error summary in the repository.</td></tr>

@@ -19,6 +19,7 @@ import { isMap, parseAllDocuments } from 'yaml';
 import { resolveInstructionFile } from '../common.mjs';
 import { parseSessionConfig } from '../config.mjs';
 import { execFileSync } from '../native-command.mjs';
+import { instructionPreference } from '../platform.mjs';
 import { cachePaths, readCacheFile, stampMs } from '../security-pulse/cache.mjs';
 import { makeResult } from './contract.mjs';
 
@@ -69,17 +70,21 @@ function makeReader(repoRoot, ref) {
       },
     };
   }
-  const lsTree = (spec) => {
+  const lsTree = (spec, format = '--name-only') => {
     try {
-      return execFileSync('git', ['-C', repoRoot, 'ls-tree', '--name-only', ref, '--', spec], GIT_OPTS)
-        .split('\n').filter(Boolean);
+      return execFileSync('git', ['-C', repoRoot, 'ls-tree', '-z', format, ref, '--', spec], GIT_OPTS)
+        .split('\0').filter(Boolean);
     } catch {
       throw new ReadFailure('git-ls-tree-failed');
     }
   };
   return {
-    read(rel) {
-      if (!lsTree(rel).includes(rel)) return null;
+    read(rel, skipEmpty = false) {
+      if (skipEmpty) {
+        // Check the blob size in this revision before requesting its contents.
+        const entry = lsTree(rel, '--long').find(line => line.endsWith(`\t${rel}`));
+        if (!entry || /\s0\t/.test(entry)) return null;
+      } else if (!lsTree(rel).includes(rel)) return null;
       let text;
       try {
         text = execFileSync('git', ['-C', repoRoot, 'show', `${ref}:${rel}`], GIT_OPTS);
@@ -185,19 +190,23 @@ function ciChecks(ci) {
 }
 
 /** Session Config of the target repo, or the reason it could not be read. */
-function readConfig(reader, repoRoot, ref) {
+function readConfig(reader, repoRoot, ref, env) {
   let rel = null;
   let text = null;
   try {
+    const prefer = instructionPreference(repoRoot, { env });
     if (ref === null) {
-      const found = resolveInstructionFile(repoRoot);
+      const found = resolveInstructionFile(repoRoot, { prefer });
       if (found) {
         rel = path.basename(found.path);
         text = reader.read(rel);
       }
     } else {
-      for (const name of ['CLAUDE.md', 'AGENTS.md']) {
-        text = reader.read(name);
+      // A Git ref can have different files from the checkout.
+      const names = ['CLAUDE.md', 'AGENTS.md'];
+      if (prefer === 'agents') names.reverse();
+      for (const name of names) {
+        text = reader.read(name, true);
         if (text !== null && text.length > 0) {
           rel = name;
           break;
@@ -354,7 +363,7 @@ export async function run({ repoRoot, ref, env, now }) {
   const ci = readCi(reader);
   const checks = [
     ...ciChecks(ci),
-    ...configChecks(readConfig(reader, repoRoot, ref)),
+    ...configChecks(readConfig(reader, repoRoot, ref, env)),
     pulseCheck(repoRoot, env, now),
     mirrorAuditCheck(reader, ci),
     updateAutomationCheck(reader),

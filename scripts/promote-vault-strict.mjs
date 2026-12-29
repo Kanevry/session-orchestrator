@@ -24,8 +24,8 @@ import { getCrossRepoProjects, getConfinementRoot, resolveCrossRepoEntry } from 
 import { _parseVaultIntegration } from './lib/config/vault-integration.mjs';
 import { configEditTarget } from './lib/config/edit-target.mjs';
 import { validatePathInsideProject } from './lib/path-utils.mjs';
-import { resolveProjectParents } from './lib/platform.mjs';
-import { expandTilde } from './lib/common.mjs';
+import { instructionPreference, resolveProjectParents } from './lib/platform.mjs';
+import { expandTilde, resolveInstructionFile } from './lib/common.mjs';
 import { spawnSync } from './lib/native-command.mjs';
 
 const COMMIT_MSG = 'chore(orchestrator): Promote vault-integration to strict mode — refs #305';
@@ -128,9 +128,9 @@ const TEMPLATE = join('templates', 'shared', 'CLAUDE.md.template');
 /** @returns {RepoResult} */
 function processRepo(repoDir, { apply, template = false }) {
   const names = template ? [TEMPLATE] : ['CLAUDE.md', 'AGENTS.md'];
-  const selected = names.find((name) => existsSync(join(repoDir, name)));
   const repo = template ? join(repoDir, TEMPLATE) : repoDir;
-  let configFile = selected ? join(repoDir, selected) : null;
+  const prefer = instructionPreference(repoDir);
+  let configFile = template ? (existsSync(repo) ? repo : null) : resolveInstructionFile(repoDir, { prefer })?.path ?? null;
   let lineNumber = null;
   const result = (status, commitSha = '') => ({ repo, configFile, status, commitSha, lineNumber });
   if (!configFile) {

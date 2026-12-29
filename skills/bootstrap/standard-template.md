@@ -9,6 +9,13 @@ Track actual newly created relative files in one `BOOTSTRAP_FILES` array across
 all inherited steps. Append each file when created; preserve the array across
 repeated steps. Never append an existing owner file or a directory.
 
+**Existing files stay as they are.** Every "Write" and "Overwrite" step below, Fast
+steps included, applies only to a file that is absent or that this run created (it is
+in `BOOTSTRAP_FILES`). Check before each step, skip the others and name them in the
+report. This holds without Git as well: an uncommitted file cannot be brought back.
+Exceptions, because their own block decides what may change: `.orchestrator/bootstrap.lock`,
+the rules sync (Fast Step 3a), and what is added to `.gitignore` and to the instruction file.
+
 ## Private Contract Preparation
 
 When `PATH_TYPE = private`, resolve `CONFIRMED_ARCHETYPE` with

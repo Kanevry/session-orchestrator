@@ -11,7 +11,7 @@ It agrees on a plan with you, runs your tests after each round of changes, and w
 
 [![Tests](https://github.com/Kanevry/session-orchestrator/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Kanevry/session-orchestrator/actions/workflows/test.yml)
 [![npm](https://img.shields.io/npm/v/session-orchestrator)](https://www.npmjs.com/package/session-orchestrator)
-[![Version](https://img.shields.io/badge/version-5.33.0-blue.svg)](https://github.com/Kanevry/session-orchestrator/blob/main/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-5.34.1-blue.svg)](https://github.com/Kanevry/session-orchestrator/blob/main/CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Website](https://img.shields.io/badge/website-session--orchestrator.com-blue)](https://session-orchestrator.com)
 
@@ -48,7 +48,7 @@ Runs on your machine. Two background checks are on by default: an update check a
 - Node.js 24 or later.
 - macOS or Linux (checked before every release). Windows: supported, but tested less than macOS and Linux. It has a native smoke test in CI, but no native acceptance check before each release; reported bugs get fixed (details in [docs/install.md](docs/install.md)).
 - A git repository.
-- One of Claude Code, Codex CLI (0.160 or later; 0.177.1 or later with a ChatGPT account), Cursor IDE or Pi. Claude Code has no declared minimum version.
+- One of Claude Code, Codex CLI (0.160 or later; 0.177.1 or later with a ChatGPT account), Cursor IDE or Pi. Claude Code has no declared minimum version, but one older than 2.1.119 may load none of the hooks, the guard included.
 - Optional: `glab` for GitLab or `gh` for GitHub, only if you want issues and merge requests filed there.
 - Nothing to sign up for. npm comes with Node.js. In Claude Code there is no further install step: current versions fetch the plugin's Node packages themselves (older ones did not, so [check once](docs/install.md#claude-code-check-the-node-dependencies)). Pi installs the plugin from npm with one command. Cursor IDE takes one npm command and one setup command per project. The Codex CLI path runs from a clone and includes an `npm install` step, the DeepSeek Harness preview an `npm ci` step and pnpm ([docs/install.md](docs/install.md)).
 
@@ -118,7 +118,7 @@ In this overview, `/session` stands for `/session-orchestrator:session` in Claud
 
 | Without it | With it |
 |---|---|
-| You paste your working rules into every session | `/session` reads git, issues and the last session first |
+| You paste your working rules into every session | A session reads git, issues and the last session first |
 | Two agents edit the same file | Each agent gets a declared file list; overlaps are rejected |
 | "Done" before the tests ran | Tests and typecheck run after each wave |
 | A crash loses the plan | Progress is written down after each wave; the next `/session` offers to resume |
@@ -137,32 +137,34 @@ For maintenance, start with `/session-orchestrator:session housekeeping`. See al
 
 ## What do you want to do?
 
-These tables use short names. In Claude Code, use the full commands shown in [First session](#first-session).
+The names are for Claude Code, which has its own `/session`, `/plan` and `/debug`; ours need the prefix. On Cursor and Pi leave the prefix out, on Codex start with `$session-orchestrator:`.
 
 | Entry point | What it does |
 |---|---|
-| `/session` | Start a session with `housekeeping`, `feature` or `deep`. Use `ultradeep` for the extended deep profile. |
+| `/session-orchestrator:session` | Start a session with `housekeeping`, `feature` or `deep`. Use `ultradeep` for the extended deep profile. |
 | `/go` | Approve the plan and run it in waves. |
 | `/close` | Verify the work, commit it and record what remains. |
-| `/plan` | Plan a project (`new`) or a `feature`, or run a retrospective (`retro`). |
+| `/grill` | Have a plan attacked before you build it. |
+| `/session-orchestrator:plan` | Plan a project (`new`) or a `feature`, or run a retrospective (`retro`). |
 | `/audit` | Choose a check with `code`, `repo`, `harness`, `tests` or `public`. Omit the mode to see the choices. |
 | `/test` | Run end-to-end tests (`e2e`, the default) or review a running web app (`ux`). |
-| `/learn` | Find lessons (`analyze`, the default), propose `rules` or, with `retro`, point to `/plan retro`. |
+| `/using-orchestrator` | Name the one command that fits next. |
+| `/learn` | Find lessons (`analyze`, the default), propose `rules` or, with `retro`, point to `/session-orchestrator:plan retro`. |
 
 ### Common situations
 
-| Situation | Short form | You get |
+| Situation | Type | You get |
 |---|---|---|
-| A new project idea | `/plan new` | Research, decisions, a PRD and issues (works out of the box; uses your [baseline](docs/USER-GUIDE.md#plan-mode) when configured) |
-| A feature that is not clear yet | `/plan feature` | A bounded plan with acceptance criteria |
-| A feature that is clear | `/session feature`, then `/go`, then `/close` | The agreed change, checked, committed, leftovers as issues |
-| A big or unclear change | `/session deep` | It looks first, then builds |
-| Tidy up | `/session housekeeping` | A short maintenance pass |
+| A new project idea | `/session-orchestrator:plan new` | Research, decisions, a PRD and issues (works out of the box; uses your [baseline](docs/USER-GUIDE.md#plan-mode) when configured) |
+| A feature that is not clear yet | `/session-orchestrator:plan feature` | A bounded plan with acceptance criteria |
+| A feature that is clear | `/session-orchestrator:session feature`, then `/go`, then `/close` | The agreed change, checked, committed, leftovers as issues |
+| A big or unclear change | `/session-orchestrator:session deep` | It looks first, then builds |
+| Tidy up | `/session-orchestrator:session housekeeping` | A short maintenance pass |
 | Issues an agent could not start from | `/backlog` | A check of your GitLab issues (labels, readiness, size, dependencies) and fixes you approve |
-| Look back on a phase | `/plan retro` | What worked, what to change |
+| Look back on a phase | `/session-orchestrator:plan retro` | What worked, what to change |
 | The same mistakes keep coming back | `/evolve`, then `/reconcile` | Lessons you approve become rules |
 
-[All 36 commands by situation](https://session-orchestrator.com/commands)
+[All 40 commands by situation](https://session-orchestrator.com/commands)
 
 The destructive-command guard has 21 rules. When its hook is active, 16 rules block a command and 5 issue a warning.
 

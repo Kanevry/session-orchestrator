@@ -77,6 +77,8 @@ function readStdinJson() {
 
 async function main() {
   const input = await readStdinJson();
+  // Unreadable input names no change: write nothing.
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) return;
 
   const previousCwd =
     typeof input?.previous_cwd === 'string' ? input.previous_cwd : null;

@@ -135,12 +135,12 @@ const finite = (value) => typeof value === 'number' && Number.isFinite(value);
  * Ceiling (BV-004): `batch_last_max` is offload's batch admission threshold, the
  * only per-host load limit `status` reports; offload itself admits a gate by
  * cpu_idle, not by load. REVISIT TRIGGER: offload reports a gate load limit.
- * Ceiling (BV-004, #2190 item 4): on `win-wsl` `last_5` is the WSL VM's own
+ * Ceiling (BV-004, #2190 item 4): on a WSL host `last_5` is the WSL VM's own
  * load, not the Windows host's — a busy Windows side reads as a free host. The
  * host-side figure exists only behind the host knob `RO_HOST_PROBE=windows`
  * (offload #689), which `status --json` does not fold into `last_5`.
  * REVISIT TRIGGER: `status --json` reporting the Windows-host load, or a gate on
- * win-wsl timing out while its `last_5` read free.
+ * a WSL host timing out while its `last_5` read free.
  *
  * @param {string} alias
  * @returns {{ measured: false } | { measured: true, free: boolean, load: number, max: number, slots: number }}

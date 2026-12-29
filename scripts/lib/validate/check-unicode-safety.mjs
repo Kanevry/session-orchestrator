@@ -33,10 +33,10 @@
 //             prose + intentional CJK fixtures must never be swept).
 
 import { isUtf8 } from 'node:buffer';
-import { readFileSync, readdirSync, statSync, existsSync, writeFileSync } from 'node:fs';
-import { join, extname, relative, sep } from 'node:path';
+import { readFileSync, statSync, existsSync, writeFileSync } from 'node:fs';
+import { extname, relative, sep } from 'node:path';
 import { isMainModule } from '../is-main-module.mjs';
-import { execFileSync } from '../native-command.mjs';
+import { listRepoFiles } from './repo-files.mjs';
 
 // ---------------------------------------------------------------------------
 // File enumeration — git ls-files primary, recursive fs walk fallback.
@@ -81,46 +81,14 @@ export function isTextFile(filePath) {
   return TEXT_EXTS.has(extname(filePath));
 }
 
-function walkDir(root, dir, acc = []) {
-  let entries;
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return acc;
-  }
-  for (const entry of entries) {
-    if (entry === '.git' || entry === 'node_modules') continue;
-    const full = join(dir, entry);
-    let s;
-    try {
-      s = statSync(full);
-    } catch {
-      continue;
-    }
-    if (s.isDirectory()) {
-      walkDir(root, full, acc);
-    } else {
-      acc.push(full);
-    }
-  }
-  return acc;
-}
-
 /**
- * Enumerate tracked text files under `root`. Uses `git ls-files`; falls back to
- * a recursive fs walk when git is unavailable / `root` is not a repo.
+ * Enumerate tracked text files under `root`; without git, or when `root` is not
+ * the top of a repo, every file on disk below it.
  * @param {string} root absolute plugin root
  * @returns {string[]} absolute file paths
  */
 export function getTrackedFiles(root) {
-  let files;
-  try {
-    const output = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-    files = output.split('\n').filter(Boolean).map((f) => join(root, f));
-  } catch {
-    files = walkDir(root, root);
-  }
-  return files.filter(isTextFile);
+  return listRepoFiles(root).filter(isTextFile);
 }
 
 // ---------------------------------------------------------------------------

@@ -293,13 +293,11 @@ import path from 'node:path';
 import { sizingSubject } from '../learnings/sizing-subject.mjs';
 import { isMainModule } from '../is-main-module.mjs';
 import { resolveLedgerPath } from '../ledger-path.mjs';
-import { resolveEventsLedgerRoot } from '../platform.mjs';
+import { resolveInstructionFile } from '../common.mjs';
+import { instructionPreference, resolveEventsLedgerRoot } from '../platform.mjs';
 
 /** Documented config surface — every `yaml` fence in this file is a declaration. */
 const TEMPLATE_REL = 'docs/session-config-template.md';
-
-/** Live config surface. First existing file wins (CLAUDE.md beats AGENTS.md). */
-const INSTRUCTION_FILES = Object.freeze(['CLAUDE.md', 'AGENTS.md']);
 
 /** Directories whose code counts as a runtime consumer. */
 const CONSUMER_DIRS = Object.freeze(['scripts', 'hooks']);
@@ -596,9 +594,10 @@ export function collectDeclaredKeys(pluginRoot) {
     if (inYamlFence) extractKeyLines(fence, emit);
   }
 
-  for (const candidate of INSTRUCTION_FILES) {
-    const instructionPath = path.join(pluginRoot, candidate);
-    if (!existsSync(instructionPath)) continue;
+  const prefer = instructionPreference(pluginRoot);
+  const instructionPath = resolveInstructionFile(pluginRoot, { prefer })?.path;
+  if (instructionPath) {
+    const candidate = path.basename(instructionPath);
     sourcesScanned.push(candidate);
     const emit = emitter(candidate);
     const lines = readFileSync(instructionPath, 'utf8').split('\n');
@@ -616,7 +615,6 @@ export function collectDeclaredKeys(pluginRoot) {
       if (inConfigBlock && !raw.trim().startsWith('>')) block.push(raw);
     }
     if (inConfigBlock) extractKeyLines(block, emit);
-    break; // CLAUDE.md wins ties (skills/_shared/instruction-file-resolution.md)
   }
 
   return { keys, sourcesScanned };
@@ -964,7 +962,7 @@ function mentionedModuleTokens(lines) {
  *    branch reads as wired here. Proving execution needs coverage data, not a graph.
  *  - **Reachable from SOME entrypoint is not reachable from the PROMISED one.**
  *    This is the sharpest limit and it cost real recall. `ci-status-banner.mjs` is
- *    imported by `dispatcher/rank.mjs`, so S4 stays silent — yet CLAUDE.md promises
+ *    imported by `dispatcher/rank.mjs`, so S4 stays silent — yet CLAUDE.md (= AGENTS.md) promises
  *    it runs at SESSION-START, and no SessionStart path reached it at `4f6404e`.
  *    Same shape for `sessions-integrity-banner.mjs` (via `session-record-repair.mjs`)
  *    and `historical-guard.mjs` (via `check-banner-parity.mjs`). Catching those needs

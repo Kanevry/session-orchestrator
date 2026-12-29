@@ -1,6 +1,6 @@
 ---
 name: gitlab-portfolio
-description: Use when comparing open issues across vault-registered GitLab and GitHub projects. Discover repositories from _overview.md, check priority labels and stale issues, and preview or refresh _PORTFOLIO.md. Use /portfolio --dry-run to check totals and failed fetches without changing the vault.
+description: "Use to compare open issues across all GitLab and GitHub projects registered in the vault: priorities, stale issues, failed fetches. Refreshes _PORTFOLIO.md; --dry-run only shows. Triggers: /portfolio, \"issues across all repos\"."
 metadata:
   user-invocable: "false"
   model: sonnet

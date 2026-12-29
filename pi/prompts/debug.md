@@ -1,5 +1,5 @@
 ---
-description: "Use when encountering any bug, test failure, build break, or unexpected behavior — runs a 4-phase systematic debugging process before proposing any fix. Iron Law: NO FIXES WITHOUT ROOT CAUSE INVESTIGATION FIRST. Produces a `.orchestrator/debug/` artifact the fix must reference."
+description: Use on any bug, test failure, build break, or unexpected behavior. Runs 4-phase root-cause investigation with a fast failing repro command before any fix, writing a .orchestrator/debug/ artifact.
 argument-hint: "[bug-description-or-issue-ref]"
 ---
 

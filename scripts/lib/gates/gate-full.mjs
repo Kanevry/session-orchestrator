@@ -71,7 +71,7 @@ const startTime = performance.now();
 const tcResult = await runCheck(typecheckCmd, CHECK_OPTS);
 const tcErrorCount =
   tcResult.status === 'fail'
-    ? extractCount(tcResult.fullOutput ?? tcResult.output, /error TS\d+/)
+    ? extractCount(tcResult.fullOutput ?? tcResult.output, /error TS\d+/g)
     : 0;
 
 // --- Test ---
@@ -304,10 +304,10 @@ const fileFields = testCounts.files
 
 // --- Lint ---
 const lintResult = await runCheck(lintCmd, CHECK_OPTS);
-const lintWarnings =
-  lintResult.status !== 'skip'
-    ? extractCount(lintResult.fullOutput ?? lintResult.output, /warning/i)
-    : 0;
+const lintText = lintResult.status === 'skip' ? '' : (lintResult.fullOutput ?? lintResult.output);
+// ESLint sums up as `(0 errors, 3 warnings)`; other linters are counted per mention.
+const lintSummary = /\b(\d+) warnings?\)/.exec(lintText);
+const lintWarnings = lintSummary ? Number(lintSummary[1]) : extractCount(lintText, /\bwarning\b/gi);
 
 // --- Debug artifacts ---
 const debugArtifacts = collectDebugArtifacts(sessionStartRef);

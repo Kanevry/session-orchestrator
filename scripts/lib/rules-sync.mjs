@@ -7,7 +7,7 @@
  * neither accepted position (see `isPluginOwnedContent`).
  */
 
-import { existsSync, lstatSync, readFileSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { join, basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -17,6 +17,7 @@ import {
 } from './validate-vendored-rules.mjs';
 import { isMainModule } from './is-main-module.mjs';
 import { resolveInstructionFile } from './common.mjs';
+import { atomicWriteWithBackup } from './io.mjs';
 import { _extractConfigSection, _parseKV, GATE_COMMAND_KEYS } from './config/section-extractor.mjs';
 import { detectStubCommand } from './gates/echo-stub-detect.mjs';
 
@@ -501,15 +502,23 @@ export function syncRules({
 
     const newContent = dropSeeAlsoNames(srcContent, omittedNames);
 
-    if (existsSync(targetPath)) {
-      let targetContent;
-      try {
-        targetContent = readFileSync(targetPath, 'utf8');
-      } catch (err) {
+    let targetContent = null;
+    try {
+      // A link or a folder is the consumer's own, also when the link is dead or
+      // points at a plugin copy: writing through it would change a file elsewhere.
+      if (!lstatSync(targetPath).isFile()) {
+        preserved.push(fileName);
+        continue;
+      }
+      targetContent = readFileSync(targetPath, 'utf8');
+    } catch (err) {
+      if (err.code !== 'ENOENT') {
         errors.push({ file: targetPath, reason: `failed to read target: ${err.message}` });
         continue;
       }
+    }
 
+    if (targetContent !== null) {
       // Ownership accepts BOTH header positions (#1449): line 1 (the format
       // every copy vendored before #1449 carries, frontmatter or not) and the
       // first non-blank line after a line-1 frontmatter (the current format).
@@ -525,30 +534,18 @@ export function syncRules({
         skipped.push(fileName);
         continue;
       }
-
-      // Plugin-owned file with stale content — overwrite
-      if (!dryRun) {
-        try {
-          writeFileSync(targetPath, newContent, 'utf8');
-        } catch (err) {
-          errors.push({ file: targetPath, reason: `failed to write: ${err.message}` });
-          continue;
-        }
-      }
-      written.push(fileName);
-    } else {
-      // Target does not exist — write it
-      if (!dryRun) {
-        try {
-          mkdirSync(targetDir, { recursive: true });
-          writeFileSync(targetPath, newContent, 'utf8');
-        } catch (err) {
-          errors.push({ file: targetPath, reason: `failed to write: ${err.message}` });
-          continue;
-        }
-      }
-      written.push(fileName);
     }
+
+    // Missing, or a stale plugin copy. Atomic: a half-written copy has no header,
+    // and the next sync would keep it as a local rule for good.
+    if (!dryRun) {
+      const write = atomicWriteWithBackup(targetPath, newContent);
+      if (!write.ok) {
+        errors.push({ file: targetPath, reason: `failed to write: ${write.error}` });
+        continue;
+      }
+    }
+    written.push(fileName);
   }
 
   // A different applicable entry may still need the same flat target.

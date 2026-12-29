@@ -15,11 +15,10 @@
  *    (the default) pays for one config read and no throttle module at all.
  */
 
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
+import { readConfigFile } from '../config/io.mjs';
 import { _parseReaper } from '../config/reaper.mjs';
 import { getProjectDir } from '../platform.mjs';
 import { spawn } from '../native-command.mjs';
@@ -42,23 +41,20 @@ function orphanReaperScript() {
 }
 
 /**
- * Read the `reaper:` block from the project's Session Config host file.
- * Sync + inline, mirroring `hooks/loop-guard.mjs` `loadConfig()` — a hot hook
- * path must not import the full config orchestrator. A missing or unreadable
- * file yields the parser defaults, i.e. DISABLED.
+ * Read the `reaper:` block from the active host's instruction file. Uses the
+ * small `config/io.mjs`, because a hot hook path must not import the full config
+ * orchestrator. A missing or unreadable file yields the parser defaults, i.e.
+ * DISABLED.
  *
  * @param {string} projectDir
- * @returns {ReturnType<typeof _parseReaper>}
+ * @returns {Promise<ReturnType<typeof _parseReaper>>}
  */
-function loadReaperConfig(projectDir) {
-  for (const name of ['CLAUDE.md', 'AGENTS.md']) {
-    try {
-      return _parseReaper(readFileSync(path.join(projectDir, name), 'utf8'));
-    } catch {
-      // missing or unreadable — try the next candidate
-    }
+async function loadReaperConfig(projectDir) {
+  try {
+    return _parseReaper(await readConfigFile(projectDir));
+  } catch {
+    return _parseReaper(''); // no usable CLAUDE.md or AGENTS.md
   }
-  return _parseReaper('');
 }
 
 /**
@@ -133,7 +129,7 @@ export async function maybeTriggerOrphanScan({
     return { spawned: false, reason: 'disabled' };
   }
   try {
-    const cfg = loadReaperConfig(root);
+    const cfg = await loadReaperConfig(root);
     // Cheapest gate first: disabled means no stat, no spawn, no module load.
     if (cfg.enabled !== true) return { spawned: false, reason: 'disabled' };
 

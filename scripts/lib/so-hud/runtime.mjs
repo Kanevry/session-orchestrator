@@ -10,7 +10,8 @@ import { parseSessionConfig } from '../config.mjs';
 import { resolveStateMdPath } from '../state-md.mjs';
 import { resolveOwnLockRootFor } from '../own-lock-root.mjs';
 import { collectSnapshot } from './collect.mjs';
-import { resolveEventsLedgerRoot } from '../platform.mjs';
+import { resolveInstructionFile } from '../common.mjs';
+import { instructionPreference, resolveEventsLedgerRoot } from '../platform.mjs';
 import { execFile } from '../native-command.mjs';
 const exec = promisify(execFile);
 export const MAX_EVENT_BYTES = 512 * 1024;
@@ -58,10 +59,13 @@ export async function discover(repoRoot, { run = exec, registry = registryWithHe
 }
 
 async function config(repoRoot) {
-  for (const name of ['CLAUDE.md', 'AGENTS.md']) {
+  const prefer = instructionPreference(repoRoot);
+  const file = resolveInstructionFile(repoRoot, { prefer });
+  if (file) {
     try {
-      const source = await fs.readFile(path.join(repoRoot, name), 'utf8');
-      if (!/^vault-integration:/m.test(source)) continue;
+      // nosemgrep: baseline-path-traversal-fs -- the resolver returns CLAUDE.md or AGENTS.md in the repo root
+      const source = await fs.readFile(file.path, 'utf8');
+      if (!/^vault-integration:/m.test(source)) return { enabled: null, mode: null };
       // No host-local owner.yaml reads and no vault path resolution outside this repo.
       const parsed = parseSessionConfig(source, { hostPaths: { env: {}, ownerConfig: {} } });
       const value = parsed['vault-integration'];

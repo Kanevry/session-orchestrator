@@ -44,7 +44,7 @@ Claude Code and Cursor IDE both read `CLAUDE.md` natively. Add the `## Session C
 
 Codex CLI uses `AGENTS.md` as its canonical instruction file. Same `## Session Config` H2, same field set.
 
-The plugin resolves the file via [`scripts/lib/common.mjs::resolveInstructionFile`](../scripts/lib/common.mjs); the rule is documented in [`skills/_shared/instruction-file-resolution.md`](../skills/_shared/instruction-file-resolution.md). `CLAUDE.md` always wins ties when both files exist.
+The plugin resolves the file via [`scripts/lib/common.mjs::resolveInstructionFile`](../scripts/lib/common.mjs); the rule is documented in [`skills/_shared/instruction-file-resolution.md`](../skills/_shared/instruction-file-resolution.md). If both files exist, the active host decides: Claude Code and Cursor read `CLAUDE.md`, Codex and Pi read `AGENTS.md`.
 
 ## Mandatory fields (schema-validated)
 

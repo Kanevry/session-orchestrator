@@ -6154,7 +6154,7 @@ function xargsShellCommand(segment) {
  * backslash and one of `a b f n r t v \\` (GNU looks at that one character
  * only, so `\nX` is a newline too); else `\x` + hex digits or `\` + octal
  * digits, read by strtoul with NO length limit — `\0054`, `\054`, `\x2c`
- * and `\x02c` are all `,` (measured on GNU findutils 4.9.0, win-wsl,
+ * and `\x02c` are all `,` (measured on GNU findutils 4.9.0, WSL,
  * 2026-11-10, with harmless `echo` forms). Leading zeros are dropped before
  * the value is checked against 255.
  *
@@ -7563,7 +7563,7 @@ function wrappedRestoreMatch(segment, resolved, restore) {
  * (2) Leaving `ag`/`ack` out keeps their segments judged, but `ag --pager <cmd>`
  *     / `ack --pager=<cmd>` start a pager command whose quoted value is not read
  *     as a payload (dedupedSegmentPayloads reads `-c`-style shells, wrappers and
- *     `eval`, no pager option). ag and ack are absent on the M4 and win-wsl, 0
+ *     `eval`, no pager option). ag and ack are absent on the M4 and in WSL, 0
  *     of 22,905 replay commands use them (2026-11-03). REVISIT TRIGGER: ag or
  *     ack installed on a fleet host or appearing in a replay census.
  */

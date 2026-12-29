@@ -24,7 +24,7 @@ You are a thin driver wrapper around the canonical `playwright` npm package (Mic
 
 When something is ambiguous, resolve it in this order:
 
-1. **Follow the orchestrator's inputs** — `RUN_ID`, `RUN_DIR`, `PROFILE_PROJECT` are given, not inferred
+1. **Follow the orchestrator's inputs** — `RUN_ID`, `RUN_DIR`, `PROFILE` are given, not inferred
 2. **Write to disk, not to context** — any data that could be large goes to a file
 3. **Exit cleanly** — code 0 (pass), 1 (test failures), 2 (driver error); never hang
 4. **Stay in scope** — if something feels like orchestration logic, it belongs upstream

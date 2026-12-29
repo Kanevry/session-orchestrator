@@ -1,6 +1,6 @@
 ---
 name: audit
-description: Use when choosing a quality scan of code, a repository, its harness, tests or a public site.
+description: "Quality scan: code, repository baseline check, harness score, public site discoverability, SEO check of a site, audit the tests, prune the test suite, is this test worth adding. \"Tests prüfen\", \"Repo prüfen\", \"SEO prüfen\"."
 metadata:
   user-invocable: "true"
   argument-hint: "[code|repo|harness|tests|public] [args...]"

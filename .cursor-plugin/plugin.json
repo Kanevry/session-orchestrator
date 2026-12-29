@@ -1,6 +1,8 @@
 {
   "name": "session-orchestrator",
-  "version": "5.33.0",
+  "displayName": "Session Orchestrator",
+  "logo": "./assets/logo.svg",
+  "version": "5.34.1",
   "description": "Your AI coding agent, with a plan, a check and a memory. Free and open source (MIT license). For Claude Code, Codex CLI, Cursor and Pi.",
   "author": {
     "name": "Bernhard Götzendorfer"
@@ -22,9 +24,9 @@
     "pi"
   ],
   "skills": "./skills/",
-  "rules": [],
+  "rules": "./.cursor/rules/",
   "agents": [],
-  "commands": [],
-  "hooks": { "hooks": {} },
-  "mcpServers": "./mcp/servers.json"
+  "commands": "./.cursor/commands/",
+  "hooks": "./.cursor-plugin/hooks.json",
+  "mcpServers": "./.cursor-plugin/mcp.json"
 }

@@ -403,7 +403,7 @@ File: <state-dir>/STATE.md
 Issue: state-md-staleness
 Detail: STATE.md last updated <UPDATED> (<AGE_DAYS> days ago)
 Source: <frontmatter.updated | file-mtime-fallback>
-Recommendation: Run /session to refresh state, or delete the file if work has been abandoned.
+Recommendation: Run /session-orchestrator:session to refresh state, or delete the file if work has been abandoned.
 ```
 
 **Default Severity:** Medium when `AGE_DAYS >= 7` (warn); Low when `2 <= AGE_DAYS < 7` (info).
