@@ -57,8 +57,9 @@ export function runCategory3(root) {
     const missing = [];
 
     if (json && json.hooks) {
-      // Walk all command strings looking for $CLAUDE_PLUGIN_ROOT/hooks/*.mjs
-      const commandRe = /\$(?:CLAUDE_PLUGIN_ROOT|CODEX_PLUGIN_ROOT|CURSOR_RULES_DIR)\/hooks\/([^"'\s]+\.mjs)/g;
+      // Walk all command strings looking for $CLAUDE_PLUGIN_ROOT/hooks/*.mjs, in
+      // every shell spelling: $VAR/…, ${VAR}/… and "$VAR"/… (\" in the JSON text).
+      const commandRe = /\$\{?(?:CLAUDE_PLUGIN_ROOT|CODEX_PLUGIN_ROOT|CURSOR_RULES_DIR)\}?(?:\\?["'])?\/hooks\/([^"'\s]+\.mjs)/g;
       // The checks hooks/dispatch.mjs runs count as referenced files too.
       const jsonText = JSON.stringify([json, expandManifest(json)]);
       let m;
@@ -71,7 +72,16 @@ export function runCategory3(root) {
       }
     }
 
-    if (missing.length === 0) {
+    if (text !== null && !json) {
+      // Not measurable is not a pass; a missing manifest below is "no hooks".
+      checks.push(fail('hook-files-exist', 3, relPath,
+        { referenced, missing },
+        'hooks/hooks.json invalid JSON — hook file references not checkable'));
+    } else if (referenced.length === 0) {
+      checks.push(pass('hook-files-exist', 3, 3, relPath,
+        { referenced, missing, skipped: true },
+        'no plugin-root .mjs hook referenced — hook file check skipped'));
+    } else if (missing.length === 0) {
       checks.push(pass('hook-files-exist', 3, 3, relPath,
         { referenced, missing },
         `All ${referenced.length} referenced hook file(s) exist`));

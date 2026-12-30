@@ -186,8 +186,10 @@ const AGENT_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
  * @returns {boolean}
  */
 export function toolsAreReadOnly(toolsValue) {
-  if (typeof toolsValue !== 'string' || toolsValue.trim() === '') return false;
-  const tokens = toolsValue
+  if (typeof toolsValue !== 'string') return false;
+  const value = toolsValue.replace(/(?:^|\s)#.*$/, '').trim(); // without a YAML comment
+  if (value === '') return false;
+  const tokens = value
     .replace(/^\[|\]$/g, '')
     .split(',')
     .map((t) => t.trim().replace(/^["']|["']$/g, '').replace(/\(.*$/, ''));
@@ -196,13 +198,15 @@ export function toolsAreReadOnly(toolsValue) {
 
 /**
  * The `tools:` line of a Markdown agent file's YAML frontmatter, or null.
+ * CEILING (BV-004): a block list (`- Read` on its own lines) is not read. The
+ * line is empty then, so the agent counts as process-starting.
  * @param {string} text
  * @returns {string|null}
  */
 function frontmatterTools(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
   if (!m) return null;
-  const line = /^tools:\s*(.*)$/m.exec(m[1]);
+  const line = /^tools:[ \t]*(.*)$/m.exec(m[1]);
   return line ? line[1] : null;
 }
 

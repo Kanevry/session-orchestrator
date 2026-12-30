@@ -135,15 +135,7 @@ export default async function frontendSlop({ repoRoot }) {
   if (!existsSync(detectPath)) {
     return {
       probe,
-      findings: [
-        {
-          severity: 'low',
-          title: 'frontend-slop: detector module unavailable',
-          evidence: { file: detectPath, classification: 'SKIPPED' },
-          recommendation:
-            'scripts/lib/frontend-detect/detect.mjs is missing from the plugin install. Reinstall or update the plugin.',
-        },
-      ],
+      findings: [], // a missing detector is no finding about the scanned repo
       summary: { total: 0, filesScanned: 0, sampled: false, errors: 0, skipped_reason: 'detector-unavailable' },
     };
   }

@@ -306,6 +306,8 @@ whoever approves the contract reads the edits.
 | `absolute-path` | the check names the checkout by absolute path and would not see the copy |
 | `probe-timeout`, `probe-spawn`, `probe-survivors`, `probe-signal`, `probe-overflow` | a run in the copy gave no answer: it timed out, never started, left processes behind, was killed, or printed too much |
 | `no-copy` | the copy could not be made (no git repository, no space) |
+| `gate-measured-nothing` | `GATES` only: the full gate passed, but every command is `skip` or one is a placeholder such as `echo ok` |
+| `gate-result-missing` | `GATES` only: the full gate passed without printing its result |
 
 The copy holds the tracked and untracked files as they are on disk, the same
 HEAD, and a link to `node_modules`. Other files git ignores are missing.

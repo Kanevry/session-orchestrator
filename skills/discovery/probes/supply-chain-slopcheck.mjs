@@ -326,22 +326,7 @@ export default async function supplyChainSlopcheck({ repoRoot }) {
   if (!classifyPackages) {
     return {
       probe,
-      findings: [
-        {
-          severity: 'low',
-          title: 'supply-chain-slopcheck: slopcheck.mjs unavailable',
-          evidence: {
-            name: 'slopcheck',
-            registry: 'internal',
-            classification: 'SKIPPED',
-            evidence: null,
-            file: 'scripts/lib/slopcheck.mjs',
-          },
-          recommendation:
-            'scripts/lib/slopcheck.mjs is missing from the plugin install. ' +
-            'Reinstall or update the plugin.',
-        },
-      ],
+      findings: [], // a missing check is no finding about the scanned repo
       summary: {
         total: allPackages.length,
         legitimate: 0,

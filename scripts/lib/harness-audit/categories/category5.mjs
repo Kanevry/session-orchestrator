@@ -72,15 +72,19 @@ export function runCategory5(root) {
         { absolutePathCount: 0 },
         'hooks/hooks.json missing or invalid'));
     } else {
-      const jsonText = JSON.stringify(json);
-      // Find all "command" values
-      const commandMatches = jsonText.match(/"command"\s*:\s*"[^"]+"/g) || [];
+      // Every "command" value as parsed: in the JSON text an escaped quote
+      // looks like the end of the command and hides the path behind it.
+      const commands = [];
+      JSON.stringify(json, (key, value) => {
+        if (key === 'command' && typeof value === 'string') commands.push(value);
+        return value;
+      });
       let absolutePathCount = 0;
-      for (const m of commandMatches) {
-        const cmd = m.replace(/^"command"\s*:\s*"/, '').replace(/"$/, '');
-        // Check if it uses an absolute path to a .mjs file without env var prefix
-        // A command is "bad" if it contains /hooks/ without $VAR prefix
-        if (/(?<!\$\w+)\/hooks\//.test(cmd) || /^node\s+\//.test(cmd)) {
+      for (const cmd of commands) {
+        // A command is "bad" if it contains /hooks/ in a path that does not start
+        // with $VAR, ${VAR} or "$VAR", or hands node an absolute path.
+        const withoutVarPaths = cmd.replace(/\$(?:\w+|\{\w+\})["']?\/[^\s"']*/g, '');
+        if (withoutVarPaths.includes('/hooks/') || /^\s*node\s+["']?\//.test(cmd)) {
           absolutePathCount++;
         }
       }

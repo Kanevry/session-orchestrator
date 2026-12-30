@@ -288,6 +288,16 @@ export function inspectBannerParity(pluginRoot) {
     return result;
   }
   result.summary.filesScanned = markdownFiles.length;
+  if (markdownFiles.length === 0) {
+    result.toolError = true;
+    result.findings.push({
+      kind: 'tool-error',
+      file: SCAN_DIRS.join(', '),
+      line: 1,
+      message: 'no markdown file found, nothing was checked',
+    });
+    return result;
+  }
 
   for (const filePath of markdownFiles) {
     const relative = path.relative(pluginRoot, filePath).split(path.sep).join('/');

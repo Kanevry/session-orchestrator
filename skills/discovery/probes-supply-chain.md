@@ -67,7 +67,7 @@ console.log('SUMMARY:', JSON.stringify(r.summary));
 **Fail-soft contract:**
 
 - Missing manifest → silently skipped (no finding)
-- `scripts/lib/slopcheck.mjs` unavailable → low-severity informational finding + summary note
+- `scripts/lib/slopcheck.mjs` unavailable → zero findings, `skipped_reason: slopcheck-unavailable`; report the probe as SKIPPED and name a plugin reinstall
 - `classifyPackages()` throws → zero findings, error in summary `skipped_reason`
 - >100 packages in repo → sample first 100, warn to stderr
 

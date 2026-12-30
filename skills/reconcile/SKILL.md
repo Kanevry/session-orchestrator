@@ -266,7 +266,7 @@ If `written === 0` and `approved.length === 0`, print `"No proposals approved. N
 Follow [`docs/rule-authoring.md`](../../docs/rule-authoring.md) § Consolidated rules. Load-bearing guards:
 
 - **Expired files do not dedupe (#1387):** expired rule files are skipped whole (fail-open on unparseable date), covering only on-disk provenance, not sidecar/ledger; unsplit files (`no-1to1-mapping`, `no-provenance-block`, `unreadable`, and `no-counter-sentence` since GH#70) fail closed and are never touched.
-- **Stamp drops before `rm`:** call `markCandidateProcessed({ learningKey, outcome: 'rejected', fallbackSlug, repoRoot })` from `scripts/lib/reconcile/idempotency.mjs` before deleting a generated rule, or it regenerates.
+- **Stamp drops before `rm`:** call `markCandidateProcessed({ learningKey, outcome: 'rejected', fallbackSlug, repoRoot })` from `scripts/lib/reconcile/idempotency.mjs` before deleting a generated rule, or it regenerates. Delete only when it returns `written: true`.
 - **Verify with `--dry-run`:** `alreadyMaterialized` must equal absorbed + dropped. Keep `reconcile.enabled: false` while editing.
 
 ## Critical Rules

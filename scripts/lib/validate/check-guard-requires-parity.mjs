@@ -954,6 +954,17 @@ export function inspectGuardRequiresParity(pluginRoot) {
     return result;
   }
   result.summary.filesScanned = hookFiles.length + symlinkedHookEntries.length;
+  if (result.summary.filesScanned === 0) {
+    result.toolError = true;
+    result.findings.push({
+      kind: 'tool-error',
+      hook: HOOKS_RELATIVE_DIR,
+      line: 1,
+      contract: '',
+      message: 'no .mjs file found, nothing was checked',
+    });
+    return result;
+  }
   for (const symlinkPath of symlinkedHookEntries) {
     result.findings.push({
       kind: 'symlink-handler',

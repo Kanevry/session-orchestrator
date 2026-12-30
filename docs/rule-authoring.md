@@ -409,7 +409,7 @@ markCandidateProcessed({
 ```
 
 This writes `.orchestrator/runtime/reconcile-candidates.jsonl` (creating it if
-absent). Verify with a dry run: `alreadyMaterialized` must equal
+absent). Delete the rule only when it returns `written: true`. Verify with a dry run: `alreadyMaterialized` must equal
 absorbed + dropped, not absorbed alone.
 
 #### The untrusted-content envelope (#1015, #1779)

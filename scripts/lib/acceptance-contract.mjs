@@ -46,6 +46,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import { receiptWorthy } from './gate-receipt.mjs';
 
 /**
  * Version 2 (#2519) adds `check.broken`. A plugin from before it knows only
@@ -741,13 +742,38 @@ export function runReason(r) {
 }
 
 /**
+ * Why a full gate that exited 0 proves nothing, or null when it does. The gate
+ * also exits 0 when every command is `skip` or one is a placeholder (`echo ok`),
+ * so its result is held to the standard a reusable green run has to meet.
+ * @param {string|undefined} output what the gate printed; its result is one JSON line
+ * @returns {null|{proven: false, reason: string, detail?: string}}
+ */
+export function gateGap(output) {
+  for (const line of String(output ?? '').split(/\r?\n/).reverse()) {
+    if (!line.startsWith('{')) continue;
+    let envelope;
+    try { envelope = JSON.parse(line); } catch { continue; }
+    if (envelope?.variant !== 'full-gate') continue;
+    if (receiptWorthy(envelope)) return null;
+    const stubs = Object.keys(envelope.stubbed ?? {});
+    return {
+      proven: false,
+      reason: 'gate-measured-nothing',
+      detail: stubs.length > 0 ? `placeholder command for ${stubs.join(' and ')}` : 'no command ran',
+    };
+  }
+  return { proven: false, reason: 'gate-result-missing' };
+}
+
+/**
  * Run every required check and judge the acceptance contract. Spawn errors,
  * timeouts and processes that survive the kill ladder are FAIL with a reason,
  * never a crash of `verify`. A passing argv check is PASS only when `probe` saw it
- * fail on its broken state, else UNPROVEN (#2519).
+ * fail on its broken state, else UNPROVEN (#2519). The full gate needs a result
+ * that shows a command ran, see {@link gateGap}.
  * @param {object} contract an approved acceptance contract (the caller checked `approvalState`)
  * @param {{
- *   run: (check: {argv?: string[], gate?: string}, timeoutMs: number) => Promise<{exitCode: number, durationMs: number, timedOut?: boolean, error?: string|null, survivors?: number[]|null, leftoverGroup?: {survivors: number[]}|null, output?: string}>,
+ *   run: (check: {argv?: string[], gate?: string}, timeoutMs: number) => Promise<{exitCode: number, durationMs: number, timedOut?: boolean, error?: string|null, survivors?: number[]|null, leftoverGroup?: {survivors: number[]}|null, output?: string, fullOutput?: string}>,
  *   probe?: (criterion: object) => Promise<{proven: boolean, reason: null|string, detail?: string}>,
  *   now?: () => Date,
  *   runId?: () => string,
@@ -781,7 +807,8 @@ export async function verifyContract(contract, {
     const reason = runReason(r);
     const pass = r.exitCode === 0 && reason === null;
     // The gate has no broken state: it runs the project's own commands, not a check of this contract.
-    const oracle = pass && c.check.gate === undefined ? await probe(c) : null;
+    // It has to show that it ran something, though.
+    const oracle = !pass ? null : c.check.gate === undefined ? await probe(c) : gateGap(r.fullOutput ?? r.output);
     results.push({
       id: c.id,
       level: c.level,

@@ -1,4 +1,5 @@
 import { matchBlockHeader } from './block-header.mjs';
+import { readBlock } from './block-reader.mjs';
 import { findUnterminatedComment, preprocessBlockLines, preprocessBlockLinesNoDash } from './block-preprocess.mjs';
 import { isSessionConfigHeading } from './section-extractor.mjs';
 
@@ -20,7 +21,8 @@ import { isSessionConfigHeading } from './section-extractor.mjs';
  * switching the guard off is host-local (`SO_DISABLED_HOOKS`).
  *
  * Returns `{ enabled, mode }`.
- * Tolerant parser: malformed values silently fall back to defaults.
+ * Tolerant parser: malformed values fall back to defaults and are listed by
+ * `collectBlockIssues()` in block-reader.mjs.
  *
  * Consumer: `hooks/config-protection.mjs`.
  */
@@ -42,61 +44,64 @@ const DEFAULT_MODE = 'warn';
  * @returns {{ enabled: boolean, mode: 'warn'|'strict' }}
  */
 export function _parseConfigProtection(content) {
-  const defaults = {
-    enabled: true,
-    mode: DEFAULT_MODE,
+  if (typeof content !== 'string' || !content.includes('config-protection')) {
+    return { enabled: true, mode: DEFAULT_MODE };
+  }
+
+  const { values } = readBlock(content, 'config-protection');
+  const legacy = parseLegacy(content);
+
+  // The stricter reading wins. `enabled: false` therefore needs both readers.
+  return {
+    enabled: legacy.enabled || values.enabled?.toLowerCase() !== 'false',
+    mode: legacy.mode === 'strict' || values.mode?.toLowerCase() === 'strict' ? 'strict' : DEFAULT_MODE,
   };
+}
 
-  if (typeof content !== 'string' || content.length === 0) return defaults;
-
-  const lines = preprocessBlockLines(content);
+/**
+ * The line-by-line reading this module used before block-reader.mjs, unchanged
+ * in its results. It exists only so that a file the shared reader takes
+ * differently cannot end up with a weaker guard than before.
+ *
+ * Ceiling: two readings of one block on every guarded edit, and a block only
+ * this one reads as strict stays strict. Remove it once a minor release has
+ * reported such lines through `parse-config.mjs`; then `values` alone decides.
+ *
+ * @param {string} content — full file contents
+ * @returns {{ enabled: boolean, mode: 'warn'|'strict' }}
+ */
+function parseLegacy(content) {
   let inBlock = false;
-  const blockLines = [];
+  let enabled = true;
+  let mode = DEFAULT_MODE;
 
-  for (const rawLine of lines) {
+  for (const rawLine of preprocessBlockLines(content)) {
     const line = rawLine.replace(/\r$/, '');
     if (!inBlock) {
-      if (matchBlockHeader(line, 'config-protection')) inBlock = true;
+      inBlock = line.includes('config-protection') && matchBlockHeader(line, 'config-protection');
       continue;
     }
     if (line.length > 0 && !/^\s/.test(line)) break;
-    blockLines.push(line);
-  }
 
-  if (blockLines.length === 0) return defaults;
-
-  let cpEnabled = true;
-  let cpMode = DEFAULT_MODE;
-
-  for (const rawLine of blockLines) {
-    const clean = rawLine.replace(/\s*#.*$/, '').replace(/\s+$/, '');
-    if (!clean.trim()) continue;
+    // Same cut as `/\s*#.*$/`, in linear time: `.` does not cross these characters.
+    const lastBreak = Math.max(line.lastIndexOf('\r'), line.lastIndexOf('\u2028'), line.lastIndexOf('\u2029'));
+    const hash = line.indexOf('#', lastBreak + 1);
+    const clean = (hash === -1 ? line : line.slice(0, hash)).trimEnd();
 
     const kvMatch = clean.match(/^\s+([a-zA-Z_-]+):\s*(.*)/);
     if (!kvMatch) continue;
 
-    const k = kvMatch[1];
     let v = kvMatch[2].trim();
     if (v.startsWith('"') && v.endsWith('"') && v.length >= 2) v = v.slice(1, -1);
     else if (v.startsWith("'") && v.endsWith("'") && v.length >= 2) v = v.slice(1, -1);
+    v = v.toLowerCase();
 
-    switch (k) {
-      case 'enabled':
-        // Default is true → only flip to false on explicit "false".
-        cpEnabled = v.toLowerCase() !== 'false';
-        break;
-      case 'mode': {
-        const lower = v.toLowerCase();
-        cpMode = VALID_MODES.has(lower) ? lower : DEFAULT_MODE;
-        break;
-      }
-    }
+    // Default is true → only flip to false on explicit "false".
+    if (kvMatch[1] === 'enabled') enabled = v !== 'false';
+    else if (kvMatch[1] === 'mode') mode = VALID_MODES.has(v) ? v : DEFAULT_MODE;
   }
 
-  return {
-    enabled: cpEnabled,
-    mode: cpMode,
-  };
+  return { enabled, mode };
 }
 
 /**

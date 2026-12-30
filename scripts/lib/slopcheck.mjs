@@ -242,7 +242,8 @@ async function classifyNpmPackage(pkgName, timeoutMs) {
       'npm',
       // `--` separator: even if NPM_NAME_RE somehow lets a flag-shaped name slip
       // through, `--` halts npm's option parsing. Belt + braces.
-      ['view', '--', pkgName, 'versions', '--json'],
+      // `--json` has to stand before it, or npm prints a JavaScript list (#2602).
+      ['view', '--json', '--', pkgName, 'versions'],
       { timeout: timeoutMs, env: process.env },
     );
     stdout = result.stdout;

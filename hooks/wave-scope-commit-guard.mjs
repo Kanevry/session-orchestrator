@@ -434,8 +434,9 @@ function main() {
   // Sub-mode B — allowedPaths check
   // -------------------------------------------------------------------------
 
-  const stagedOutput = execFileSync(hookProgram('git'), ['diff', '--cached', '--name-only'], { encoding: 'utf8' });
-  const stagedFiles = stagedOutput.split('\n').filter(Boolean);
+  // -z: without it git quotes a name with an umlaut, and the quoted name fits no allowed path (#2602).
+  const stagedOutput = execFileSync(hookProgram('git'), ['diff', '--cached', '--name-only', '-z'], { encoding: 'utf8' });
+  const stagedFiles = stagedOutput.split('\0').filter(Boolean);
 
   let blocked = false;
   /** @type {string[]|null} printed once after the loop (#1514.3) */

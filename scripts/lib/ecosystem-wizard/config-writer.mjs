@@ -93,14 +93,26 @@ function _ecosystemBlockPresent(block) {
 }
 
 /**
- * Replaces an existing ecosystem-health block in `text` with `snippetLines`.
- * Returns the new text (which may equal `text` if the regex matched nothing different).
+ * Replaces the ecosystem-health block of the Session Config section with
+ * `snippetLines`. Only that section is searched: the same key in an example
+ * elsewhere in the file stays untouched. The match is the header plus its
+ * indented lines and ends before the last line ending, so blank separator lines
+ * survive. The snippet takes the section's line ending (CRLF or LF).
+ *
+ * An indented header is no live config (`matchBlockHeader`) and is left alone.
+ * Returns `text` unchanged when there is nothing to replace.
  * @param {string} text
+ * @param {NonNullable<ReturnType<typeof findSessionConfigBlock>>} block
  * @param {string[]} snippetLines
  * @returns {string}
  */
-function _replaceEcosystemBlock(text, snippetLines) {
-  return text.replace(/^ecosystem-health:(?:\n(?!##|\S).*)*\n?/m, snippetLines.join('\n') + '\n');
+function _replaceEcosystemBlock(text, block, snippetLines) {
+  const match = /^ecosystem-health[ \t]*:.*(?:(?:\r?\n[ \t]*)*\r?\n[ \t]+\S.*)*/m.exec(block.body);
+  if (!match) return text;
+  const start = block.bodyStart + match.index;
+  // From the heading's own line ending on, so a one-line section counts too.
+  const eol = text.slice(block.bodyStart - 2, block.bodyEnd).includes('\r\n') ? '\r\n' : '\n';
+  return text.slice(0, start) + snippetLines.join(eol) + text.slice(start + match[0].length);
 }
 
 /**
@@ -227,12 +239,7 @@ export function writeSessionConfigBlock(configFilePath, config, dryRun, overwrit
 
   if (_ecosystemBlockPresent(block)) {
     if (!overwrite) return 'skipped';
-    // Replace the existing ecosystem-health block with the new snippet.
-    // The block spans from "ecosystem-health:" to the next top-level key or heading.
-    const newText = _replaceEcosystemBlock(text, snippetLines);
-    // If text did not change after replacement (regex produced the same string), skip.
-    // Also skip if the only difference is trailing whitespace on the replaced block — this
-    // happens when the existing file has an equivalent but differently formatted placeholder.
+    const newText = _replaceEcosystemBlock(text, block, snippetLines);
     if (newText === text) return 'skipped';
     if (!dryRun) {
       try { target.write(newText); } catch { return 'error'; }

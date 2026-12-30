@@ -68,7 +68,7 @@
  */
 
 import { constants as fsConstants, existsSync } from 'node:fs';
-import { mkdir, appendFile, copyFile } from 'node:fs/promises';
+import { mkdir, appendFile, copyFile, open } from 'node:fs/promises';
 import path from 'node:path';
 import {
   appendInboxReceipts,
@@ -78,7 +78,7 @@ import {
   withLearningsLock,
 } from './io.mjs';
 import { redactHomeDir } from '../common.mjs';
-import { assertNoWithheldRows, hasSufficientSessionEvidence } from './schema.mjs';
+import { assertNoWithheldRows, hasSufficientSessionEvidence, normalizeLearning } from './schema.mjs';
 import { assertStoreRoleUsable, isCanonicalStore, resolveStoreRole } from './store-role.mjs';
 
 /**
@@ -177,7 +177,8 @@ const DEFAULT_GRACE_DAYS = 14;
 
 /**
  * Canonical, key-order-independent JSON for a record — the identity of LAST
- * RESORT, used only when a record carries no usable `id`.
+ * RESORT when a record carries no usable `id`, and what tells two records apart
+ * that share one.
  *
  * `JSON.stringify` is not sufficient here: two reads of the same record can
  * differ in key ORDER (the store and the `--entries` sidecar are separate
@@ -386,6 +387,29 @@ function resolveNowMs(now) {
 }
 
 /**
+ * Does the file end without a line ending? An append would then join its first
+ * record to the last line, and neither could be read. A missing file does not.
+ * @param {string} file
+ * @returns {Promise<boolean>}
+ */
+async function endsMidLine(file) {
+  let handle;
+  try {
+    handle = await open(file, 'r');
+    const { size } = await handle.stat();
+    if (size === 0) return false;
+    const last = Buffer.alloc(1);
+    await handle.read(last, 0, 1, size - 1);
+    return last[0] !== 0x0a;
+  } catch (err) {
+    if (err?.code === 'ENOENT') return false;
+    throw err;
+  } finally {
+    await handle?.close();
+  }
+}
+
+/**
  * THE shared write pipeline — the only place in this module that touches disk.
  * Both public entry points funnel through it, so the crash-safe ordering, the
  * KEEP-batch probe, and the `.bak` snapshot cannot drift apart between the
@@ -461,7 +485,7 @@ async function archiveThenRewrite({
         .map(({ entry, verdict }) => JSON.stringify(tagArchiveRecord(entry, verdict, nowIso)))
         .join('\n') + '\n';
     await mkdir(path.dirname(archivePath), { recursive: true });
-    await appendFile(archivePath, body, 'utf8');
+    await appendFile(archivePath, (await endsMidLine(archivePath)) ? `\n${body}` : body, 'utf8');
     // Inbox receipts (#1516) for archived ids that came from the inbox: the
     // archive is not synced to the inbox host, so without a receipt the record
     // turns visible there again. Written AFTER the archive append (a crash
@@ -807,20 +831,40 @@ async function pruneLearningsUnlocked({
   // than the store does (identical id-less records; a duplicate `id` on disk
   // reconciled against one entry in `next`). Set-membership would skip every
   // copy while `keep` holds only one — dropping the surplus with no archive
-  // line, the same hole one level down. A multiset archives exactly the surplus.
+  // line, the same hole one level down.
+  //
+  // Records that share an `id` are matched by CONTENT first: counting the id
+  // alone archived whichever copy came last, so dropping the FIRST of two
+  // archived the survivor and deleted the dropped one without a trace. When a
+  // drop and an edit hit the same id at once, nothing says which copy the edited
+  // one replaces — then every unmatched copy is archived (a duplicate archive
+  // line, never a loss).
+  const add = (counts, key, n) => counts.set(key, (counts.get(key) ?? 0) + n);
   const nextKeyCounts = new Map();
-  for (const entry of next) {
-    const key = reconcileKey(entry);
-    nextKeyCounts.set(key, (nextKeyCounts.get(key) ?? 0) + 1);
+  const nextContentCounts = new Map();
+  for (const raw of next) {
+    // `current` is normalized; a caller's entries may be raw JSON.
+    const entry = normalizeLearning(raw);
+    add(nextKeyCounts, reconcileKey(entry), 1);
+    add(nextContentCounts, stableStringify(entry), 1);
   }
-  let dropped = 0;
+  const unmatched = [];
+  const unmatchedKeyCounts = new Map();
   for (const entry of current) {
     const key = reconcileKey(entry);
-    const remaining = nextKeyCounts.get(key) ?? 0;
-    if (remaining > 0) {
-      nextKeyCounts.set(key, remaining - 1);
+    const content = stableStringify(entry);
+    if (nextContentCounts.get(content) > 0) {
+      add(nextContentCounts, content, -1);
+      add(nextKeyCounts, key, -1);
       continue;
     }
+    unmatched.push(entry);
+    add(unmatchedKeyCounts, key, 1);
+  }
+  let dropped = 0;
+  for (const entry of unmatched) {
+    const key = reconcileKey(entry);
+    if ((nextKeyCounts.get(key) ?? 0) >= unmatchedKeyCounts.get(key)) continue; // edited, not dropped
     archiveBatch.push({ entry, verdict: resolveDrop(entry) });
     dropped += 1;
   }

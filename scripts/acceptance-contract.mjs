@@ -131,7 +131,8 @@ Exit codes:
   3  verify: NOT-MET (a required check failed, timed out or did not start)
   4  verify: EXTERNAL-PENDING (all checks pass, external criteria open)
   5  verify/goal-line: version not approved, or changed after approval
-  6  verify: UNPROVEN (all checks pass, but at least one was not seen red on a broken state)
+  6  verify: UNPROVEN (all checks pass, but at least one was not seen red on a broken state,
+     or the full gate ran no real command)
 
 Example:
   node scripts/acceptance-contract.mjs draft --id login --from MVP.md
@@ -267,6 +268,7 @@ async function runCheck(check, timeoutMs, repoRoot, env = process.env) {
     survivors: r.survivors,
     leftoverGroup: r.leftoverGroup,
     output: r.output,
+    fullOutput: r.fullOutput, // `output` is a tail and may miss the gate's result line
   };
 }
 

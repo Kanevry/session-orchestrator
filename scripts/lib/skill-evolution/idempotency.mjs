@@ -38,9 +38,11 @@
  * fingerprint produced by candidate-intake.mjs — the same logical candidate
  * always yields the same id).
  *
- * I/O contract: this module NEVER throws on I/O. Reads return safe defaults
+ * I/O contract: this module NEVER throws on I/O. Pure reads return safe defaults
  * (`[]`); writes return a structured result and swallow filesystem errors into
- * `{ ok: false, reason }` where the API exposes a status.
+ * `{ ok: false, reason }` where the API exposes a status. The functions that
+ * rewrite the store after reading it stop when the store exists but cannot be
+ * read: an empty read would replace every persisted record.
  *
  * Part of Epic #643 → issue #647 (C2 auto-repair engine).
  */
@@ -155,18 +157,20 @@ function warnOnSkipped(absPath, skipped) {
  * from disk on the next merge or stamp; a silent drop would be unattributable
  * data loss. Every skip is ALSO reported on stderr via {@link warnOnSkipped},
  * which is what covers the three callers whose return contract has no room for
- * the count. A missing file yields `{ records: [], skipped: 0 }`. Never throws.
+ * the count. A missing file yields `{ records: [], skipped: 0 }`. Any other read
+ * error adds `readError` (the error code): a caller that writes the store back
+ * must stop on it. Never throws.
  * @param {string} absPath
- * @returns {{ records: RepairCandidate[], skipped: number }}
+ * @returns {{ records: RepairCandidate[], skipped: number, readError?: string }}
  */
 function readStore(absPath) {
   let raw;
   try {
     raw = readFileSync(absPath, 'utf8');
-  } catch {
-    // ENOENT or any read error → empty store.
+  } catch (err) {
     warnOnSkipped(absPath, 0);
-    return { records: [], skipped: 0 };
+    const empty = { records: [], skipped: 0 };
+    return err?.code === 'ENOENT' ? empty : { ...empty, readError: String(err?.code ?? 'unknown') };
   }
 
   /** @type {RepairCandidate[]} */
@@ -221,8 +225,8 @@ function writeStore(absPath, records) {
 /**
  * Load every RepairCandidate currently persisted in the store. Reads JSONL,
  * skips malformed lines AND shape-foreign records (missing `id` / `source` /
- * `target_path`), returns `[]` for a missing file. Does NOT create the runtime
- * dir (mkdir -p happens only on write). Never throws.
+ * `target_path`), returns `[]` for a missing or unreadable file. Does NOT create
+ * the runtime dir (mkdir -p happens only on write). Never throws.
  *
  * Read-only: the skipped lines are still on disk after this call. The count is
  * not in the return value — this function's plain-array contract is unchanged —
@@ -256,7 +260,9 @@ export function loadCandidates({ repoRoot, storePath } = {}) {
  *
  * The store is rewritten in full (read-all → merge → atomic tmp+rename), never
  * appended. Never throws; a write failure still returns counts with
- * `total` reflecting the in-memory final line count.
+ * `total` reflecting the in-memory final line count. A store that exists but
+ * cannot be read is not rewritten: every count is 0, `read_error` carries the
+ * error code, and one stderr WARN says so.
  *
  * `dropped_on_read` reports how many PERSISTED lines the read-side guard
  * rejected (malformed JSON, or a record missing `id`/`source`/`target_path`).
@@ -271,11 +277,17 @@ export function loadCandidates({ repoRoot, storePath } = {}) {
  * @param {RepairCandidate[]} params.candidates - newly minted candidates to merge.
  * @param {string} [params.repoRoot]
  * @param {string} [params.storePath]
- * @returns {{ written: number, superseded: number, skipped_processed: number, dropped_on_read: number, total: number }}
+ * @returns {{ written: number, superseded: number, skipped_processed: number, dropped_on_read: number, total: number, read_error?: string }}
  */
 export function mergeCandidates({ candidates, repoRoot, storePath } = {}) {
   const absPath = resolveStorePath(repoRoot, storePath);
-  const { records: store, skipped: droppedOnRead } = readStore(absPath);
+  const { records: store, skipped: droppedOnRead, readError } = readStore(absPath);
+  if (readError) {
+    process.stderr.write(
+      `⚠ mergeCandidates: repair-candidate store unreadable (${readError}) — nothing written, store left as it is\n`,
+    );
+    return { written: 0, superseded: 0, skipped_processed: 0, dropped_on_read: 0, total: 0, read_error: readError };
+  }
 
   // Index existing records by id for O(1) lookup.
   /** @type {Map<string, RepairCandidate>} */
@@ -339,6 +351,7 @@ export function mergeCandidates({ candidates, repoRoot, storePath } = {}) {
  * atomically rewrites the store. Called by the engine ONLY after a successful
  * autonomous apply.
  *   - id not found → `{ ok: false, reason: 'not-found' }`
+ *   - store exists but cannot be read → `{ ok: false, reason: 'read-error' }`
  *   - already processed → `{ ok: true }` (idempotent no-op; store untouched)
  *   - filesystem write failure → `{ ok: false, reason: 'fs-error' }`
  * Never throws. Like {@link mergeCandidates} this rewrites the store in full, so
@@ -359,7 +372,8 @@ export function markProcessed({ id, repoRoot, storePath, now } = {}) {
   }
 
   const absPath = resolveStorePath(repoRoot, storePath);
-  const { records: store } = readStore(absPath);
+  const { records: store, readError } = readStore(absPath);
+  if (readError) return { ok: false, reason: 'read-error' };
 
   const target = store.find((rec) => rec && rec.id === id);
   if (!target) return { ok: false, reason: 'not-found' };

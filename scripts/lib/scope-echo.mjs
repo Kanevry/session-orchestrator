@@ -481,13 +481,12 @@ export function verifyWaveScope({
       continue;
     }
     if (rec.event === SCOPE_ECHO_EVENT && mine(rec)) {
-      if (rec.echoed === true) echoed += 1;
-      // The agent's OWN claim first (`actual_digest`); the coordinator-side
-      // expectation only as a fallback, so a mismatched echo still joins to the
-      // scope file it was checked against rather than vanishing from the report.
-      const digest = [rec.actual_digest, rec.expected_digest]
-        .find((d) => typeof d === 'string' && DIGEST_RE.test(d));
-      if (digest !== undefined && !echoIds.has(digest)) {
+      // Without an echo the row carries only the expected digest. Joining on it
+      // would report the silent agent as `matched` (#2602).
+      if (rec.echoed !== true) continue;
+      echoed += 1;
+      const digest = rec.actual_digest;
+      if (typeof digest === 'string' && DIGEST_RE.test(digest) && !echoIds.has(digest)) {
         echoIds.set(digest, typeof rec.agent_id === 'string' ? rec.agent_id : 'unnamed-agent');
       }
     }

@@ -229,7 +229,7 @@ export function findEmitEventCalls(source, filename) {
  *   the module-level `BASELINE_UNGUARDED` (empty in production); injectable
  *   so tests can exercise `baseline-stale` / `baseline-missing-reason`
  *   against a synthetic map without mutating the shipped baseline.
- * @returns {{findings: Finding[], parseErrors: {file: string, message: string}[]}}
+ * @returns {{findings: Finding[], parseErrors: {file: string, message: string}[], filesScanned: number}}
  */
 export function scanHooksEmitEventGuard(repoRoot, { baseline = BASELINE_UNGUARDED } = {}) {
   const files = listRepoFiles(repoRoot, { dirs: [HOOKS_DIR_REL], exts: ['mjs'] });
@@ -298,7 +298,7 @@ export function scanHooksEmitEventGuard(repoRoot, { baseline = BASELINE_UNGUARDE
     });
   }
 
-  return { findings, parseErrors };
+  return { findings, parseErrors, filesScanned: files.length };
 }
 
 // ---------------------------------------------------------------------------
@@ -318,7 +318,14 @@ export function scanHooksEmitEventGuard(repoRoot, { baseline = BASELINE_UNGUARDE
 export function runCheckHooksEmitEventGuard(repoRoot, options) {
   console.log('--- Check: hooks emitEvent() try/catch guard (#1183) ---');
 
-  const { findings, parseErrors } = scanHooksEmitEventGuard(repoRoot, options);
+  const { findings, parseErrors, filesScanned } = scanHooksEmitEventGuard(repoRoot, options);
+
+  if (filesScanned === 0) {
+    console.log(`  FAIL: no .mjs file under ${HOOKS_DIR_REL}/, nothing was checked`);
+    console.log('');
+    console.log('Results: 0 passed, 1 failed');
+    return 2;
+  }
 
   if (parseErrors.length > 0) {
     for (const e of parseErrors) console.log(`  FAIL: ${e.file} — ${e.message}`);

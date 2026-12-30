@@ -655,6 +655,7 @@ export async function runRepairEngine(
 
   // --- Pipeline step 2 — merge (persist + supersede) -----------------------
   // A dry run previews from the in-memory candidates and never writes the store.
+  let storeError = null;
   if (dryRun === true) {
     seams.log(
       'info',
@@ -662,7 +663,9 @@ export async function runRepairEngine(
     );
   } else {
     try {
-      seams.mergeCandidates({ candidates, repoRoot });
+      // An unreadable store cannot say what was already repaired, so nothing is
+      // acted on below: the same repair would run again with every call.
+      storeError = seams.mergeCandidates({ candidates, repoRoot })?.read_error ?? null;
     } catch (err) {
       seams.log('error', `engine: mergeCandidates threw — ${err?.message ?? err}`);
       // Persistence failure is non-fatal: continue with the in-memory candidates.
@@ -679,6 +682,17 @@ export async function runRepairEngine(
         targetType: 'unknown',
         decision: 'no-op',
         detail: 'malformed candidate (missing id/target_path)',
+      });
+      continue;
+    }
+
+    if (storeError) {
+      outcomes.push({
+        candidateId: candidate.id,
+        targetPath: candidate.target_path,
+        targetType: 'unknown',
+        decision: 'no-op',
+        detail: `candidate store unreadable (${storeError}) — not acted on`,
       });
       continue;
     }

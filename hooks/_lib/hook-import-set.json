@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-29T03:31:56.603Z",
-  "head": "aab1628eb77476d0eb2ff91dde8f2d6d9a9607d0",
+  "generated_at": "2026-12-29T10:47:51.671Z",
+  "head": "ab02a36e60688d55c2048fcef8f14b86c7826edb",
   "entries": [
     {
       "file": "hooks/_lib/atomic-json.mjs",
@@ -637,6 +637,18 @@
         "skill-invocation-telemetry.mjs",
         "stop-gate.mjs",
         "subagent-telemetry.mjs"
+      ]
+    },
+    {
+      "file": "scripts/lib/config/block-reader.mjs",
+      "reachable_from": [
+        "config-protection.mjs",
+        "dispatch.mjs",
+        "on-session-end.mjs",
+        "on-session-start.mjs",
+        "post-edit-validate.mjs",
+        "pre-bash-sessions-ledger-guard.mjs",
+        "stop-gate.mjs"
       ]
     },
     {

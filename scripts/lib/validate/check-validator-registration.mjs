@@ -244,6 +244,12 @@ export function runCheckValidatorRegistration(repoRoot) {
   console.log('--- Check: validator registration (check-*.mjs must be wired or standalone) ---');
 
   const results = scanValidatorRegistration(repoRoot);
+  if (results.length === 0) {
+    console.log(`  FAIL: no check-*.mjs under ${VALIDATE_DIR_REL}/, nothing was checked`);
+    console.log('');
+    console.log('Results: 0 passed, 1 failed');
+    return 2;
+  }
   let pass = 0;
   let fail = 0;
 

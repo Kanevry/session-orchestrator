@@ -81,6 +81,6 @@ It prints the diff JSON block (`{ new_errors, resolved_errors, baseline_count, c
 
 **Schema changed:** when the vendored schema in `validator.mjs` changes, the schema hash no longer matches. The validator falls back to full enforcement with a WARN on stderr. Re-run `--mode=baseline` manually before you resume diff mode.
 
-**Force full enforcement:** set `vault-sync.mode: full` in Session Config or pass `--mode full`. Without that, diff mode is the default once a baseline exists.
+**Force full enforcement:** pass `--mode full`. Without that, diff mode is the default once a baseline exists.
 
 Baseline file shape, diff output schema and schema-hash handling: `skills/vault-sync/SKILL.md` § Modes (#327).

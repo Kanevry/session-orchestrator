@@ -26,6 +26,10 @@
  * from a newer plugin version — are reported per line on stderr under `warn`
  * AND `strict` (a report, never a refusal); `off` is silent. stdout unchanged.
  *
+ * Block lines the shared block reader cannot read (`config/block-reader.mjs`)
+ * are reported the same way: `warn` and `strict` name file, line and key,
+ * never the value; `off` is silent. stdout unchanged.
+ *
  * Environment:
  *   SO_CONFIG_FILE             — override filename (e.g. "AGENTS.md") resolved from project root
  *   SO_SKIP_CONFIG_VALIDATION  — set to "1" to bypass validate-config.mjs
@@ -40,6 +44,7 @@ import { parseSessionConfig } from './lib/config.mjs';
 import { collectUnparsableLines, collectTopLevelKeyLines } from './lib/config/section-extractor.mjs';
 import { knownTemplateKeys } from './lib/config/template-keys.mjs';
 import { findUnterminatedComment } from './lib/config/block-preprocess.mjs';
+import { collectBlockIssues } from './lib/config/block-reader.mjs';
 import { ENFORCEMENT_VALUES } from './lib/config-schema.mjs';
 import { spawnSync } from './lib/native-command.mjs';
 
@@ -221,6 +226,29 @@ if (unparsableLines.length > 0) {
         'unparsable Session Config block.\n',
     );
     process.exit(1);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Block report — a value inside a block that could not be read as written
+// ---------------------------------------------------------------------------
+//
+// The gate above checks the shape of a line; this names a well-shaped line
+// whose value or position the block reader cannot use (`mode: strct`). The
+// readers themselves stay silent because hooks run them on every tool call.
+// A report, never a refusal: such lines never stopped a run before.
+
+if (enforcement !== 'off') {
+  const named = new Set(unparsableLines.map(({ line }) => line));
+  const issues = collectBlockIssues(content).filter(({ line }) => !named.has(line));
+  const configName = parsePath(configFile).base;
+  const SHOWN = 20; // same ceiling as above
+  for (const { line, block, key, reason } of issues.slice(0, SHOWN)) {
+    const name = key === block ? block : `${block}.${key}`;
+    process.stderr.write(`⚠ ${configName}:${line}: Session Config block '${name}': ${reason}\n`);
+  }
+  if (issues.length > SHOWN) {
+    process.stderr.write(`⚠ ${configName}: … and ${issues.length - SHOWN} more block line(s) not read as written\n`);
   }
 }
 

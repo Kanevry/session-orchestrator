@@ -451,6 +451,11 @@ export function runCheckUnicodeSafety(pluginRoot, opts = {}) {
     return 2;
   }
 
+  if (getTrackedFiles(pluginRoot).length === 0) {
+    console.error(`  tool-error: no text file found in ${pluginRoot}, nothing was checked`);
+    return 2;
+  }
+
   // Optional --write: strip dangerous-invisibles from writable files first, so
   // the subsequent scan reflects the cleaned tree.
   if (write) {

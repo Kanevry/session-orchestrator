@@ -220,7 +220,7 @@ Quality gate at session-end Phase 2 that validates YAML frontmatter against `vau
 ```yaml
 vault-sync:
   enabled: false                       # opt-in
-  mode: warn                           # warn | hard | off — `hard` blocks session close
+  mode: warn                           # warn | strict | off — `strict` (or `hard`) makes errors a gate error
   vault-dir: .                         # absolute or repo-relative
   exclude:
     - "**/_MOC.md"

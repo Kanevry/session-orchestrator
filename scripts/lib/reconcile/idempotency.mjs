@@ -27,9 +27,12 @@
  *   2. `makeCandidateId` mints the deterministic physical id from
  *      `(learning_key, slug)` for stable referencing.
  *
- * I/O contract: this module NEVER throws on I/O. Reads return safe defaults
+ * I/O contract: this module NEVER throws on I/O. Pure reads return safe defaults
  * (`[]`); the write helper swallows filesystem errors and `mergeCandidates`
- * reports `written: false` on a write failure.
+ * reports `written: false` on a write failure. The functions that rewrite the
+ * store after reading it stop when the store exists but cannot be read: an empty
+ * read would replace every persisted record. They report `written: false` and
+ * leave the file as it was.
  *
  * Part of Epic #693 → issue #695 (FA2 Reconciliation Engine).
  *
@@ -116,17 +119,18 @@ function isCandidateShape(rec) {
  * the store is a mutable work-queue that `mergeCandidates` rewrites in full, so
  * a skipped line is dropped from disk on the next merge and a silent drop would
  * be unattributable data loss. A missing file yields `{ records: [], skipped: 0 }`.
- * Never throws.
+ * Any other read error adds `readError` (the error code): a caller that writes
+ * the store back must stop on it. Never throws.
  * @param {string} absPath
- * @returns {{ records: ReconcileCandidate[], skipped: number }}
+ * @returns {{ records: ReconcileCandidate[], skipped: number, readError?: string }}
  */
 function readStore(absPath) {
   let raw;
   try {
     raw = readFileSync(absPath, 'utf8');
-  } catch {
-    // ENOENT or any read error → empty store.
-    return { records: [], skipped: 0 };
+  } catch (err) {
+    const empty = { records: [], skipped: 0 };
+    return err?.code === 'ENOENT' ? empty : { ...empty, readError: String(err?.code ?? 'unknown') };
   }
 
   /** @type {ReconcileCandidate[]} */
@@ -149,6 +153,15 @@ function readStore(absPath) {
     }
   }
   return { records, skipped };
+}
+
+/**
+ * Say on stderr why a write to an unreadable store did not happen.
+ * @param {string} caller
+ * @param {string} readError
+ */
+function warnUnreadableStore(caller, readError) {
+  process.stderr.write(`⚠ ${caller}: candidate store unreadable (${readError}) — nothing written, store left as it is\n`);
 }
 
 /**
@@ -246,8 +259,8 @@ export function buildCandidate({ id, learningKey, slug, status, reason, confiden
  * Load the persisted store: every ReconcileCandidate that survives the read-side
  * shape guard, PLUS the count of lines it rejected. Reads JSONL, skips malformed
  * lines and shape-foreign records (missing `learning_key` / `created_at`),
- * yields `{ records: [], skipped: 0 }` for a missing file. Does NOT create the
- * runtime dir (mkdir -p happens only on write). Never throws.
+ * yields `{ records: [], skipped: 0 }` for a missing or unreadable file. Does NOT
+ * create the runtime dir (mkdir -p happens only on write). Never throws.
  *
  * `skipped` is part of the return value rather than a second, "diagnostics"
  * reader beside this one, because `records.length === 0` is AMBIGUOUS on its
@@ -268,8 +281,8 @@ export function buildCandidate({ id, learningKey, slug, status, reason, confiden
  * @returns {{ records: ReconcileCandidate[], skipped: number }}
  */
 export function loadCandidates({ repoRoot, storePath } = {}) {
-  const absPath = resolveStorePath(repoRoot, storePath);
-  return readStore(absPath);
+  const { records, skipped } = readStore(resolveStorePath(repoRoot, storePath));
+  return { records, skipped };
 }
 
 /**
@@ -312,7 +325,9 @@ export function isProcessed(candidate, existing) {
  * The runtime dir is created with mkdir -p semantics. The store is rewritten in
  * full (read-all → merge → atomic tmp+rename), never appended. Output lines are
  * sorted by `learning_key` for deterministic output. Never throws; on write
- * failure returns `written: false`.
+ * failure returns `written: false`. A store that exists but cannot be read is not
+ * rewritten: `{ merged: [], written: false }`, without `skipped` (nothing was
+ * inspected), and one stderr WARN.
  *
  * `skipped` reports how many persisted lines the read-side shape guard rejected
  * (malformed JSON, or a record missing `learning_key`/`created_at`). Because the
@@ -333,11 +348,15 @@ export function isProcessed(candidate, existing) {
  * @param {ReconcileCandidate[]} [params.candidates] - newly minted candidates to merge.
  * @param {string} [params.repoRoot]
  * @param {string} [params.storePath]
- * @returns {{ merged: ReconcileCandidate[], written: boolean, skipped: number, ledger?: { ok: boolean, appended: number, error?: string } }}
+ * @returns {{ merged: ReconcileCandidate[], written: boolean, skipped?: number, ledger?: { ok: boolean, appended: number, error?: string } }}
  */
 export function mergeCandidates({ candidates, repoRoot, storePath } = {}) {
   const absPath = resolveStorePath(repoRoot, storePath);
-  const { records: store, skipped } = readStore(absPath);
+  const { records: store, skipped, readError } = readStore(absPath);
+  if (readError) {
+    warnUnreadableStore('mergeCandidates', readError);
+    return { merged: [], written: false };
+  }
 
   // Index existing records by learning_key for O(1) lookup. Last write wins for
   // any pre-existing duplicates in the file (defensive — store should be unique).
@@ -414,8 +433,9 @@ export function mergeCandidates({ candidates, repoRoot, storePath } = {}) {
  * `already-on-disk` record is still appended to the verdict ledger (explicit
  * `repoRoot` only), so a dropped or swept rule stays dropped in other checkouts.
  *
- * Never throws (delegates to the never-throwing `loadCandidates`/
- * `mergeCandidates`); on write failure returns `{ written: false, ... }`.
+ * Never throws; on write failure returns `{ written: false, ... }`. A store that
+ * cannot be read is not stamped (`{ written: false, stamped: null }`): the record
+ * minted for "not found" would replace the persisted one and its provenance.
  *
  * @param {Object} [params]
  * @param {string} [params.learningKey] - required; a missing/empty key is a no-op (`{written:false, stamped:null}`).
@@ -452,7 +472,11 @@ export function markCandidateProcessed({
   const stampAt =
     typeof processedAt === 'string' && processedAt.length > 0 ? processedAt : new Date().toISOString();
 
-  const { records: existing } = loadCandidates({ repoRoot, storePath });
+  const { records: existing, readError } = readStore(resolveStorePath(repoRoot, storePath));
+  if (readError) {
+    warnUnreadableStore('markCandidateProcessed', readError);
+    return { written: false, stamped: null };
+  }
   const found = existing.find((rec) => rec && rec.learning_key === learningKey);
 
   /** @type {ReconcileCandidate} */

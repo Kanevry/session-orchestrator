@@ -655,8 +655,9 @@ export function writeBoard(opts) {
     let existingContent;
     try {
       existingContent = fsReadFile(outputPath, 'utf8');
-    } catch {
-      existingContent = null;
+    } catch (err) {
+      // Nobody can tell whether it is handwritten, so it stays (#2602).
+      return { action: 'skipped-write-failed', path: outputPath, error: `existing file is not readable: ${err?.message ?? err}` };
     }
 
     if (existingContent !== null && existingContent !== undefined) {

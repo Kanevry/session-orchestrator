@@ -370,6 +370,9 @@ export async function dispatchRemote(
     child.stderr?.on('data', (c) => {
       stderr += c.toString();
     });
+    // A child that ends before it has read the prompt answers with EPIPE here.
+    // Unheard, that ends the coordinator; exit and `error` already tell the outcome.
+    child.stdin?.on('error', () => {});
     try {
       child.stdin?.write(String(prompt ?? ''));
       child.stdin?.end();

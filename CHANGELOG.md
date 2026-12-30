@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.35.0] - 2026-12-30
+
+**If you set `vault-sync` to `mode: hard`, a check that was green can now turn red.** `hard` was silently read as `warn`; from now on it means `strict`, as the docs described it. To keep the old behavior, set `mode: warn`.
+
+### Fixed
+
+- **Five blocks of Session Config are read the way you write them.** This covers `config-protection`, `wave-reviewers`, `vault-sync`, `drift-check` and `vault-mirror`. Lists work in brackets or with dashes, with or without quotes, and a comment at the start of a line no longer cuts a block short. A list in `vault-sync` `exclude: [...]` and `reviewers` written with dashes were ignored before and now apply.
+- **What cannot be read in these blocks is now named.** `parse-config.mjs` prints file, line and key, unless `enforcement` is `off`. This new message never shows the value. `config-protection` keeps the stricter of two readings, so no file ends up with a weaker guard than before.
+- **Six more validators no longer pass without looking** (GL-2601). Pointed at a folder with nothing to check, they now end with exit 2 instead of reporting a pass.
+- **The package check recognizes real npm packages again** (GL-2602). npm ignored a switch and its answer could not be read, so with `slopcheck.enabled: true` every existing package was only "assumed".
+- **The agent cap recognizes write tools more reliably** (GL-2602).
+- **A wave report no longer counts a missing answer as an answer** (GL-2602). An agent that did not confirm its files was shown as `matched`.
+- **The commit guard accepts names with umlauts** (GL-2602). A file inside the allowed folder was refused when its name was not plain ASCII.
+- **Two files are left alone when it is not clear what they hold** (GL-2602). `/memory-cleanup --apply-pending` refuses a proposal with text around its block, and the session board does not replace a file it cannot read.
+- **A remote task that ends early no longer ends the session that started it** (GL-2602).
+- **The acceptance contract no longer counts a gate that checked nothing.** If every command is `skip`, or one is a placeholder such as `echo ok`, `GATES` is now `UNPROVEN` and the contract is not met. Only the command itself is checked.
+- **`/discovery` no longer lists a missing tool as a finding.** Two probes did, for a part missing from the plugin. They now report that they were skipped.
+- **A list of rule or repair candidates that cannot be read is no longer replaced.** `/reconcile` and the skill repair took it for empty and wrote only the new entries. They now write nothing, repair nothing and say why.
+- **Cleaning up learnings keeps the right one of two with the same ID.** The dropped one goes to the archive; before, it could be lost. An archive without a final line ending stays readable.
+- **The ecosystem wizard replaces only its own block in Session Config.** An example of the same block earlier in the file stays, and so do Windows line endings.
+- **`/harness-audit` finds more broken hook entries.** It reports a missing file behind `${CLAUDE_PLUGIN_ROOT}` and a fixed path in quotes. A project without such hooks loses no points.
+
 ## [5.34.1] - 2026-12-29
 
 **Check your files if you ran `/bootstrap` in a folder that already had content, or started your first session there with a version up to 5.28.0.** With the tier `standard` or `deep` and no baseline of your own, the setup rewrote the files in the folder as UTF-8 text, which destroys images and other binary files. It also replaced files named like a template file, for example `README.md`, `.gitignore`, `package.json` or `index.html`. Affected: 2.0.0-beta.6 to 5.33.0, on npm from 3.16.0. Committed files come back with `git restore --source=<commit before the setup> -- <file>`, others only from a backup. 5.34.1 leaves existing files alone.

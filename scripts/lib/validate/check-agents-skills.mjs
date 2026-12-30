@@ -23,7 +23,8 @@
  * `package.json`) and the published field list.
  *
  * Usage: node scripts/lib/validate/check-agents-skills.mjs <plugin-root>
- * Exit codes: 0 — all checks passed · 1 — one or more failures.
+ * Exit codes: 0 — all checks passed · 1 — one or more failures · 2 — no part of
+ * the surface exists, so nothing was checked.
  */
 
 import { existsSync, readFileSync, readdirSync, statSync, lstatSync, realpathSync } from 'node:fs';
@@ -38,8 +39,11 @@ if (!pluginRoot) {
 
 let passed = 0;
 let failed = 0;
+let absent = 0;
 const pass = (msg) => { console.log(`  PASS: ${msg}`); passed += 1; };
 const fail = (msg) => { console.log(`  FAIL: ${msg}`); failed += 1; };
+/** A check whose artefact this repo does not ship. All three together mean nothing was read. */
+const notShipped = (msg) => { pass(msg); absent += 1; };
 
 /**
  * The complete agentskills.io field list permitted outside Claude Code.
@@ -91,7 +95,7 @@ console.log('--- Check A: root AGENTS.md ↔ CLAUDE.md alias ---');
   const claudePath = join(pluginRoot, 'CLAUDE.md');
   const agentsPath = join(pluginRoot, 'AGENTS.md');
   if (!existsSync(claudePath)) {
-    pass('no CLAUDE.md at plugin root — alias check not applicable');
+    notShipped('no CLAUDE.md at plugin root — alias check not applicable');
   } else if (!existsSync(agentsPath)) {
     fail('CLAUDE.md exists but AGENTS.md does not — Codex CLI, OpenCode, Kiro and Amp '
       + 'read AGENTS.md and never CLAUDE.md, so this repo would ship without a Session Config for them '
@@ -134,7 +138,7 @@ console.log('--- Check B: root plugin.json (agent-plugins.org 1.0.0) ---');
     if (existsSync(join(pluginRoot, 'plugin.json'))) {
       fail('plugin.json exists but is not valid JSON');
     } else {
-      pass('no root plugin.json — vendor-neutral manifest not shipped');
+      notShipped('no root plugin.json — vendor-neutral manifest not shipped');
     }
   } else {
     if (rootManifest.$schema === AGENT_PLUGINS_SCHEMA) {
@@ -217,7 +221,7 @@ console.log('--- Check C: .agents/skills/ portable mirror ---');
 
   if (!existsSync(mirrorDir)) {
     if (sourceNames.length === 0) {
-      pass('no skill or command sources and no .agents/skills/ — nothing to mirror');
+      notShipped('no skill or command sources and no .agents/skills/ — nothing to mirror');
     } else {
       fail(`.agents/skills/ is missing but ${sourceNames.length} source entry(s) exist `
         + '(remedy: node scripts/generate-agents-skills.mjs)');
@@ -333,6 +337,8 @@ console.log('--- Check C: .agents/skills/ portable mirror ---');
 // Results
 // ---------------------------------------------------------------------------
 
+if (absent === 3) fail('no CLAUDE.md, plugin.json, skill or command found, nothing was checked');
+
 console.log('');
 console.log(`Results: ${passed} passed, ${failed} failed`);
-process.exit(failed > 0 ? 1 : 0);
+process.exit(absent === 3 ? 2 : Number(failed > 0));

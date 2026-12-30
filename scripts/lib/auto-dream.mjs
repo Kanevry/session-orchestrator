@@ -405,6 +405,19 @@ function extractDiffBlock(body) {
 }
 
 /**
+ * Internal: does the body carry text beside the block {@link extractDiffBlock}
+ * takes out? The writer puts the whole proposal into one block or uses none. A
+ * code sample inside an unwrapped proposal would otherwise replace MEMORY.md (#2602).
+ *
+ * @param {string} body
+ * @returns {boolean}
+ */
+function hasTextBesideBlock(body) {
+  const rest = body.replace(/```(?:diff|markdown)?\n[\s\S]*?```/, '');
+  return rest !== body && rest.trim() !== '';
+}
+
+/**
  * Internal: detect whether an extracted block is a git-style unified diff
  * (hunks meant to be applied against an existing file) rather than a
  * complete-replacement Markdown body (issue #717).
@@ -559,7 +572,7 @@ export async function applyPendingDream({ repoRoot, memoryDir, maxAgeDays = 14 }
   // literal fence marker. Preserve the sidecar — do NOT write, do NOT unlink
   // — so the operator can regenerate a complete-body proposal via --dry-run.
   // An empty block would empty MEMORY.md.
-  if (extractedBlock.trim() === '' || isGitStyleDiff(extractedBlock) || countFencedBlocks(body) > 1 || hasUnrecognizedFence(body, extractedBlock)) {
+  if (extractedBlock.trim() === '' || isGitStyleDiff(extractedBlock) || countFencedBlocks(body) > 1 || hasUnrecognizedFence(body, extractedBlock) || hasTextBesideBlock(body)) {
     return { applied: false, reason: 'unsupported-format' };
   }
 
